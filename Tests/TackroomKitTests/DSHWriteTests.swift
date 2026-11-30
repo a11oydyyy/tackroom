@@ -43,9 +43,58 @@ import Testing
         #expect(t.ops.planToggle("tk-dsh-flat", harness: "deepseek", on: true).blocker?.contains("tk-dsh-flat.md") == true)
     }
 
+    @Test func flatDocumentSharesItsBytesAndRestoresOriginalShape() throws {
+        let t = try OpsBox(withDSH: true)
+        let fm = FileManager.default
+        let file = t.box.path(".dsh/skills/alias.md")
+        try fm.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let bytes = Data("---\nname: shared\ndescription: d\n---\nbody\n".utf8)
+        try bytes.write(to: URL(fileURLWithPath: file))
+        try t.ops.execute(t.ops.planAdopt(try #require(t.group("shared"))))
+        let adopted = try #require(Activity.load(store: t.ops.store).first)
+        try t.ops.execute(t.ops.planToggle("shared", harness: "claude-code", on: true))
+        let claude = t.box.path(".claude/skills/shared")
+        #expect(Paths.realpath(claude + "/SKILL.md") == Paths.realpath(file))
+        #expect(t.group("shared")?.distinctCopies.count == 1)
+        #expect(t.group("shared")?.issues.isEmpty == true)
+        #expect(t.ops.store.driftedNames(t.ops.store.readLock()).isEmpty)
+        try t.ops.execute(t.ops.planToggle("shared", harness: "deepseek", on: false))
+        try t.ops.execute(t.ops.planToggle("shared", harness: "deepseek", on: true))
+        try t.ops.execute(t.ops.planRemove("shared"))
+        #expect(!fm.fileExists(atPath: claude))
+        try t.ops.execute(t.ops.planUndo(try #require(Activity.load(store: t.ops.store).first)))
+        #expect(Set(try #require(t.group("shared")).activeHarnessIDs) == ["deepseek", "claude-code"])
+        try t.ops.execute(t.ops.planUndo(adopted))
+        // An undo knows what it reversed even when that entry is past the loaded ones.
+        let recent = Activity.load(store: t.ops.store, limit: 1)
+        #expect(recent.first?.undid?.skillNames.contains("shared") == true)
+        #expect(!t.isLink(".dsh/skills/alias.md") && !t.isLink(".claude/skills/shared"))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: file)) == bytes)
+    }
+
+    @Test func legacyFlatFileLinkIsRepairedOnlyWhenStillOwned() throws {
+        let t = try OpsBox(withDSH: true)
+        let fm = FileManager.default
+        let file = t.box.path(".dsh/skills/shared.md")
+        try fm.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try "---\nname: shared\ndescription: d\n---\n".write(toFile: file, atomically: true, encoding: .utf8)
+        try t.ops.execute(t.ops.planAdopt(try #require(t.group("shared"))))
+        try t.ops.execute(t.ops.planToggle("shared", harness: "claude-code", on: true))
+        let claude = t.box.path(".claude/skills/shared")
+        try fm.removeItem(atPath: claude)
+        try fm.createSymbolicLink(atPath: claude, withDestinationPath: t.box.path("another-file"))
+        try t.ops.repairLegacyFlatLinks()
+        #expect(try fm.destinationOfSymbolicLink(atPath: claude) == t.box.path("another-file"))
+        try fm.removeItem(atPath: claude)
+        try fm.createSymbolicLink(atPath: claude, withDestinationPath: t.ops.store.skillDir("shared").path)
+        try t.ops.repairLegacyFlatLinks()
+        #expect(Paths.realpath(claude + "/SKILL.md") == Paths.realpath(file))
+        #expect(Set(try #require(t.group("shared")).activeHarnessIDs) == ["deepseek", "claude-code"])
+    }
+
     @Test func projectCopiesGoToTheDSHFolder() throws {
         let t = try OpsBox(withDSH: true)
-        let dirs = t.ops.projectTargets(Project(name: "p", path: "/p"), harnesses: ["deepseek"], name: "x").map(\.dir)
+        let dirs = Project(name: "p", path: "/p").targets(adapters: t.adapters, harnesses: ["deepseek"], name: "x").map(\.dir)
         #expect(dirs == ["/p/.dsh/skills/x"])
     }
 }

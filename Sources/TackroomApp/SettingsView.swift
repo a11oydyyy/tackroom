@@ -1,8 +1,8 @@
 import SwiftUI
 import TackroomKit
 
-/// Read-only for now: shows where each agent's skills are read from and
-/// where to override them.
+/// General choices, where each agent's skills are read from (and moving an
+/// agent's own folder), and the agent command line.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -12,40 +12,34 @@ struct SettingsView: View {
             Section("一般") {
                 LanguagePicker()
                 AppearancePicker()
-                Toggle("在選單列顯示 Tackroom 圖示", isOn: $model.menuBarOn)
-                Text("可將資料夾或 .zip 拖到圖示上安裝。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("依對話紀錄統計常用 skill", isOn: $model.usageCounting)
-                Text("僅統計近 30 天各 skill 的使用次數，不保存或傳送對話內容。")
-                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(L("在選單列顯示 Tackroom 圖示"), isOn: $model.menuBarOn)
+                    .controlHint(L("可將資料夾或 .zip 拖到圖示上安裝。"))
+                Toggle(L("依對話紀錄統計常用 skill"), isOn: $model.usageCounting)
+                    .controlHint(L("僅統計近 30 天各 skill 的使用次數，不保存或傳送對話內容。"))
                 HStack {
                     Text(model.dismissed.keys.isEmpty ? L("沒有已忽略的提醒") : L("已忽略的提醒：\(model.dismissed.keys.count) 個"))
                     Spacer()
                     Button("全部恢復") { model.restoreAllDismissed() }.disabled(model.dismissed.keys.isEmpty)
                 }
             }
-            Section("Agent 資料夾") {
+            Section {
                 ForEach(model.adapters) { adapter in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            AgentLogo(adapter: adapter, size: 18)
-                            Text(adapter.name).font(.headline)
-                        }
-                        ForEach(adapter.roots, id: \.self) { root in
-                            Text("\(root.scope == .global ? L("全域") : L("專案"))\(root.role == .builtin ? L("（附帶）") : root.role == .legacy ? L("（舊位置）") : "")：\(root.path)")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 2)
+                    AgentFolderRow(adapter: adapter)
                 }
-            }
-            Section("Agent 命令列工具") {
-                CLIInstallRow()
+            } header: {
+                Text(L("Agent 資料夾"))
+                    .hint(L("只有把 agent 裝在非預設位置時才需要更改。更改後 Tackroom 改從新資料夾讀取與寫入；舊資料夾裡的檔案不會被搬動或刪除。"))
             }
             Section {
-                Text("要改路徑或新增 agent，編輯 \(Paths.abbreviate(AdapterConfig.defaultURL.path))，再按「重新掃描」。")
-                    .font(.caption)
+                CLIInstallRow()
+            } header: {
+                Text(L("Agent 命令列工具"))
+                    .hint(L("Agent 可透過 `tackroom` 查詢 skill 及送出請求。"))
+            }
+            Section {
+                Text(Paths.abbreviate(AdapterConfig.defaultURL.path))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .hint(L("其他進階設定（例如新增 agent）可編輯 \(Paths.abbreviate(AdapterConfig.defaultURL.path))，再按「重新掃描」。"))
             }
         }
         .formStyle(.grouped)
@@ -64,7 +58,7 @@ struct CLIInstallRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(installed ? L("已安裝：~/.local/bin/tackroom") : L("Agent 可透過 `tackroom` 查詢 skill 及送出請求。"))
+                if installed { Text(L("已安裝：~/.local/bin/tackroom")) }
                 Spacer()
                 Button(installed ? L("重新安裝") : L("安裝")) { install() }
                     .disabled(bundled == nil)
@@ -161,6 +155,61 @@ struct AppearanceMenu: View {
     var body: some View {
         Picker("外觀", selection: Binding(get: { appearance }, set: { appearance = $0; Appearance.apply($0) })) {
             ForEach(Appearance.choices, id: \.key) { Text($0.title).tag($0.key) }
+        }
+    }
+}
+
+/// One agent: the folders it reads, and its own global folder, which can be
+/// moved when the agent keeps its skills somewhere else.
+struct AgentFolderRow: View {
+    @Environment(AppModel.self) private var model
+    let adapter: HarnessAdapter
+    @State private var picking = false
+    @State private var showAll = false
+
+    var body: some View {
+        let custom = AdapterConfig.mainDir(adapter.id)
+        let main = adapter.mainDir
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                AgentLogo(adapter: adapter, size: 18)
+                Text(adapter.name).font(.headline)
+                Spacer()
+                if custom != nil {
+                    Button("恢復預設") { set(nil) }
+                }
+                if main != nil {
+                    Button("更改…") { picking = true }
+                }
+            }
+            if let main {
+                Text((custom != nil ? L("自訂：") : L("主要資料夾：")) + Paths.abbreviate(Paths.expand(main)))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(custom != nil ? Theme.brand : .secondary)
+                    .textSelection(.enabled)
+            }
+            DisclosureGroup(isExpanded: $showAll) {
+                ForEach(adapter.roots, id: \.self) { root in
+                    Text("\(root.scope == .global ? L("全域") : L("專案"))\(root.role == .builtin ? L("（附帶）") : root.role == .legacy ? L("（舊位置）") : "")：\(root.path)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            } label: {
+                Text("讀取的所有資料夾（\(adapter.roots.count)）").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { set(Paths.abbreviate(url.path)) }
+        }
+    }
+
+    private func set(_ path: String?) {
+        do {
+            try AdapterConfig.setMainDir(adapter.id, to: path)
+            model.agentFoldersChanged()
+        } catch {
+            model.errorMessage = error.localizedDescription
         }
     }
 }

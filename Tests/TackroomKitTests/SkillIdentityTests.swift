@@ -152,8 +152,8 @@ import Testing
         let base = t.ops.store.readLock()
         var lock = base
         lock.skills["tk-up"]?.commit = change.toCommit
-        lock.skills["tk-up"]?.contentHash = change.newHash
-        lock.skills["tk-up"]?.upstreamHash = change.newHash
+        lock.skills["tk-up"]?.contentHash = change.upstreamReceiptHash
+        lock.skills["tk-up"]?.upstreamHash = change.upstreamReceiptHash
         let oldPlan = Plan(title: "legacy", op: .update(name: "tk-up"), actor: "gui", preview: [],
                            steps: [.copyDir(from: change.newPath, to: change.oldPath), .patchLock(base: base, new: lock), .commit("legacy")], blocker: nil)
         try t.ops.execute(oldPlan)

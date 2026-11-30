@@ -66,6 +66,53 @@ public enum MiniTOML {
         return tables
     }
 
+    /// A basic string that reads back the same, control characters included.
+    static func quote(_ text: String) -> String {
+        var out = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            case _ where scalar.value < 0x20 || scalar.value == 0x7F:
+                out += String(format: "\\u%04X", scalar.value)
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out + "\""
+    }
+
+    /// Lines that continue a value begun on an earlier line (multi-line
+    /// strings and arrays), read the way `parse` reads them. Text on these
+    /// lines is never a table header or a key.
+    static func continuationLines(_ lines: [String]) -> Set<Int> {
+        var hidden: Set<Int> = []
+        var i = 0
+        while i < lines.count {
+            let line = stripComment(lines[i]).trimmingCharacters(in: .whitespaces)
+            i += 1
+            guard !line.isEmpty, !line.hasPrefix("["), let eq = line.firstIndex(of: "=") else { continue }
+            var valueText = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            if valueText.hasPrefix("\"\"\"") || valueText.hasPrefix("'''") {
+                let fence = String(valueText.prefix(3))
+                if valueText.dropFirst(3).contains(fence) == false {
+                    while i < lines.count { hidden.insert(i); let closes = lines[i].contains(fence); i += 1; if closes { break } }
+                }
+                continue
+            }
+            if valueText.hasPrefix("[") || valueText.hasPrefix("{") {
+                while !balanced(valueText), i < lines.count {
+                    hidden.insert(i)
+                    valueText += " " + stripComment(lines[i]).trimmingCharacters(in: .whitespaces)
+                    i += 1
+                }
+            }
+        }
+        return hidden
+    }
+
     static func parseValue(_ text: String) -> TOMLValue? {
         if text == "true" { return .bool(true) }
         if text == "false" { return .bool(false) }
@@ -227,6 +274,110 @@ public enum AdapterConfig {
         return apply(MiniTOML.parse(text), to: base).filter(\.isPresent)
     }
 
+    /// The folder set with `main_dir` for one agent, if any. Like `apply`,
+    /// a later table of the same name wins.
+    public static func mainDir(_ id: String, url: URL = defaultURL) -> String? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return MiniTOML.parse(text).last { $0.name == "harness.\(id)" && !$0.isArrayItem && $0.values["main_dir"] != nil }?
+            .values["main_dir"]?.string
+    }
+
+    /// Sets (or with nil, removes) `main_dir` for one agent, keeping the rest
+    /// of the file as written. A file that exists but cannot be read stops
+    /// here, so other agents' settings are never written over.
+    public static func setMainDir(_ id: String, to path: String?, url: URL = defaultURL) throws {
+        var text = ""
+        do {
+            text = try String(contentsOf: url, encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            // No file yet: start from nothing.
+        }
+        var lines = text.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        let name = "harness.\(id)"
+        if let path, isDiskRoot(path) {
+            throw TackroomError.invalid(L("不能把整個磁碟設為 skill 資料夾，請選一個資料夾。"))
+        }
+        let value = path.map { "main_dir = " + MiniTOML.quote($0) }
+        var hidden = MiniTOML.continuationLines(lines)
+
+        /// The table a line opens, read the way `MiniTOML.parse` reads it.
+        func header(_ index: Int) -> (name: String, array: Bool)? {
+            if hidden.contains(index) { return nil }
+            let line = lines[index]
+            let t = MiniTOML.stripComment(line).trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[[") && t.hasSuffix("]]") {
+                return (MiniTOML.unquoteKey(String(t.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)), true)
+            }
+            if t.hasPrefix("[") && t.hasSuffix("]") {
+                return (MiniTOML.unquoteKey(String(t.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)), false)
+            }
+            return nil
+        }
+        func isMainDirKey(_ index: Int) -> Bool {
+            if hidden.contains(index) { return false }
+            let t = MiniTOML.stripComment(lines[index])
+            guard let eq = t.firstIndex(of: "=") else { return false }
+            return MiniTOML.unquoteKey(String(t[..<eq]).trimmingCharacters(in: .whitespaces)) == "main_dir"
+        }
+        func tableEnd(after start: Int) -> Int {
+            ((start + 1)..<lines.count).first { header($0) != nil } ?? lines.count
+        }
+
+        // Every table of this name loses its `main_dir`; the first one gets the new value.
+        // Line numbers shift as lines go: remove from the bottom up, then
+        // work out the hidden lines again.
+        let starts = lines.indices.filter { header($0).map { $0.name == name && !$0.array } ?? false }
+        var removals: [Int] = []
+        for start in starts {
+            let end = tableEnd(after: start)
+            for key in ((start + 1)..<end).filter(isMainDirKey) {
+                // The key, and the lines its value runs on to.
+                var last = key
+                while hidden.contains(last + 1) { last += 1 }
+                removals += Array(key...last)
+            }
+        }
+        for i in removals.sorted(by: >) { lines.remove(at: i) }
+        hidden = MiniTOML.continuationLines(lines)
+        let firstStart = lines.indices.first { header($0).map { $0.name == name && !$0.array } ?? false }
+        if let start = firstStart, let value { lines.insert(value, at: start + 1) }
+        hidden = MiniTOML.continuationLines(lines)
+        // Drop tables of this name left with nothing at all (comments are kept).
+        for start in lines.indices.filter({ header($0).map { $0.name == name && !$0.array } ?? false }).reversed() {
+            let end = tableEnd(after: start)
+            if lines[(start + 1)..<end].allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                lines.removeSubrange(start..<end)
+                hidden = MiniTOML.continuationLines(lines)
+            }
+        }
+        if starts.isEmpty, let value {
+            if let last = lines.last, !last.isEmpty { lines.append("") }
+            lines += ["[\(name)]", value]
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// `~` expanded, `.` and `..` and a trailing `/` taken out, so two ways of
+    /// writing one folder compare equal.
+    public static func normalized(_ path: String) -> String {
+        URL(fileURLWithPath: Paths.expand(path)).standardizedFileURL.path
+    }
+
+    /// The top of a disk (`/`, `/Volumes/<disk>`, or any volume's mount
+    /// point): never a skill folder, since agents would walk the whole disk.
+    static func isDiskRoot(_ path: String) -> Bool {
+        // As written (a disk not plugged in yet), then where a link really leads.
+        for p in [normalized(path), Paths.realpath(normalized(path))].compactMap({ $0 }) {
+            if p == "/" { return true }
+            let parts = p.split(separator: "/")
+            if parts.count == 2, parts[0] == "Volumes" { return true }
+            if (try? URL(fileURLWithPath: p).resourceValues(forKeys: [.isVolumeKey]).isVolume) == true { return true }
+        }
+        return false
+    }
+
     public static func apply(_ tables: [TOMLTable], to base: [HarnessAdapter]) -> [HarnessAdapter] {
         var adapters = base
         for table in tables where table.name.hasPrefix("harness.") {
@@ -257,6 +408,22 @@ public enum AdapterConfig {
                     + ranked("global_dirs", .global, .user, g)
                     + ranked("legacy_dirs", .global, .legacy, g + 30)
                     + ranked("builtin_dirs", .global, .builtin, g + 40)
+            }
+            // `main_dir`: the agent's own global folder lives somewhere else.
+            // Folders inside it (Codex's `skills/.system`) move along; folders
+            // other agents share stay where they are.
+            if let main = v["main_dir"]?.string, !main.isEmpty, !isDiskRoot(main), let primary = adapter.mainDir {
+                let old = normalized(primary)
+                let new = main.count > 1 && main.hasSuffix("/") ? String(main.dropLast()) : main
+                for i in adapter.roots.indices where adapter.roots[i].scope == .global {
+                    let path = normalized(adapter.roots[i].path)
+                    if path == old {
+                        adapter.roots[i].path = new
+                    } else if path.hasPrefix(old + "/") {
+                        adapter.roots[i].path = new + path.dropFirst(old.count)
+                    }
+                }
+                if adapter.writeDir != nil { adapter.writeDir = new } else { adapter.ownDir = new }
             }
             if let index = adapters.firstIndex(where: { $0.id == id }) {
                 adapters[index] = adapter

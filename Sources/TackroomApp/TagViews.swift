@@ -30,7 +30,7 @@ struct TagMenuItems: View {
             }
         }
         Divider()
-        Button("新增標籤…") { model.newTagFor = names }
+        Button("新增標籤…") { model.openCreateTagPrompt(for: names) }
     }
 }
 
@@ -79,9 +79,13 @@ struct SkillTagChip: View {
     let primary: Bool
     var single = false
     @State private var hovering = false
+    @FocusState private var focused: Target?
+
+    private enum Target: Hashable { case tag, remove }
 
     var body: some View {
         let style = model.style(ofTag: tag)
+        let showsRemove = hovering || focused != nil
         HStack(spacing: 0) {
             Button {
                 if !primary { model.makePrimaryTag(tag, for: skill) }
@@ -94,12 +98,13 @@ struct SkillTagChip: View {
                     }
                     Text(tag).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink)
                 }
-                .padding(.leading, 9).padding(.trailing, hovering ? 3 : 9).frame(height: 24)
+                .padding(.leading, 9).padding(.trailing, showsRemove ? 3 : 9).frame(height: 24)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(primary ? (single ? tag : L("主要標籤：清單圖示依此顯示")) : L("設為主要標籤"))
-            if hovering {
+            .focused($focused, equals: .tag)
+            .hint(primary ? (single ? tag : L("主要標籤：清單圖示依此顯示")) : L("設為主要標籤"), focused: focused == .tag)
+            if showsRemove {
                 Button { model.setTag(tag, on: false, for: [skill]) } label: {
                     Image(systemName: "xmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.ink2)
                         .frame(width: 16, height: 16)
@@ -108,7 +113,9 @@ struct SkillTagChip: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScale())
-                .help("移除「\(tag)」")
+                .focused($focused, equals: .remove)
+                .accessibilityLabel(L("移除「\(tag)」"))
+                .hint(L("移除「\(tag)」"), focused: focused == .remove)
                 .transition(.opacity.combined(with: .scale(scale: 0.6)))
             }
         }
@@ -165,7 +172,7 @@ struct TagPicker: View {
                 .padding(.horizontal, 10).frame(height: 30)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Theme.pillBg))
                 .focused($focused)
-                .onSubmit { submit(query, exact: exact, first: shown.first?.name) }
+                .onSubmit { submit(query, exact: exact) }
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(shown, id: \.name) { tag in
@@ -186,7 +193,7 @@ struct TagPicker: View {
                         .buttonStyle(HoverTint(radius: 6, hPad: 8, height: 28))
                     }
                     if !query.isEmpty && !exact {
-                        Button { submit(query, exact: false, first: nil) } label: {
+                        Button { submit(query, exact: false) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
                                 Text("新增「\(query)」").font(.system(size: 12.5, weight: .medium))
@@ -208,10 +215,10 @@ struct TagPicker: View {
         .onAppear { focused = true }
     }
 
-    private func submit(_ query: String, exact: Bool, first: String?) {
+    private func submit(_ query: String, exact: Bool) {
         guard !query.isEmpty else { return }
         if exact { model.toggleTag(query, for: names) }
-        else if let created = model.createTag(query) { model.setTag(created, on: true, for: names) }
+        else if !model.createTag(query, for: names) { return }
         text = ""
     }
 }
@@ -229,22 +236,23 @@ struct BatchPanel: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text("已選取 \(names.count) 個 skill")
                     .font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                Text("批次編輯")
+                Text(L("批次編輯"))
                     .font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                    .hint(L("⌘ 點選可加選或取消，⇧ 點選可連續選取；也可拖到左側標籤。"))
                     .padding(.top, 10)
                 Text(names.joined(separator: L("、")))
                     .font(.system(size: 13)).foregroundStyle(Theme.ink2).lineSpacing(4)
                     .lineLimit(3).truncationMode(.tail)
                     .padding(.top, 8)
 
-                sectionLabel(L("標籤"), trailing: L("點選以加上或移除"))
+                sectionLabel(L("標籤"), hint: L("點選以加上或移除"))
                 FlowRow(spacing: 6) {
                     ForEach(model.tagBook.tags, id: \.name) { tag in
                         TagChip(name: tag.name, state: model.tagState(tag.name, for: names)) {
                             model.toggleTag(tag.name, for: names)
                         }
                     }
-                    Button { model.newTagFor = names } label: {
+                    Button { model.openCreateTagPrompt(for: names) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "plus").font(.system(size: 9, weight: .semibold))
                             Text("新增標籤").font(.system(size: 11.5, weight: .medium))
@@ -257,7 +265,7 @@ struct BatchPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
 
-                sectionLabel(L("其他"), trailing: nil)
+                sectionLabel(L("其他"))
                 HStack(spacing: 8) {
                     if !adoptable.isEmpty {
                         PillButton(title: L("納入 Tackroom 管理（\(adoptable.count) 個）…"), primary: true) {
@@ -268,25 +276,21 @@ struct BatchPanel: View {
                     PillButton(title: allPinned ? L("全部取消釘選") : L("全部釘選")) {
                         withAnimation(Theme.spring) { names.forEach { model.setPinned($0, !allPinned) } }
                     }
+                    let shown = model.groups(for: item, search: false).filter { names.contains($0.name) }
+                    if shown.contains(where: { $0.managementEntry?.source.hasPrefix("github:") == true }) {
+                        PillButton(title: L("匯出清單給朋友…")) { model.exportSet(shown, suggestedName: L("我的 skill")) }
+                    }
                     PillButton(title: L("取消選取")) { model.clearMultiSelection() }
                 }
 
-                Text("⌘ 點選可加選或取消，⇧ 點選可連續選取；也可拖到左側標籤。")
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 22).padding(.bottom, 40)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(EdgeInsets(top: 44, leading: 40, bottom: 0, trailing: 40))
+            .padding(EdgeInsets(top: 44, leading: 40, bottom: 40, trailing: 40))
         }
     }
 
-    private func sectionLabel(_ text: String, trailing: String?) -> some View {
-        HStack {
-            Text(text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2)
-            Spacer()
-            if let trailing { Text(trailing).font(.system(size: 11)).foregroundStyle(Theme.ink3) }
-        }
+    private func sectionLabel(_ text: String, hint: String? = nil) -> some View {
+        Text(text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2).hint(hint)
         .padding(.top, 30).padding(.bottom, 10)
     }
 }

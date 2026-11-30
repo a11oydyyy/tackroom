@@ -14,23 +14,28 @@ enum Theme {
     static let paper = dynamic(0xFFFEFB, 0x2B2A28)
     // Ink
     static let ink = dynamic(0x191917, 0xF0EFEB)
-    static let ink2 = dynamic(0x6B6A66, 0xA2A19C)
-    static let ink3 = dynamic(0x85847F, 0x8C8B86)
+    // Secondary text keeps at least 4.5:1 against the window and panes (WCAG AA);
+    // with 「增加對比」 it steps up again.
+    static let ink2 = dynamicHC(0x5E5D59, 0xA8A7A2, hcLight: 0x3D3C39, hcDark: 0xCFCEC9)
+    static let ink3 = dynamicHC(0x6F6E69, 0x96958F, hcLight: 0x55544F, hcDark: 0xB4B3AE)
     // Overlays
     static let hover = dynamicA(0x000000, 0.035, 0xFFFFFF, 0.04)
     /// Hover wash laid over buttons and chips in the panes.
     static let tint = dynamicA(0x000000, 0.05, 0xFFFFFF, 0.08)
     static let sel = dynamicA(0x000000, 0.055, 0xFFFFFF, 0.07)
-    static let line = dynamicA(0x000000, 0.07, 0xFFFFFF, 0.07)
+    static var line: Color { increaseContrast ? dynamicA(0x000000, 0.22, 0xFFFFFF, 0.24) : dynamicA(0x000000, 0.07, 0xFFFFFF, 0.07) }
     static let hair = dynamicA(0x000000, 0.08, 0xFFFFFF, 0.09)
     static let pillBg = dynamicA(0x000000, 0.05, 0xFFFFFF, 0.06)
     static let selStroke = dynamicA(0x000000, 0.13, 0xFFFFFF, 0.16)
     // Accents
     static let brand = dynamic(0xA4502A, 0xD9774F)
+    // Terracotta for controls with white labels.
+    static let brandFill = dynamic(0xA4502A, 0xA54F30)
     static let brandSoft = dynamicA(0xA4502A, 0.32, 0xD9774F, 0.45)
     static let solid = dynamic(0x191917, 0xF0EFEB)
     static let onSolid = dynamic(0xFFFFFF, 0x1B1B1A)
-    static let amber = dynamic(0xB06A00, 0xE9AD5E)
+    static let amber = dynamic(0x8A5200, 0xE9AD5E)
+    static let attentionWash = dynamicA(0x8A5200, 0.08, 0xE9AD5E, 0.14)
     static let red = dynamic(0xC0392B, 0xFF8D7E)
     static let green = dynamic(0x22693A, 0x7FD39A)
     static let swOff = dynamic(0xE0DFDB, 0x45443F)
@@ -45,6 +50,22 @@ enum Theme {
 
     static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
         dynamicA(light, 1, dark, 1)
+    }
+
+    static var increaseContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+
+    /// Like `dynamic`, with stronger colors when 「增加對比」 is on.
+    static func dynamicHC(_ light: UInt32, _ dark: UInt32, hcLight: UInt32, hcDark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
+                                                     .accessibilityHighContrastDarkAqua])
+            switch isDark {
+            case .accessibilityHighContrastAqua?: return nsColor(hcLight)
+            case .accessibilityHighContrastDarkAqua?: return nsColor(hcDark)
+            case .darkAqua?: return nsColor(increaseContrast ? hcDark : dark)
+            default: return nsColor(increaseContrast ? hcLight : light)
+            }
+        })
     }
 
     static func dynamicA(_ light: UInt32, _ la: CGFloat, _ dark: UInt32, _ da: CGFloat) -> Color {
@@ -67,13 +88,14 @@ struct TagStyle {
     var color: Color
     var icon: String
 
-    /// The palette a tag's color key picks from (light, dark).
+    /// The palette also serves as text ink on 12% tinted tag chips.
     static let colors: [String: Color] = [
-        "blue": Theme.dynamic(0x3F72C4, 0x7EA6E6), "purple": Theme.dynamic(0x7C55BD, 0xB494E6),
-        "green": Theme.dynamic(0x23866F, 0x6CC7B2), "orange": Theme.dynamic(0xBF6A1D, 0xEDA766),
-        "red": Theme.dynamic(0xC0453A, 0xF08A80), "pink": Theme.dynamic(0xB8457E, 0xEB8DBA),
-        "teal": Theme.dynamic(0x1F7F95, 0x6CC2D6), "gray": Theme.dynamic(0x6B6A66, 0xA2A19C),
+        "blue": Theme.dynamic(0x3262AA, 0x7EA6E6), "purple": Theme.dynamic(0x7046A9, 0xB494E6),
+        "green": Theme.dynamic(0x196B57, 0x6CC7B2), "orange": Theme.dynamic(0x9B5012, 0xEDA766),
+        "red": Theme.dynamic(0xB33D32, 0xF08A80), "pink": Theme.dynamic(0xA43670, 0xEB8DBA),
+        "teal": Theme.dynamic(0x176B7D, 0x6CC2D6), "gray": Theme.dynamic(0x62615D, 0xA2A19C),
     ]
+    static func accent(_ key: String) -> Color { colors[key] ?? Theme.ink2 }
     static let colorNames: [String: String] = [
         "blue": L("藍"), "purple": L("紫"), "green": L("綠"), "orange": L("橘"), "red": L("紅"), "pink": L("粉紅"), "teal": L("青"), "gray": L("灰"),
     ]
@@ -95,7 +117,7 @@ struct TagStyle {
     /// Any other tag: a tag shape.
     static let tagIcon = "M3.5 3.5h6l7 7-6 6-7-7zM7 7h.01"
 
-    static let untagged = TagStyle(name: L("未分類"), caps: "SKILL", color: Theme.ink2,
+    static let untagged = TagStyle(name: L("未分類"), caps: "SKILL", color: Theme.dynamic(0x795A2A, 0xD2B47E),
                                    icon: "M5.5 3h6l3 3v11h-9zM11.5 3v3h3M8 10h4.5M8 13h4.5")
 
     static func of(_ tag: String?, colorKey: String?) -> TagStyle {
@@ -215,15 +237,27 @@ struct AgentLogo: View {
     var size: CGFloat = 16
 
     var body: some View {
-        Text(Self.letters(adapter))
-            .font(.system(size: size * 0.5, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Color(hex: Self.color(adapter))))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .strokeBorder(Theme.dynamicA(0x000000, 0.12, 0xFFFFFF, 0.28), lineWidth: 0.5))
-            .help(adapter.name)
-            .accessibilityLabel(adapter.name)
+        Group {
+            if let icon = AgentIcons.icon(for: adapter) {
+                // Margins are trimmed (see AgentIcons), so every icon fills
+                // the same box the letters did.
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+            } else {
+                Text(Self.letters(adapter))
+                    .font(.system(size: size * 0.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Color(hex: Self.color(adapter))))
+                    .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                        .strokeBorder(Theme.dynamicA(0x000000, 0.12, 0xFFFFFF, 0.28), lineWidth: 0.5))
+            }
+        }
+        .hint(adapter.name)
+        .accessibilityLabel(adapter.name)
     }
 
     static func letters(_ a: HarnessAdapter) -> String {
@@ -252,6 +286,77 @@ struct AgentLogo: View {
     }
 }
 
+/// Each agent's own app icon, from the app on this Mac. Agents without an
+/// app of their own borrow their maker's (Gemini CLI → Gemini); with nothing
+/// installed, the two-letter square stays.
+@MainActor
+enum AgentIcons {
+    private static var cache: [String: NSImage?] = [:]
+
+    /// Apps to look for, by bundle id, after the adapter's own app path.
+    static let bundleIDs: [String: [String]] = [
+        "claude-code": ["com.anthropic.claudefordesktop"],
+        "codex": ["com.openai.codex"],
+        "antigravity": ["com.google.antigravity"],
+        "deepseek": ["com.deepseek.dsh"],
+        "cursor": ["com.todesktop.230313mzl4w4u92"],
+        "opencode": ["ai.opencode.desktop"],
+        "gemini-cli": ["com.google.GeminiMacOS"],
+    ]
+
+    static func icon(for adapter: HarnessAdapter) -> NSImage? {
+        if let hit = cache[adapter.id] { return hit }
+        let image = find(adapter).map(trimmed)
+        cache[adapter.id] = image
+        return image
+    }
+
+    /// Apps leave different margins around their icon; cut each down to the
+    /// visible shape so they all line up at the same size.
+    private static func trimmed(_ image: NSImage) -> NSImage {
+        let side = 256
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return image }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        var minX = side, minY = side, maxX = -1, maxY = -1
+        for y in 0..<side {
+            for x in 0..<side where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX > minX, maxY > minY else { return image }
+        // Square, around the visible part.
+        let w = maxX - minX + 1, h = maxY - minY + 1, edge = max(w, h)
+        let crop = NSRect(x: CGFloat(minX) - CGFloat(edge - w) / 2, y: CGFloat(side - 1 - maxY) - CGFloat(edge - h) / 2,
+                          width: CGFloat(edge), height: CGFloat(edge))
+        let out = NSImage(size: NSSize(width: edge, height: edge))
+        out.lockFocus()
+        NSImage(cgImage: rep.cgImage!, size: NSSize(width: side, height: side))
+            .draw(in: NSRect(x: 0, y: 0, width: edge, height: edge), from: crop, operation: .copy, fraction: 1)
+        out.unlockFocus()
+        return out
+    }
+
+    private static func find(_ adapter: HarnessAdapter) -> NSImage? {
+        var apps: [URL] = []
+        if let path = adapter.appPath, FileManager.default.fileExists(atPath: path) { apps.append(URL(fileURLWithPath: path)) }
+        for id in bundleIDs[adapter.id] ?? [] {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { apps.append(url) }
+        }
+        guard let app = apps.first else { return nil }
+        // The Codex app (shared with ChatGPT) ships its Codex icon as a picture.
+        if adapter.id == "codex",
+           let codex = NSImage(contentsOf: app.appendingPathComponent("Contents/Resources/icon-codex-light.png")) {
+            return codex
+        }
+        return NSWorkspace.shared.icon(forFile: app.path)
+    }
+}
+
 extension Color {
     init(hex: String) {
         let s = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
@@ -272,7 +377,7 @@ struct CountPill: View {
             .foregroundStyle(hot ? Color.white : Theme.ink2)
             .padding(.horizontal, 5)
             .frame(minWidth: 22, minHeight: 17)
-            .background(RoundedRectangle(cornerRadius: 5).fill(hot ? Theme.brand : Theme.pillBg))
+            .background(RoundedRectangle(cornerRadius: 5).fill(hot ? Theme.brandFill : Theme.pillBg))
             .scaleEffect(hot && !shown ? 0.01 : 1)
             .contentTransition(.numericText())
             .onAppear { withAnimation(Theme.spring.delay(0.3)) { shown = true } }
@@ -286,16 +391,21 @@ struct TwoTone: View {
     let strong: String
     let rest: String
     var size: CGFloat = 22
+    var hint: String?
 
-    init(strong: String, rest: String, size: CGFloat = 22) {
+    init(strong: String, rest: String, size: CGFloat = 22, hint: String? = nil) {
         func bare(_ s: String) -> String { s.hasSuffix("。") || s.hasSuffix(".") ? String(s.dropLast()) : s }
         self.strong = bare(strong)
         self.rest = bare(rest)
         self.size = size
+        self.hint = hint
     }
 
     var body: some View {
-        (Text(strong).foregroundStyle(Theme.ink) + Text(rest.isEmpty ? "" : "\n" + rest).foregroundStyle(Theme.ink3))
+        VStack(alignment: .leading, spacing: 2) {
+            Text(strong).foregroundStyle(Theme.ink).hint(hint)
+            if !rest.isEmpty { Text(rest).foregroundStyle(Theme.ink3) }
+        }
             .font(.system(size: size, weight: .semibold))
             .tracking(-0.012 * size)
             .lineSpacing(2)
@@ -307,6 +417,8 @@ struct TwoTone: View {
 struct BrandSwitch: View {
     let isOn: Bool
     var readOnly = false
+    /// What VoiceOver reads, e.g. the agent's name.
+    var label: String = ""
     let action: () -> Void
 
     var body: some View {
@@ -323,6 +435,9 @@ struct BrandSwitch: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.62), value: isOn)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(readOnly ? (isOn ? L("開啟，唯讀") : L("關閉，唯讀")) : (isOn ? L("開啟") : L("關閉")))
+        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -415,31 +530,6 @@ struct TopFade: View {
     }
 }
 
-/// A small ⓘ that shows a longer explanation on click (and on hover).
-struct InfoDot: View {
-    let text: String
-    var size: CGFloat = 11
-    @State private var open = false
-    @State private var hovering = false
-
-    var body: some View {
-        Button { open.toggle() } label: {
-            Image(systemName: "info.circle").font(.system(size: size))
-                .foregroundStyle(hovering || open ? Theme.ink : Theme.ink3)
-                .frame(width: size + 8, height: size + 8).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }
-        .help(text)
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            Text(text).font(.system(size: 12)).foregroundStyle(Theme.ink).lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 280, alignment: .leading)
-                .padding(14)
-        }
-    }
-}
-
 // MARK: Column resizing
 
 /// An invisible strip on a column edge: drag to resize, double-click to reset.
@@ -476,7 +566,7 @@ struct ColumnResizer: View {
                 .onEnded { _ in start = nil; if !hovering { NSCursor.arrow.set() } }
         )
         .onTapGesture(count: 2) { withAnimation(Theme.spring) { width = reset } }
-        .help("拖動調整寬度，按兩下恢復")
+        .hint(L("拖動調整寬度，按兩下恢復"), wash: false)
     }
 }
 

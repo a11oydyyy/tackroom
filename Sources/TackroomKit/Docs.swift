@@ -13,12 +13,16 @@ public struct AgentDoc: Sendable, Hashable, Identifiable {
 }
 
 public enum AgentDocs {
+    /// Kept as the "before" text of a file that did not exist yet.
+    static let absent = "\u{0}tackroom: no such file\u{0}"
+
     /// Global instruction files, when they exist.
-    public static let globalFiles = ["~/.claude/CLAUDE.md", "~/.codex/AGENTS.md", "~/.gemini/GEMINI.md"]
+    public static let globalFiles = ["~/.claude/CLAUDE.md", "~/.codex/AGENTS.md", "~/.gemini/GEMINI.md",
+                                     "~/.config/opencode/AGENTS.md", "~/.dsh/AGENTS.md"]
 
     public static func global() -> [AgentDoc] {
         globalFiles.map(Paths.expand).filter { FileManager.default.fileExists(atPath: $0) }.map {
-            AgentDoc(path: $0, name: ($0 as NSString).lastPathComponent, projectID: nil, readBy: readBy($0))
+            AgentDoc(path: $0, name: Paths.abbreviate($0), projectID: nil, readBy: readBy($0))
         }
     }
 
@@ -40,23 +44,40 @@ public enum AgentDocs {
         }
     }
 
-    /// Agents (adapter ids) that load this file by themselves.
+    /// Agents (adapter ids) that load this file by themselves. Global files
+    /// belong to the agent whose folder they are in; in a project, AGENTS.md
+    /// is shared by the agents that follow that convention.
     public static func readers(_ path: String) -> [String] {
-        switch (path as NSString).lastPathComponent.uppercased() {
+        let home = Paths.home.path
+        let name = (path as NSString).lastPathComponent.uppercased()
+        if path.hasPrefix(home + "/.") {
+            let rel = String(path.dropFirst(home.count + 1))
+            switch (rel.split(separator: "/").first.map(String.init) ?? "", name) {
+            case (".claude", "CLAUDE.MD"): return ["claude-code"]
+            case (".codex", "AGENTS.MD"): return ["codex"]
+            case (".gemini", "GEMINI.MD"): return ["antigravity", "gemini-cli"]
+            case (".config", "AGENTS.MD") where rel.hasPrefix(".config/opencode/"): return ["opencode"]
+            case (".dsh", "AGENTS.MD"): return ["deepseek"]
+            default: break
+            }
+        }
+        switch name {
         case "CLAUDE.MD", "CLAUDE.LOCAL.MD": return ["claude-code"]
-        case "AGENTS.MD": return ["codex"]
-        case "GEMINI.MD": return ["antigravity"]
+        case "AGENTS.MD": return ["codex", "cursor", "opencode", "copilot", "devin", "deepseek"]
+        case "GEMINI.MD": return ["antigravity", "gemini-cli"]
         default: return []
         }
     }
 
+    /// "Codex、Cursor 會自動讀取", naming only agents found on this Mac
+    /// (all of them when none is).
     static func readBy(_ path: String) -> String? {
-        switch (path as NSString).lastPathComponent.uppercased() {
-        case "CLAUDE.MD", "CLAUDE.LOCAL.MD": return L("Claude Code 會自動讀取")
-        case "AGENTS.MD": return L("Codex 會自動讀取")
-        case "GEMINI.MD": return L("Antigravity 會自動讀取")
-        default: return nil
-        }
+        let ids = readers(path)
+        guard !ids.isEmpty else { return nil }
+        let known = DefaultAdapters.all.filter { ids.contains($0.id) }
+        let here = known.filter(\.isPresent)
+        let names = (here.isEmpty ? known : here).map(\.name)
+        return L("\(names.joined(separator: L("、"))) 會自動讀取")
     }
 
     /// Where the store keeps the text a document had before each edit.
@@ -90,6 +111,13 @@ extension Operations {
         }
         let current = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
         let backup = store.root.appendingPathComponent(AgentDocs.backupPath(for: path)).path
+        // The file did not exist before (made by keeping files alike): take it away again.
+        if old == AgentDocs.absent {
+            return Plan(title: title, op: .editDoc(path: path, project: project), actor: actor,
+                        preview: [PreviewLine(kind: .remove, text: L("移除 \(short(path))（當時還沒有這個檔案）"))],
+                        steps: [.verifyText(path: path, text: current), .writeFile(path: backup, contents: current), .trash(path), .commit(title)],
+                        blocker: nil)
+        }
         return Plan(title: title, op: .editDoc(path: path, project: project), actor: actor,
                     preview: [PreviewLine(kind: .change, text: L("\(short(path)) 改回修改前的內容"))],
                     steps: [.writeFile(path: backup, contents: current), .writeFile(path: path, contents: old), .commit(title)],

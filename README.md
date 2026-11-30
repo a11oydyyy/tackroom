@@ -8,7 +8,7 @@
 
 Tackroom is a native macOS app for [Agent Skills](https://agentskills.io) (folders with a `SKILL.md`). Claude Code, Codex, Antigravity, Cursor and others each read skills from their own folders, and the same skill often ends up copied, outdated or changed in several places. Tackroom shows all of them side by side, keeps one copy of each skill you choose to manage, and links it into the agents you turn it on for.
 
-> **Early preview (0.1).** It works on the author's Mac every day, but expect rough edges. Back up anything you care about, and read the preview Tackroom shows before you confirm a change.
+> **Early preview (0.2).** It works on the author's Mac every day, but expect rough edges. Back up anything you care about, and read the preview Tackroom shows before you confirm a change.
 
 [繁體中文說明在下方](#繁體中文)
 
@@ -23,8 +23,9 @@ Tackroom is a native macOS app for [Agent Skills](https://agentskills.io) (folde
   ![Reviewing an update](docs/update-review.png)
 - **Notice outside changes.** If a managed skill is edited outside Tackroom, you see the difference and choose to keep or restore it.
 - **Undo.** Every change is a git commit and can be put back from History.
-- **Agent requests.** Agents can look skills up and *propose* changes with the `tackroom` command line; nothing changes until you agree in the app.
-- **Also:** a read-only overview of MCP servers (secret values are never shown), your instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) with in-app editing, tags, and frequently used skills counted from conversation logs (names only; can be turned off).
+- **Agent requests.** Agents can look skills up and *propose* changes with the `tackroom` command line or the local MCP server, one at a time or several on one card; nothing changes until you agree in the app. An agent can also explain a skill or an update in plain words, shown next to Tackroom's own risk check.
+- **Create and share.** Write a new skill in the app, export a skill list for a friend to install with a preview, and optionally keep `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` alike.
+- **Also:** a read-only overview of MCP servers (recognizable secret values are hidden), your instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) with in-app editing, tags, and frequently used skills counted from conversation logs (names only; can be turned off).
 - **Languages:** 繁體中文, 简体中文 and English.
 
 ## Supported agents
@@ -45,7 +46,7 @@ Several agents also read each other's folders (Cursor and OpenCode read `~/.clau
 
 ## Requirements
 
-- macOS 14 or later, Apple silicon
+- macOS 14 or later, Apple silicon or Intel
 - Xcode 16 or later (Swift 6) to build from source
 - `git` (comes with the Xcode command line tools)
 
@@ -58,9 +59,17 @@ cd tackroom
 open build/Tackroom.app
 ```
 
-The app is not notarized. If you download a prebuilt copy instead of building it, macOS will say it cannot verify the developer: right-click the app, choose **Open**, and confirm once.
+The app is not notarized yet. If you download a prebuilt copy instead of building it, macOS will say it cannot verify the developer. Try to open it once, then go to **System Settings › Privacy & Security**, click **Open Anyway** next to the message about Tackroom, and confirm (on macOS 14 you can also right-click the app and choose **Open**). Builds run on Apple silicon and Intel Macs. For signing and notarizing a release, see [docs/RELEASING.md](docs/RELEASING.md).
 
 Optional: in **Settings › Agent command line tool**, install `tackroom` into `~/.local/bin` so agents can look up skills and send requests.
+
+### Connect an agent via MCP
+
+Set the local MCP server command to the absolute path of `Tackroom.app/Contents/Resources/tackroom`, with arguments `["mcp", "serve"]` (stdio). The tools are `list_skills`, `skill_status`, `read_skill`, `check_updates`, `list_activity`, `propose_change`, `propose_changes`, `list_proposals`, `list_explain_requests`, `get_explain_material`, and `submit_explanation`. `check_updates` compares cached versions that the app downloads every six hours. Agents can request an update when the managed skill has no local edits, request pinning or unpinning, and request adding or removing a tag. Use `propose_changes` for 2–20 related changes with a shared reason. It returns a batch ID and each proposal ID. The user reviews them on one card and chooses which items to approve. The agent can check each outcome by ID in `list_proposals`.
+
+Use **Ask agent to explain** in a skill's details or an update review, then paste the copied prompt into your connected agent. The agent reads the local material with `get_explain_material` and posts its answer with `submit_explanation`. Waiting requests are listed by `list_explain_requests` and expire after 24 hours. Explanations are for reference. Use Tackroom's risk check to decide whether to apply an update.
+
+The sender shown on a request is the name the agent's MCP client reports when it connects (shown as "claims to be…", since it cannot be verified). To set it yourself, add the environment variable `TACKROOM_AGENT=<agent id>` (for example `codex` or `claude-code`) to the server entry; it wins over the reported name. Without a `project`, `list_skills`, `skill_status`, and `read_skill` also look at the folder the agent started the server in.
 
 ## How it keeps your files safe
 
@@ -86,9 +95,7 @@ swift test                        # unit tests (they only use temporary folders)
 ## Known limitations
 
 - Early preview: no automatic app updates, no notarized build yet.
-- Skills installed inside projects are not yet checked for updates.
 - GitHub Copilot and Devin support follows their documentation and has not been tested on a real install.
-- The `tackroom` command line prints Traditional Chinese.
 
 ## License
 
@@ -106,11 +113,11 @@ swift test                        # unit tests (they only use temporary folders)
 
 Tackroom 是 macOS 原生 app，管理 [Agent Skills](https://agentskills.io)（含 `SKILL.md` 的資料夾）。Claude Code、Codex、Antigravity、Cursor 等各自從不同資料夾讀 skill，同一個 skill 常常被複製好幾份、版本不同或被改過。Tackroom 把它們並排列出；你選擇納入管理的 skill 只保留一份，再用捷徑接到你要開啟的 agent。
 
-> **早期預覽版（0.1）。** 作者每天在用，但仍可能有不完善的地方。重要資料請先備份，確認任何變更前請看過 Tackroom 列出的預覽。
+> **早期預覽版（0.2）。** 作者每天在用，但仍可能有不完善的地方。重要資料請先備份，確認任何變更前請看過 Tackroom 列出的預覽。
 
-**功能**：總覽各 agent 載入的 skill 與問題（副本不同、重複載入、捷徑失效）；納入管理後為各 agent 開關；從 GitHub、資料夾或 .zip 安裝（全域或單一專案），安裝前檢查風險；每 6 小時檢查上游更新，分開顯示作者的變更與你的修改，可合併；發現 Tackroom 以外的修改；每次變更都記在「紀錄」，可以恢復；agent 只能透過 `tackroom` 命令列送出請求，你同意才執行；另有 MCP 唯讀總覽（不顯示金鑰）、指令文件編輯、標籤、常用 skill（只數名字，可關閉）；介面支援繁體中文、简体中文、English。
+**功能**：總覽各 agent 載入的 skill 與問題（副本不同、重複載入、捷徑失效）；納入管理後為各 agent 開關；從 GitHub、資料夾或 .zip 安裝（全域或單一專案），安裝前檢查風險；每 6 小時檢查上游更新，分開顯示作者的變更與你的修改，可合併；發現 Tackroom 以外的修改；每次變更都記在「紀錄」，可以恢復；agent 可透過命令列或本機 MCP 送出請求（可一次送多項），你同意才執行，也可請 agent 用白話解釋 skill 或更新；可在 app 內寫新 skill、匯出 skill 清單給朋友、讓 CLAUDE.md／AGENTS.md／GEMINI.md 保持一致；另有 MCP 唯讀總覽（認得出的金鑰會隱藏）、指令文件編輯、標籤、常用 skill（只數名字，可關閉）；介面支援繁體中文、简体中文、English。
 
-**建置**：需要 macOS 14 以上（Apple 晶片）與 Xcode 16 以上。執行 `./scripts/build-app.sh` 後開啟 `build/Tackroom.app`。這個 app 沒有經過 Apple 公證，第一次開啟請在 app 上按右鍵選「打開」。
+**建置**：需要 macOS 14 以上（Apple 晶片或 Intel）與 Xcode 16 以上。執行 `./scripts/build-app.sh` 後開啟 `build/Tackroom.app`。這個 app 目前還沒有經過 Apple 公證，第一次開啟時先試著打開一次，再到「系統設定 › 隱私權與安全性」按「強制打開」並確認（macOS 14 也可以在 app 上按右鍵選「打開」）。正式簽章與公證的步驟見 docs/RELEASING.md。MCP 請求顯示的送出者是 agent 連線時自己報的名字；也可以在 MCP 設定加環境變數 `TACKROOM_AGENT=<agent 代號>` 指定。
 
 **安全原則**：確認前不做任何變更；移除的檔案放進垃圾桶；保管區是 git repo，紀錄可以恢復；只在 agent 資料夾增刪捷徑，不改 agent 的設定檔；只有安裝 skill 和檢查更新時才會連網。
 

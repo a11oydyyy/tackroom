@@ -63,7 +63,8 @@ enum Secrets {
     static func isReference(_ value: String) -> Bool {
         let v = value.trimmingCharacters(in: .whitespaces)
         if v.isEmpty { return true }
-        if v.contains("${") || v.contains("$(") || v.contains("process.env") || v.hasPrefix("!!js") || v.hasPrefix("env:") || v.hasPrefix("op://") {
+        if v.contains("${") || v.contains("$(") || v.contains("process.env") || v.hasPrefix("!!js") || v.hasPrefix("env:") || v.hasPrefix("op://")
+            || v.contains("{env:") || v.contains("{file:") {
             return true
         }
         if v.hasPrefix("$"), v.dropFirst().allSatisfy({ $0.isUppercase || $0.isNumber || $0 == "_" }) { return true }
@@ -232,8 +233,11 @@ public enum MCPInventory {
             raws = dshYAML(String(decoding: data, as: UTF8.self))
         } else if (file as NSString).lastPathComponent == ".claude.json" {
             raws = claudeHome(data, project: scope == .project ? project : nil)
+        } else if (file as NSString).lastPathComponent.hasPrefix("opencode.json") {
+            raws = openCodeServers(data)
         } else {
             raws = jsonServers(data)
+            if adapter.id == "gemini-cli" { applyGeminiLists(data, to: &raws) }
         }
         return raws.map { clean($0, adapter: adapter, scope: scope, file: file, plugin: plugin) }
     }
@@ -256,7 +260,8 @@ public enum MCPInventory {
             address = a
             secrets += spots
         }
-        let transport: MCPTransport = r.url != nil ? ((r.type?.lowercased().contains("sse") ?? false) ? .sse : .http) : .stdio
+        let sse = r.type.map { $0.lowercased().contains("sse") } ?? (r.url.map { URL(string: $0)?.path.hasSuffix("/sse") == true } ?? false)
+        let transport: MCPTransport = r.url != nil ? (sse ? .sse : .http) : .stdio
         let program = r.command.map { cmd -> String in
             // A command line with spaces: keep the program, clean the rest as arguments.
             let words = Secrets.splitCommand(cmd)
@@ -295,6 +300,72 @@ public enum MCPInventory {
         if let disabled = v["disabled"] as? Bool { r.enabled = !disabled }
         if let enabled = v["enabled"] as? Bool { r.enabled = enabled }
         return r
+    }
+
+    /// Gemini CLI's `"mcp": {"allowed": [...], "excluded": [...]}`: servers it will not load are off.
+    static func applyGeminiLists(_ data: Data, to raws: inout [RawServer]) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let mcp = json["mcp"] as? [String: Any] else { return }
+        let allowed = (mcp["allowed"] as? [String]).map(Set.init)
+        let excluded = Set((mcp["excluded"] as? [String]) ?? [])
+        for i in raws.indices where excluded.contains(raws[i].name) || allowed.map({ !$0.contains(raws[i].name) }) == true {
+            raws[i].enabled = false
+        }
+    }
+
+    // MARK: OpenCode (opencode.json / .jsonc)
+
+    /// `"mcp": { name: { "type": "local", "command": [...], "environment": {...} } }`
+    /// or `{ "type": "remote", "url": ..., "headers": {...} }`.
+    static func openCodeServers(_ data: Data) -> [RawServer] {
+        let text = stripJSONComments(String(decoding: data, as: UTF8.self))
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.json5Allowed]) as? [String: Any],
+              let servers = json["mcp"] as? [String: Any] else { return [] }
+        return servers.compactMap { name, value in
+            guard let v = value as? [String: Any] else { return nil }
+            var r = RawServer(name: name)
+            if let command = v["command"] as? [Any] {
+                let words = command.map { "\($0)" }
+                r.command = words.first
+                r.args = Array(words.dropFirst())
+            } else {
+                r.command = v["command"] as? String
+            }
+            r.env = (v["environment"] as? [String: Any])?.mapValues { "\($0)" } ?? [:]
+            r.url = v["url"] as? String
+            r.headers = (v["headers"] as? [String: Any])?.mapValues { "\($0)" } ?? [:]
+            r.type = (v["type"] as? String) == "remote" ? "http" : nil
+            if let enabled = v["enabled"] as? Bool { r.enabled = enabled }
+            return r
+        }.sorted { $0.name < $1.name }
+    }
+
+    /// Removes `//` and `/* */` comments outside strings (JSONC).
+    static func stripJSONComments(_ text: String) -> String {
+        var out = ""
+        var chars = Array(text)[...]
+        var inString = false
+        while let c = chars.first {
+            chars = chars.dropFirst()
+            if inString {
+                out.append(c)
+                if c == "\\", let next = chars.first { out.append(next); chars = chars.dropFirst() }
+                else if c == "\"" { inString = false }
+            } else if c == "\"" {
+                inString = true; out.append(c)
+            } else if c == "/", chars.first == "/" {
+                while let n = chars.first, !n.isNewline { chars = chars.dropFirst() }
+            } else if c == "/", chars.first == "*" {
+                chars = chars.dropFirst()
+                while let n = chars.first {
+                    chars = chars.dropFirst()
+                    if n == "*", chars.first == "/" { chars = chars.dropFirst(); break }
+                }
+            } else {
+                out.append(c)
+            }
+        }
+        return out
     }
 
     /// `~/.claude.json`: user servers, or one project's local servers and switches.

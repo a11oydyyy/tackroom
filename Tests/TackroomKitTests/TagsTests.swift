@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import TackroomKit
 
@@ -56,6 +57,72 @@ struct TagsTests {
         try b.delete("腳本")
         #expect(b.tag(named: "腳本") == nil)
         #expect(b.skills.isEmpty)
+    }
+
+    @Test func everyEditReloadsOtherWritersBeforeSaving() throws {
+        let box = try Sandbox()
+        let url = box.root.appendingPathComponent("tags.json")
+        let stale = TagBook(url: url)
+        var fresh = stale
+        try fresh.create("custom")
+        try fresh.set("custom", on: true, for: ["old"])
+        try fresh.set("自動化", on: true, for: ["old"])
+        try fresh.create("unrelated")
+        let edits: [(inout TagBook) throws -> Void] = [
+            { try $0.create("created") },
+            { try $0.rename("custom", to: "renamed") },
+            { try $0.recolor("renamed", to: "teal") },
+            { try $0.makePrimary("自動化", for: "old") },
+            { try $0.renameSkill("old", to: "new") },
+            { try $0.set("renamed", on: true, for: ["second"]) },
+            { try $0.adoptLegacy(["legacy": ["legacy tag"]]) },
+            { try $0.delete("開發工具") },
+        ]
+        for edit in edits {
+            var writer = stale
+            try edit(&writer)
+            #expect(writer.tag(named: "unrelated") != nil)
+            #expect(writer == TagBook(url: url))
+        }
+        let saved = TagBook(url: url)
+        #expect(saved.tag(named: "created") != nil)
+        #expect(saved.tag(named: "renamed")?.color == "teal")
+        #expect(saved.tag(named: "開發工具") == nil)
+        #expect(saved.tags(of: "old").isEmpty)
+        #expect(saved.tags(of: "new") == ["自動化", "renamed"])
+        #expect(saved.tags(of: "second") == ["renamed"])
+        #expect(saved.tags(of: "legacy") == ["legacy tag"])
+    }
+
+    @Test func directEditWaitsForTheSameLockUsedByTagApproval() async throws {
+        let t = try OpsBox()
+        try t.box.skill(".claude/skills", "one")
+        let ops = t.ops
+        let queue = ProposalQueue(dir: t.box.root.appendingPathComponent("proposals"))
+        let proposal = try queue.submit(Proposal(agent: "qa", kind: .tag(name: "one", tag: "requested", on: true), reason: "review"),
+                                        operations: ops)
+        let snapshot = ops.readTagBook()
+        let lockURL = snapshot.url.appendingPathExtension("lock")
+        try FileManager.default.createDirectory(at: lockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        let ordinary = Task.detached {
+            var book = snapshot
+            try book.create("independent")
+        }
+        let approval = Task.detached { try queue.approveTag(proposal, operations: ops) }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(ops.readTagBook() == snapshot)
+        #expect(queue.get(proposal.id)?.approvalToken == nil)
+        try #require(flock(fd, LOCK_UN) == 0)
+        try await ordinary.value
+        let approved = try await approval.value
+        #expect(approved.tags(of: "one") == ["requested"])
+        let saved = ops.readTagBook()
+        #expect(saved.tag(named: "independent") != nil)
+        #expect(saved.tags(of: "one") == ["requested"])
     }
 
     @Test func lockfileTagsMoveOverOnce() throws {

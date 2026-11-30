@@ -61,3 +61,14 @@ public enum Paths {
         }
     }
 }
+
+extension Paths {
+    static func pointsTo(_ path: String, _ target: String) -> Bool {
+        if let real = Paths.realpath(path) { return real == Paths.realpath(target) }
+        guard let raw = try? FileManager.default.destinationOfSymbolicLink(atPath: path) else { return false }
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        return URL(fileURLWithPath: raw, relativeTo: parent).standardizedFileURL.path
+            == URL(fileURLWithPath: target).standardizedFileURL.path
+    }
+
+}

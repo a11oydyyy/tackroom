@@ -5,8 +5,10 @@ set -e
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
-touch Sources/TackroomKit/*.swift Sources/TackroomApp/*.swift
-swift build --product TackroomApp -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$OUT" >/dev/null 2>&1
+touch Sources/TackroomKit/*.swift Sources/TackroomApp/*.swift Sources/tackroom/*.swift
+for product in TackroomApp tackroom; do
+    swift build --product $product -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$OUT" >/dev/null 2>&1
+done
 python3 -I - "$OUT" <<'PY'
 import glob, json, plistlib, re, sys
 keys = {}
@@ -17,7 +19,7 @@ for f in glob.glob(sys.argv[1] + '/*.stringsdata'):
             keys.setdefault(k['key'], f"{j['source'].split('/')[-1]}:{k['location']['startingLine']}")
 def table(lang):
     found = set(re.findall(r'^"((?:[^"\\]|\\.)*)" = ', open(f'Localization/{lang}.lproj/Localizable.strings').read(), re.M))
-    found = {s.replace('\\"', '"').replace('\\\\', '\\') for s in found}
+    found = {s.replace('\\n', '\n').replace('\\"', '"').replace('\\\\', '\\') for s in found}
     try: found |= set(plistlib.load(open(f'Localization/{lang}.lproj/Localizable.stringsdict', 'rb')))
     except FileNotFoundError: pass
     return found

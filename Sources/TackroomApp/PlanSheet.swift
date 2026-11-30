@@ -8,25 +8,33 @@ struct PlanSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            TwoTone(strong: plan.title, rest: plan.blocker == nil ? L("確認前不會進行任何變更。") : "", size: 17)
-            if let blocker = plan.blocker {
+            TwoTone(strong: plan.title, rest: "", size: 17,
+                    hint: plan.blocker == nil ? L("確認前不會進行任何變更。") : nil)
+            if let blocker = plan.blocker, !plan.preview.contains(PreviewLine(kind: .warning, text: blocker)) {
                 Label(blocker, systemImage: "exclamationmark.triangle")
                     .font(.system(size: 13)).foregroundStyle(Theme.amber)
-            } else {
+            }
+            if plan.blocker == nil || !plan.preview.isEmpty {
                 ScrollView(.vertical, showsIndicators: true) { PreviewList(lines: plan.preview).padding(1) }
                     .frame(maxHeight: 320)
                     .fixedSize(horizontal: false, vertical: true)
-                if plan.preview.contains(where: { $0.kind == .change || $0.kind == .remove }) {
+                // Only when files really go to the Trash (a switch only removes links).
+                if plan.steps.contains(where: {
+                    switch $0 {
+                    case .trash, .trashPath, .trashReviewed: return true
+                    default: return false
+                    }
+                }) {
                     Text("原檔案會移至垃圾桶，並可在「紀錄」中恢復。")
                         .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                 }
             }
             HStack(spacing: 8) {
                 Spacer()
-                PillButton(title: L("取消")) { model.proposal = nil }
+                PillButton(title: L("取消")) { model.cancelProposal(plan) }
                     .keyboardShortcut(.cancelAction)
                 if plan.blocker == nil {
-                    PillButton(title: L("確認"), primary: true) { model.run(plan) }
+                    PillButton(title: L("確認"), primary: true) { model.confirmProposal(plan) }
                         .keyboardShortcut(.defaultAction)
                         .disabled(model.isWriting)
                 }
@@ -44,8 +52,8 @@ struct PreviewList: View {
     let lines: [PreviewLine]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(lines) { line in
+        LazyVStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: icon(line.kind))
                         .foregroundStyle(color(line.kind))

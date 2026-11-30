@@ -20,6 +20,7 @@ public struct Project: Codable, Sendable, Hashable, Identifiable {
 public enum LoadState: Sendable, Hashable {
     case loaded
     /// Codex: loaded, but other copies with the same name are loaded too.
+    case runtimeCandidate
     case loadedDuplicate
     /// Another copy with the same name wins; this one is ignored.
     case shadowed(byEntry: String)
@@ -79,7 +80,10 @@ public struct HarnessResult: Sendable, Hashable, Identifiable {
     public var placements: [Placement]
     public var roots: [RootReport]
 
-    public var activeCount: Int { placements.filter { $0.state.isActive && !$0.isHarnessOwned }.count }
+    public var activeCount: Int {
+        let user = placements.filter { !$0.isHarnessOwned }
+        return user.filter { $0.state.isActive }.count + Set(user.filter { $0.state == .runtimeCandidate }.map(\.copy.name)).count
+    }
     public var isInstalled: Bool {
         if !adapter.markers.isEmpty { return adapter.isPresent }
         return roots.contains { $0.exists } || adapter.appPath.map { FileManager.default.fileExists(atPath: $0) } == true
@@ -90,24 +94,50 @@ public enum Inventory {
     /// Reads every folder every agent uses, for the global scope or one project.
     public static func scan(adapters: [HarnessAdapter] = AdapterConfig.load(),
                             project: Project? = nil,
-                            codexDisabled: Set<String> = CodexConfig.disabledSkillFiles()) -> [HarnessResult] {
-        var cache: [String: RootScan] = [:]
-        func scanCached(_ path: String, flat: Bool) -> RootScan {
-            let key = path + (flat ? "|flat" : "")
-            if let hit = cache[key] { return hit }
-            let result = Scanner.scanRoot(path, acceptFlatMarkdown: flat)
-            cache[key] = result
-            return result
+                            codexDisabled: Set<String> = CodexConfig.disabledSkillFiles(),
+                            forReading: Bool = false) -> [HarnessResult] {
+        FolderHashMemo.$current.withValue(FolderHashMemo.current ?? FolderHashMemo()) {
+            scanOnce(adapters: adapters, project: project, codexDisabled: codexDisabled, forReading: forReading)
+        }
+    }
+
+    private static func scanOnce(adapters: [HarnessAdapter], project: Project?, codexDisabled: Set<String>, forReading: Bool) -> [HarnessResult] {
+        func key(_ path: String, _ flat: Bool, _ depth: SkillSearchDepth) -> String { path + (flat ? "|flat|" : "|") + depth.rawValue }
+        // Every folder any agent reads, scanned once and side by side.
+        var jobs: [(key: String, path: String, flat: Bool, depth: SkillSearchDepth)] = []
+        var queued: Set<String> = []
+        for adapter in adapters {
+            for root in adapter.roots {
+                for path in absolutePaths(for: root, adapter: adapter, project: project) {
+                    let depth = root.searchDepth ?? .direct, k = key(path, adapter.acceptsFlatMarkdown, depth)
+                    if queued.insert(k).inserted { jobs.append((k, path, adapter.acceptsFlatMarkdown, depth)) }
+                }
+            }
+        }
+        let memo = FolderHashMemo.current ?? FolderHashMemo()
+        let lock = NSLock()
+        nonisolated(unsafe) var scanned: [String: RootScan] = [:]
+        DispatchQueue.concurrentPerform(iterations: jobs.count) { i in
+            let job = jobs[i]
+            let result = FolderHashMemo.$current.withValue(memo) {
+                Scanner.scanRoot(job.path, acceptFlatMarkdown: job.flat, depth: job.depth, forReading: forReading)
+            }
+            lock.lock(); scanned[job.key] = result; lock.unlock()
+        }
+        let cache = scanned
+        func scanCached(_ path: String, flat: Bool, depth: SkillSearchDepth) -> RootScan {
+            cache[key(path, flat, depth)] ?? Scanner.scanRoot(path, acceptFlatMarkdown: flat, depth: depth, forReading: forReading)
         }
 
         return adapters.map { adapter in
+            let trusted = adapter.id != DefaultAdapters.geminiCLI.id || project.map { GeminiTrust.allows($0.path) } != false
             var reports: [RootReport] = []
             var placements: [Placement] = []
             var seenReal: [String: String] = [:]
 
             for root in adapter.roots.sorted(by: { $0.rank < $1.rank }) {
                 for path in absolutePaths(for: root, adapter: adapter, project: project) {
-                    let scan = scanCached(path, flat: adapter.acceptsFlatMarkdown)
+                    let scan = scanCached(path, flat: adapter.acceptsFlatMarkdown, depth: root.searchDepth ?? .direct)
                     var report = RootReport(harnessID: adapter.id, root: root, path: path, exists: scan.exists,
                                             error: scan.error, sameFolderAs: nil, skillCount: scan.copies.count)
                     if let real = scan.realPath {
@@ -120,7 +150,8 @@ public enum Inventory {
                     }
                     reports.append(report)
                     for copy in scan.copies {
-                        placements.append(Placement(harnessID: adapter.id, copy: copy, root: root, rootPath: path, state: .loaded,
+                        placements.append(Placement(harnessID: adapter.id, copy: copy, root: root, rootPath: path,
+                                                 state: root.scope == .project && !trusted ? .notLoadable(L("Gemini 尚未信任此專案")) : .loaded,
                                                  projectID: root.scope == .project ? project?.id : nil))
                     }
                 }
@@ -155,6 +186,18 @@ public enum Inventory {
         }
     }
 
+    static func afterRemoving(_ paths: Set<String>, from placements: [Placement], adapter: HarnessAdapter) -> [Placement] {
+        var remaining = placements.filter { !paths.contains(URL(fileURLWithPath: $0.copy.entryPath).standardizedFileURL.path) }
+        for i in remaining.indices {
+            switch remaining[i].state {
+            case .notLoadable, .disabledInConfig: break
+            default: remaining[i].state = .loaded
+            }
+        }
+        resolve(&remaining, adapter: adapter, codexDisabled: [])
+        return remaining
+    }
+
     static func resolve(_ placements: inout [Placement], adapter: HarnessAdapter, codexDisabled: Set<String>) {
         // Copies the agent can't use don't compete for the name.
         for i in placements.indices {
@@ -172,6 +215,11 @@ public enum Inventory {
                                 by: { placements[$0].copy.name })
         for (_, indices) in byName {
             let ordered = indices.sorted { placements[$0].root.rank < placements[$1].root.rank }
+            if adapter.id == DefaultAdapters.opencode.id,
+               Set(indices.map { placements[$0].copy.resolvedPath ?? placements[$0].copy.entryPath }).count > 1 {
+                for i in indices { placements[i].state = .runtimeCandidate }
+                continue
+            }
             switch adapter.sameName {
             case .listsAll:
                 if ordered.count > 1 { for i in ordered { placements[i].state = .loadedDuplicate } }

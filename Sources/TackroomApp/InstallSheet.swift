@@ -22,11 +22,16 @@ struct InstallSheet: View {
     @State private var target: UUID?
     @State private var risks: [String: RiskSeverity] = [:]
     @State private var riskTexts: [String: [String]] = [:]
+    /// A skill list from a friend: where each skill comes from, and notes.
+    @State private var origins: [String: SkillOrigin] = [:]
+    @State private var notes: [String] = []
+    @FocusState private var focusedSkill: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             TwoTone(strong: found.isEmpty ? L("安裝 skill") : L("安裝 \(chosen.count) 個"),
-                    rest: found.isEmpty ? L("貼上 GitHub 網址，或拖入資料夾、.zip 檔。") : L("請先檢視內容與風險，按「安裝」後才會安裝。"), size: 20)
+                    rest: "", size: 20,
+                    hint: found.isEmpty ? L("貼上 GitHub 網址，或拖入資料夾、.zip 檔。") : L("請先檢視內容與風險，按「安裝」後才會安裝。"))
 
             if found.isEmpty {
                 HStack(spacing: 8) {
@@ -40,86 +45,105 @@ struct InstallSheet: View {
                     PillButton(title: L("取得"), action: fetch).disabled(address.isEmpty || loading)
                 }
                 dropZone
+                HStack(spacing: 4) {
+                    Text("想自己寫一個？").font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                    Button("建立新 skill…") { close(); DispatchQueue.main.async { model.showingCreate = true } }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.brand)
+                }
             }
 
-            if loading { ProgressView().frame(maxWidth: .infinity) }
-            if let error { Label(error, systemImage: "exclamationmark.triangle").font(.system(size: 12.5)).foregroundStyle(Theme.amber) }
+            // A long list (a friend's skill list can hold many) scrolls; the buttons stay put.
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 16) {
+                    if loading { ProgressView().frame(maxWidth: .infinity) }
+                    if let error { Label(error, systemImage: "exclamationmark.triangle").font(.system(size: 12.5)).foregroundStyle(Theme.amber) }
+                    ForEach(notes, id: \.self) { note in
+                        Text(note).font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                    }
 
-            if !found.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(found.enumerated()), id: \.element.id) { i, skill in
-                        let risk = risks[skill.name] ?? .none
-                        Button {
-                            if chosen.contains(skill.name) { chosen.remove(skill.name) } else { chosen.insert(skill.name) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: chosen.contains(skill.name) ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 16)).foregroundStyle(chosen.contains(skill.name) ? Theme.brand : Theme.ink3)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(skill.name).font(.system(size: 13, weight: .semibold))
-                                    Text(skill.description).font(.system(size: 11.5)).foregroundStyle(Theme.ink2).lineLimit(1)
+                    if !found.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(Array(found.enumerated()), id: \.element.id) { i, skill in
+                                let risk = risks[skill.name] ?? .none
+                                let hint = ((riskTexts[skill.name] ?? []) + [Words.riskMethod]).joined(separator: "\n\n")
+                                Button {
+                                    if chosen.contains(skill.name) { chosen.remove(skill.name) } else { chosen.insert(skill.name) }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: chosen.contains(skill.name) ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 16)).foregroundStyle(chosen.contains(skill.name) ? Theme.brand : Theme.ink3)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(skill.name).font(.system(size: 13, weight: .semibold))
+                                            Text(skill.description).font(.system(size: 11.5)).foregroundStyle(Theme.ink2).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 6)
+                                        Text(risk == .high ? L("有高風險") : risk == .medium ? L("要注意") : L("沒有發現風險"))
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(risk == .high ? Theme.red : risk == .medium ? Theme.amber : Theme.green)
+                                            .padding(.horizontal, 8).frame(height: 20)
+                                            .background(Capsule().fill((risk == .high ? Theme.red : risk == .medium ? Theme.amber : Theme.green).opacity(0.12)))
+                                            .hint(hint, focused: focusedSkill == skill.id)
+                                    }
+                                    .padding(.horizontal, 14).frame(height: 50)
+                                    .contentShape(Rectangle())
                                 }
-                                Spacer(minLength: 6)
-                                Text(risk == .high ? L("有高風險") : risk == .medium ? L("要注意") : L("沒有發現風險"))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(risk == .high ? Theme.red : risk == .medium ? Theme.amber : Theme.green)
-                                    .padding(.horizontal, 8).frame(height: 20)
-                                    .background(Capsule().fill((risk == .high ? Theme.red : risk == .medium ? Theme.amber : Theme.green).opacity(0.12)))
-                                    .help(riskTexts[skill.name]?.joined(separator: "\n") ?? "")
+                                .buttonStyle(.plain)
+                                .focused($focusedSkill, equals: skill.id)
+                                .accessibilityHint(hint)
+                                .overlay(alignment: .top) { if i > 0 { Theme.line.frame(height: 0.5) } }
                             }
-                            .padding(.horizontal, 14).frame(height: 50)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .overlay(alignment: .top) { if i > 0 { Theme.line.frame(height: 0.5) } }
-                    }
-                }
-                .card()
+                        .card()
 
-                let flagged = found.filter { !(riskTexts[$0.name] ?? []).isEmpty }
-                if !flagged.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(flagged, id: \.id) { skill in
-                            ForEach(Array(Set(riskTexts[skill.name] ?? [])).sorted().prefix(3), id: \.self) { t in
-                                (Text(skill.name + L("：")).fontWeight(.semibold) + Text(t) + Text(Words.riskWhy(t).isEmpty ? "" : L("。") + Words.riskWhy(t)).foregroundStyle(Theme.ink2))
-                                    .font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
+                        let flagged = found.filter { !(riskTexts[$0.name] ?? []).isEmpty }
+                        if !flagged.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(flagged, id: \.id) { skill in
+                                    ForEach(Array(Set(riskTexts[skill.name] ?? [])).sorted().prefix(3), id: \.self) { t in
+                                        riskLine(skill: skill.name, finding: t)
+                                    }
+                                }
                             }
+                            .padding(.horizontal, 4)
                         }
-                        RiskMethodNote().padding(.top, 2)
-                    }
-                    .padding(.horizontal, 4)
-                }
 
-                HStack(spacing: 10) {
-                    Text("裝到").font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                    Picker("", selection: $target) {
-                        Text("全域").tag(UUID?.none)
-                        ForEach(model.projects) { project in
-                            Text("專案：\(project.name)").tag(UUID?.some(project.id))
-                        }
-                    }
-                    .labelsHidden().fixedSize()
-                    Text("給").font(.system(size: 12)).foregroundStyle(Theme.ink2).padding(.leading, 6)
-                    ForEach(choosableAgents) { adapter in
-                        Button {
-                            if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                AgentLogo(adapter: adapter, size: 16)
-                                Text(adapter.name).font(.system(size: 12, weight: .medium))
+                        HStack(spacing: 10) {
+                            Text("裝到").font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                            Picker("", selection: $target) {
+                                // A list from a friend installs globally.
+                                Text("全域").tag(UUID?.none)
+                                ForEach(model.projects) { project in
+                                    Text("專案：\(project.name)").tag(UUID?.some(project.id))
+                                }
                             }
-                            .padding(.leading, 4).padding(.trailing, 10).frame(height: 26)
-                            .background(Capsule().fill(agents.contains(adapter.id) ? Theme.brand.opacity(0.14) : Theme.soft))
-                            .overlay(Capsule().strokeBorder(agents.contains(adapter.id) ? Theme.brand : .clear, lineWidth: 1))
+                            .labelsHidden().fixedSize()
+                            .disabled(!origins.isEmpty)
+                            Text("給").font(.system(size: 12)).foregroundStyle(Theme.ink2).padding(.leading, 6)
+                            ForEach(choosableAgents) { adapter in
+                                Button {
+                                    if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        AgentLogo(adapter: adapter, size: 16)
+                                        Text(adapter.name).font(.system(size: 12, weight: .medium))
+                                    }
+                                    .padding(.leading, 4).padding(.trailing, 10).frame(height: 26)
+                                    .background(Capsule().fill(agents.contains(adapter.id) ? Theme.brand.opacity(0.14) : Theme.soft))
+                                    .overlay(Capsule().strokeBorder(agents.contains(adapter.id) ? Theme.brand : .clear, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .buttonStyle(.plain)
+                        if let plan, plan.blocker == nil { PreviewList(lines: plan.preview) }
+                        if let blocker = plan?.blocker {
+                            Label(blocker, systemImage: "exclamationmark.triangle").font(.system(size: 12.5)).foregroundStyle(Theme.amber)
+                        }
                     }
                 }
-                if let plan, plan.blocker == nil { PreviewList(lines: plan.preview) }
-                if let blocker = plan?.blocker {
-                    Label(blocker, systemImage: "exclamationmark.triangle").font(.system(size: 12.5)).foregroundStyle(Theme.amber)
-                }
+                .padding(1)
             }
+            .frame(maxHeight: 460)
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
                 Spacer()
@@ -134,7 +158,7 @@ struct InstallSheet: View {
         .padding(24)
         .frame(width: 620)
         .background(Theme.win)
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder, .zip]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder, .zip, SkillSetFile.type]) { result in
             if case .success(let url) = result { load(url) }
         }
         .onAppear {
@@ -150,6 +174,15 @@ struct InstallSheet: View {
         .onChange(of: agents) { replan() }
     }
 
+    private func riskLine(skill: String, finding: String) -> some View {
+        let why = Words.riskWhy(finding)
+        let name = Text(skill + L("：")).fontWeight(.semibold)
+        let explanation = Text(why.isEmpty ? "" : L("。") + why).foregroundStyle(Theme.ink2)
+        return (name + Text(finding) + explanation)
+            .font(.system(size: 11.5))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var dropZone: some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(Theme.hair, style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
@@ -159,7 +192,7 @@ struct InstallSheet: View {
                 VStack(spacing: 6) {
                     PathIcon(d: "M8 2v8M5 7l3 3 3-3M2.5 11v2.5h11V11", box: 16, size: 20, lineWidth: 1.4)
                     HStack(spacing: 4) {
-                        Text("將資料夾或 .zip 拖到此處，或")
+                        Text("將資料夾、.zip 或 skill 清單拖到此處，或")
                         Button("選擇…") { picking = true }.buttonStyle(.plain).foregroundStyle(Theme.brand).fontWeight(.semibold)
                     }
                     .font(.system(size: 12))
@@ -192,6 +225,7 @@ struct InstallSheet: View {
     }
 
     private func load(_ url: URL) {
+        if url.pathExtension.lowercased() == SkillSet.fileExtension { return loadSet(url) }
         start {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -200,16 +234,36 @@ struct InstallSheet: View {
         }
     }
 
+    /// A skill list: download each repo, find each skill, then the usual review.
+    private func loadSet(_ url: URL) {
+        target = nil
+        start {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let set = try SkillSet.read(try Data(contentsOf: url))
+            let result = set.fetch()
+            return (result.found, "", nil, result.origins, result.notes)
+        }
+    }
+
     private func start(_ work: @escaping @Sendable () throws -> ([FoundSkill], String, String?)) {
+        start { let (f, s, c) = try work(); return (f, s, c, [:], []) }
+    }
+
+    private func start(_ work: @escaping @Sendable () throws -> ([FoundSkill], String, String?, [String: SkillOrigin], [String])) {
         loading = true
         error = nil
         found = []
         plan = nil
+        origins = [:]
+        notes = []
         Task {
             let result = await Task.detached { Result { try work() } }.value
             loading = false
             switch result {
-            case .success(let (skills, source, commit)):
+            case .success(let (skills, source, commit, origins, notes)):
+                self.origins = origins
+                self.notes = notes
                 found = skills
                 Task {
                     let checked = await Task.detached {
@@ -236,19 +290,19 @@ struct InstallSheet: View {
         guard !picked.isEmpty else { plan = nil; return }
         let ops = model.operations
         let harnesses = model.adapters.map(\.id).filter { agents.contains($0) }
-        let source = self.source, commit = self.commit
-        let project = target.flatMap { model.project($0) }
+        let source = self.source, commit = self.commit, origins = self.origins
+        let project = origins.isEmpty ? target.flatMap { model.project($0) } : nil
         Task {
             plan = await Task.detached {
                 if let project {
                     return project.withAccess { path, _ in
                         var p = project
                         p.path = path
-                        return ops.planProjectAdd(picked, project: p, harnesses: harnesses, source: source)
+                        return ops.planProjectAdd(picked, project: p, harnesses: harnesses, source: source, commit: commit)
                     }
                 }
-                return ops.planAdd(picked, harnesses: harnesses, source: source, commit: commit)
-            }.value
+                return ops.planAdd(picked, harnesses: harnesses, source: source, commit: commit, origins: origins)
+            }.value.made(with: ops)
         }
     }
 

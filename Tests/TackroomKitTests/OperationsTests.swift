@@ -15,7 +15,7 @@ struct OpsBox {
         let trashDir = box.root.appendingPathComponent(".Trash")
         try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
         let fail = failTrash
-        ops = Operations(store: Store(root: box.root.appendingPathComponent(".tackroom/store")), adapters: adapters,
+        ops = Operations(store: Store(root: box.root.appendingPathComponent(".tackroom/store")), adapters: adapters, home: box.root,
                          trash: { url in
                              if fail { throw TackroomError.invalid("simulated crash") }
                              try FileManager.default.moveItem(at: url, to: trashDir.appendingPathComponent(url.lastPathComponent + UUID().uuidString))
@@ -86,6 +86,79 @@ struct OpsBox {
         try t.ops.execute(t.ops.planToggle("tk-toggle", harness: "claude-code", on: false))
         #expect(!FileManager.default.fileExists(atPath: t.box.path(".claude/skills/tk-toggle")))
         #expect(t.isLink(".codex/skills/tk-toggle"))
+    }
+
+    @Test func missingEnabledEntranceCanBeReopenedFromTheStoredCopy() throws {
+        let t = try OpsBox()
+        let name = "tk-restore-link"
+        try t.box.skill(".codex/skills", name)
+        try t.ops.execute(t.ops.planAdopt(try #require(t.group(name))))
+        try t.ops.execute(t.ops.planToggle(name, harness: "claude-code", on: true))
+        let file = URL(fileURLWithPath: t.box.path(".claude/skills/" + name))
+        let record = t.ops.store.readLock()
+        let contents = try Data(contentsOf: file.appendingPathComponent("SKILL.md"))
+        try FileManager.default.removeItem(at: file)
+        #expect(t.group(name)?.activeHarnessIDs.contains("claude-code") == false)
+        try t.ops.execute(t.ops.planToggle(name, harness: "claude-code", on: true))
+        #expect(try Data(contentsOf: file.appendingPathComponent("SKILL.md")) == contents)
+        #expect(t.ops.store.readLock() == record)
+        #expect(t.group(name)?.activeHarnessIDs.contains("claude-code") == true)
+    }
+
+    @Test func confirmingShortcutRepairUndoCannotUnlinkAReinstallation() throws {
+        let t = try OpsBox()
+        let name = "one"
+        let entrance = t.box.path(".claude/skills/one")
+        let source = try t.box.skill("src", name)
+        let found = SkillFinder.find(in: source)
+        try t.ops.execute(t.ops.planAdd(found, harnesses: ["claude-code"], source: "local"))
+        let original = try #require(t.ops.store.readLock().skills[name])
+        try FileManager.default.removeItem(atPath: entrance)
+        try t.ops.execute(t.ops.planToggle(name, harness: "claude-code", on: true))
+        let repair = try #require(Activity.load(store: t.ops.store).first)
+        let destination = try FileManager.default.destinationOfSymbolicLink(atPath: entrance)
+        #expect(repair.batch == nil)
+        #expect(t.ops.store.readLock().skills[name] == original)
+        let undo = t.ops.planUndo(repair)
+        try #require(undo.blocker == nil)
+        #expect(!undo.steps.contains { if case .patchLock = $0 { return true }; return false })
+
+        try t.ops.execute(t.ops.planRemove(name))
+        try t.ops.execute(t.ops.planAdd(found, harnesses: ["claude-code"], source: "local"))
+        let replacement = try #require(t.ops.store.readLock().skills[name])
+        #expect(replacement.installationID != original.installationID)
+        #expect(replacement.harnesses == original.harnesses)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: entrance) == destination)
+        #expect(throws: TackroomError.self) { try t.ops.execute(undo) }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: entrance) == destination)
+        #expect(t.ops.store.readLock().skills[name] == replacement)
+        #expect(t.ops.pendingPlan() == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func toggleUndoUsesTheSameReceiptSnapshotForIdentityAndItsPatch(many: Bool) throws {
+        let t = try OpsBox()
+        let found = SkillFinder.find(in: try t.box.skill("src", "one"))
+        try t.ops.execute(t.ops.planAdd(found, harnesses: ["codex"], source: "local"))
+        let change = ToggleChange(name: "one", harness: "claude-code", on: true)
+        try t.ops.execute(many ? t.ops.planToggleMany([change]) : t.ops.planToggle(change.name, harness: change.harness, on: change.on))
+        let entry = try #require(Activity.load(store: t.ops.store).first)
+        let snapshot = t.ops.store.readLock()
+        try t.ops.execute(t.ops.planRemove("one"))
+        try t.ops.execute(t.ops.planAdd(found, harnesses: ["codex", "claude-code"], source: "local"))
+        let replacement = t.ops.store.readLock()
+
+        // The reinstall lands after the planner captured the snapshot.
+        let undo = t.ops.planUndo(entry, lock: snapshot)
+        try #require(undo.blocker == nil)
+        #expect(undo.steps.contains { step in
+            if case .patchLock(let base, _, _) = step { return base == snapshot }
+            return false
+        })
+        #expect(throws: TackroomError.self) { try t.ops.execute(undo) }
+        #expect(t.ops.store.readLock() == replacement)
+        #expect(t.isLink(".claude/skills/one"))
+        #expect(t.ops.pendingPlan() == nil)
     }
 
     @Test func toggleRefusesSomeoneElsesFolder() throws {
@@ -196,6 +269,7 @@ struct OpsBox {
     @Test func occupiedInstallDestinationStopsBeforeAnyCopy() throws {
         let t = try OpsBox()
         let project = Project(name: "Studio", path: t.box.path("Studio"))
+        try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
         let source = try t.box.skill("source", "late")
         let install = t.ops.planProjectAdd(SkillFinder.find(in: source), project: project,
                                            harnesses: ["claude-code", "codex"], source: "local:source")
@@ -213,6 +287,7 @@ struct OpsBox {
     @Test func separatePreviewsMergeOnlyTheirProjectRecords() throws {
         let t = try OpsBox()
         let project = Project(name: "Studio", path: t.box.path("Studio"))
+        try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
         func add(_ name: String) throws -> Plan {
             let path = try t.box.skill("source", name)
             return t.ops.planProjectAdd(SkillFinder.find(in: path), project: project,
@@ -239,11 +314,14 @@ struct OpsBox {
     @Test func recoveryPreservesAnIndependentFolderAndLegacyProjectRecords() throws {
         let t = try OpsBox()
         let project = Project(name: "Studio", path: t.box.path("Studio"))
+        try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
         let dir = try t.box.skill("source", "a")
         let other = try t.box.skill("source", "b")
         var plan = t.ops.planProjectAdd(SkillFinder.find(in: dir), project: project, harnesses: ["codex"], source: "x")
         // 模擬舊版的計畫，已複製保管區快照，但還未記錄第一步完成。
         let snapshot = t.ops.store.projectSnapshot(project, "a")
+        plan.steps.removeAll { if case .verifyProjectRoot = $0 { return true }; return false }
+        plan.projectUpdateTargets = nil
         for i in plan.steps.indices {
             if case .patchLock(_, let lock, _) = plan.steps[i] {
                 plan.steps[i] = .writeFile(path: t.ops.store.projectLockURL(project).path, contents: t.ops.projectLockText(lock, project))
@@ -265,6 +343,7 @@ struct OpsBox {
     @Test func projectRemovalProposalCanOnlyRemoveFromTheRequestedProject() throws {
         let t = try OpsBox()
         let project = Project(name: "Studio", path: t.box.path("Studio"))
+        try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
         let found = SkillFinder.find(in: try t.box.skill("source", "a"))
         try t.ops.execute(t.ops.planAdd(found, harnesses: ["claude-code", "codex"], source: "x"))
         try t.ops.execute(t.ops.planProjectAdd(found, project: project, harnesses: ["claude-code", "codex"], source: "x"))

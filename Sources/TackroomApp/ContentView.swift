@@ -8,6 +8,7 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var dropTargeted = false
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         HStack(spacing: 0) {
@@ -49,7 +50,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(HoverButtonStyle())
                 .foregroundStyle(Theme.ink3)
-                .help("顯示側欄")
+                .controlHint(L("顯示側欄"))
                 .padding(.leading, 96).padding(.top, 15)
             }
         }
@@ -62,8 +63,21 @@ struct ContentView: View {
         .ignoresSafeArea()
         .overlay { if dropTargeted { DropOverlay() } }
         .overlay(alignment: .bottom) { ToastView() }
+        // ⌘K, over everything; a click outside closes it.
+        .overlay(alignment: .top) {
+            if model.paletteShown {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.12).ignoresSafeArea()
+                        .onTapGesture { model.paletteShown = false }
+                    CommandPalette().padding(.top, 90)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: model.paletteShown)
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted.animation(Theme.ease)) { providers in
-            guard let provider = providers.first else { return false }
+            guard let provider = providers.first,
+                  !provider.hasItemConformingToTypeIdentifier(SkillRowDrag.type) else { return false }
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
                 guard let url else { return }
                 Task { @MainActor in
@@ -73,9 +87,25 @@ struct ContentView: View {
             }
             return true
         }
-        .onAppear { model.openMain = { [openWindow] in openWindow(id: "main") } }
-        .onChange(of: model.selection) { model.selectedSkill = nil; model.selectedSkills = []; model.selectedDoc = nil; model.listFilter = .all }
-        .modifier(TagPrompts())
+        .onAppear {
+            model.openMain = { [openWindow] in openWindow(id: "main") }
+            model.openSettings = { [openSettings] in openSettings() }
+            // Screen check of Settings (stand-in home only).
+            if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil,
+               UserDefaults.standard.string(forKey: "snapshotWindow") == "settings" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { openSettings() }
+            }
+        }
+        .onChange(of: model.selection) {
+            model.selectedSkill = nil; model.selectedSkills = []; model.selectedDoc = nil; model.listFilter = .all
+            if model.selection != .activity { model.activitySearch = ""; model.activitySkill = nil }
+            if let name = model.pendingOpen { model.pendingOpen = nil; model.showSkill(name) }
+        }
+        .sheet(item: Binding(get: { model.tagPrompt }, set: { model.tagPrompt = $0 })) { prompt in
+            TagPromptSheet(action: prompt.action).environment(model)
+        }
+        // Space (or 快速查看) shows the SKILL.md in Quick Look.
+        .quickLookPreview(Binding(get: { model.previewURL }, set: { model.previewURL = $0 }))
         // Confirmations rise from the bottom right, inside the window: no pop-up.
         .overlay(alignment: .bottomTrailing) {
             if let plan = model.proposal {
@@ -89,11 +119,21 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { model.showingInstall }, set: { model.showingInstall = $0 })) {
             InstallSheet().environment(model)
         }
-        .alert("上次的操作未完成", isPresented: Binding(get: { model.interrupted != nil }, set: { _ in })) {
-            Button("繼續完成") { model.resumeInterrupted() }
-            Button("放棄", role: .destructive) { model.discardInterrupted() }
+        .sheet(isPresented: Binding(get: { model.showingCreate }, set: { model.showingCreate = $0 })) {
+            CreateSkillSheet().environment(model)
+        }
+        .alert("上次的操作未完成", isPresented: Binding(get: { model.recoveryToShow != nil }, set: { _ in })) {
+            if model.recoveryToShow?.blocker != nil {
+                Button("封存操作紀錄") { model.discardInterrupted(archiveOnly: true) }
+                Button("稍後處理", role: .cancel) { model.deferRecovery() }
+            } else {
+                Button("繼續完成") { model.resumeInterrupted() }
+                Button("放棄", role: .destructive) { model.discardInterrupted() }
+            }
         } message: {
-            Text(model.interrupted?.title ?? "")
+            if let plan = model.recoveryToShow {
+                Text(verbatim: plan.blocker.map { plan.title + "\n" + $0 } ?? plan.title)
+            }
         }
         .alert("無法完成", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("好") { model.errorMessage = nil }
@@ -135,7 +175,15 @@ struct ToastView: View {
         if let toast = model.toast {
             HStack(spacing: 10) {
                 Text(toast)
-                Text("可在「紀錄」中恢復").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
+                if model.toastEntry != nil {
+                    Button { model.undoToast() } label: {
+                        Text("復原…").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
+                    }
+                    .buttonStyle(.plain)
+                    .controlHint(L("先顯示恢復的內容，確認後才會執行"))
+                } else if !model.toastPlain {
+                    Text("可在「紀錄」中恢復").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
+                }
             }
             .font(.system(size: 12))
             .foregroundStyle(Color(hex: "#F4F3EF"))
@@ -148,43 +196,51 @@ struct ToastView: View {
     }
 }
 
-/// The few tag prompts: name a new tag, rename one, confirm deleting one.
-struct TagPrompts: ViewModifier {
+struct TagPromptSheet: View {
     @Environment(AppModel.self) private var model
-    @State private var text = ""
+    let action: TagPrompt.Action
 
-    func body(content: Content) -> some View {
-        content
-            .alert("新增標籤", isPresented: Binding(get: { model.newTagFor != nil }, set: { if !$0 { model.newTagFor = nil } })) {
-                TextField("標籤名稱", text: $text)
-                Button("取消", role: .cancel) { text = ""; model.newTagFor = nil }
-                Button("新增") {
-                    if let names = model.newTagFor, let tag = model.createTag(text), !names.isEmpty {
-                        model.setTag(tag, on: true, for: names)
-                    }
-                    text = ""; model.newTagFor = nil
-                }
-            } message: {
-                if let n = model.newTagFor?.count, n > 0 { Text(n == 1 ? L("新增後會套用到此 skill。") : L("新增後會套用到選取的 \(n) 個 skill。")) }
-            }
-            .alert("重新命名標籤", isPresented: Binding(get: { model.renamingTag != nil }, set: { if !$0 { model.renamingTag = nil } })) {
-                TextField("新名稱", text: $text)
-                Button("取消", role: .cancel) { text = ""; model.renamingTag = nil }
-                Button("改名") {
-                    if let old = model.renamingTag { model.renameTag(old, to: text) }
-                    text = ""; model.renamingTag = nil
-                }
-            }
-            .alert("刪除標籤「\(model.deletingTag ?? "")」？", isPresented: Binding(get: { model.deletingTag != nil }, set: { if !$0 { model.deletingTag = nil } })) {
-                Button("取消", role: .cancel) { model.deletingTag = nil }
-                Button("刪除", role: .destructive) {
-                    if let t = model.deletingTag { model.deleteTag(t) }
-                    model.deletingTag = nil
-                }
-            } message: {
-                let n = model.deletingTag.map { model.tagBook.count(of: $0) } ?? 0
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            switch action {
+            case .create(let names):
+                Text(L("新增標籤")).font(.headline)
+                nameField(L("標籤名稱"))
+                if names.count == 1 { Text(L("新增後會套用到此 skill。")) }
+                else if !names.isEmpty { Text(L("新增後會套用到選取的 \(names.count) 個 skill。")) }
+            case .rename:
+                Text(L("重新命名標籤")).font(.headline)
+                nameField(L("新名稱"))
+            case .delete(let name):
+                Text(L("刪除標籤「\(name)」？")).font(.headline)
+                let n = model.tagBook.count(of: name)
                 Text(n == 0 ? L("僅刪除標籤，skill 本身不受影響。") : L("將從 \(n) 個 skill 移除此標籤，skill 本身不受影響。"))
             }
-            .onChange(of: model.renamingTag) { if let t = model.renamingTag { text = t } }
+            if let error = model.tagPrompt?.error {
+                Text(error).foregroundStyle(Theme.red)
+            }
+            HStack {
+                Spacer()
+                Button(L("取消"), role: .cancel) { model.tagPrompt = nil }
+                    .keyboardShortcut(.cancelAction)
+                switch action {
+                case .create:
+                    Button(L("新增")) { model.saveTagPrompt() }.keyboardShortcut(.defaultAction)
+                case .rename:
+                    Button(L("改名")) { model.saveTagPrompt() }.keyboardShortcut(.defaultAction)
+                case .delete:
+                    Button(L("刪除"), role: .destructive) { model.saveTagPrompt() }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
+
+    private func nameField(_ title: String) -> some View {
+        TextField(title, text: Binding(get: { model.tagPrompt?.text ?? "" }, set: {
+            model.tagPrompt?.text = $0
+            model.tagPrompt?.error = nil
+        }))
     }
 }

@@ -48,7 +48,7 @@ struct SkillDocument: View {
                                 .overlay(Capsule().strokeBorder(Theme.hair, lineWidth: on ? 0 : 0.5))
                         }
                         .buttonStyle(HoverTint(radius: 13))
-                        .help(relative(f))
+                        .controlHint(relative(f))
                     }
                     if files.count > shownFiles.count || showAllFiles && files.count > cap + 1 {
                         Button {

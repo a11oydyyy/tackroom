@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Lockfile
@@ -24,11 +25,19 @@ public struct LockEntry: Sendable, Hashable, Codable {
     public var harnesses: [String]
     /// 各 agent 使用非預設名稱的入口；關閉後仍保留，供再次啟用。
     public var entryFolders: [String: [String]]?
+    /// 從登記專案到實際寫入的 Git 根目錄，例如 ../..。舊紀錄一律對應原專案。
+    public var projectGitRoot: String?
+    /// Filesystem identities and the installed agent paths relative to the recorded base.
+    var projectIdentity: String?
+    var projectGitIdentity: String?
+    var projectGitDirectory: String?
+    var projectCopyPaths: [String: String]?
     public var pinned: Bool
     /// Upstream versions the user chose to skip: content hashes (older
     /// records may hold commits).
     public var skipped: [String] = []
     public var tags: [String]
+    public var installationID: String?
     public var installedAt: String
 
     public init(source: String, path: String? = nil, ref: String? = nil, commit: String? = nil,
@@ -80,6 +89,12 @@ public struct Lockfile: Sendable, Hashable, Codable {
                 harnesses: v["harnesses"]?.strings ?? [],
                 pinned: v["pinned"]?.bool ?? false, tags: v["tags"]?.strings ?? [],
                 installedAt: v["installed_at"]?.string ?? "")
+            lock.skills[name]?.installationID = v["installation_id"]?.string
+            lock.skills[name]?.projectGitRoot = v["project_git_root"]?.string
+            lock.skills[name]?.projectIdentity = v["project_identity"]?.string
+            lock.skills[name]?.projectGitIdentity = v["project_git_identity"]?.string
+            lock.skills[name]?.projectGitDirectory = v["project_git_directory"]?.string
+            lock.skills[name]?.projectCopyPaths = v["project_copy_paths"]?.table?.compactMapValues(\.string)
             lock.skills[name]?.entryFolders = v["entry_folders"]?.table?.compactMapValues(\.strings)
             lock.skills[name]?.skipped = v["skipped"]?.strings ?? []
         }
@@ -105,6 +120,14 @@ public struct Lockfile: Sendable, Hashable, Codable {
             out += "content_hash = \(q(e.contentHash))\n"
             if let up = e.upstreamHash { out += "upstream_hash = \(q(up))\n" }
             out += "harnesses = \(list(e.harnesses))\n"
+            if let root = e.projectGitRoot { out += "project_git_root = \(q(root))\n" }
+            if let identity = e.projectIdentity { out += "project_identity = \(q(identity))\n" }
+            if let identity = e.projectGitIdentity { out += "project_git_identity = \(q(identity))\n" }
+            if let directory = e.projectGitDirectory { out += "project_git_directory = \(q(directory))\n" }
+            if let paths = e.projectCopyPaths {
+                let pairs = paths.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
+                out += "project_copy_paths = { " + pairs.joined(separator: ", ") + " }\n"
+            }
             if let folders = e.entryFolders, !folders.isEmpty {
                 let pairs = folders.keys.sorted().map { q($0) + " = " + list(folders[$0]!) }
                 out += "entry_folders = { " + pairs.joined(separator: ", ") + " }\n"
@@ -112,6 +135,7 @@ public struct Lockfile: Sendable, Hashable, Codable {
             out += "pinned = \(e.pinned)\n"
             if !e.skipped.isEmpty { out += "skipped = \(list(e.skipped))\n" }
             if !e.tags.isEmpty { out += "tags = \(list(e.tags))\n" }
+            if let id = e.installationID { out += "installation_id = \(q(id))\n" }
             out += "installed_at = \(q(e.installedAt))\n"
         }
         return out
@@ -124,8 +148,16 @@ public struct Lockfile: Sendable, Hashable, Codable {
 /// git; while Tackroom is personal, the command-line tool does the same job.)
 public struct Git: Sendable {
     public var directory: URL
+    var offline = false
+    var processTimeout: Duration?
 
     public init(directory: URL) { self.directory = directory }
+
+    init(directory: URL, offline: Bool, processTimeout: Duration? = nil) {
+        self.directory = directory
+        self.offline = offline
+        self.processTimeout = processTimeout
+    }
 
     public static var isAvailable: Bool { FileManager.default.isExecutableFile(atPath: "/usr/bin/git") }
 
@@ -148,6 +180,15 @@ public struct Git: Sendable {
         var env = ProcessInfo.processInfo.environment
         env["GIT_LFS_SKIP_SMUDGE"] = "1"
         for (k, v) in extra { env[k] = v }
+        if processTimeout != nil && !offline {
+            env["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
+            env["GIT_HTTP_LOW_SPEED_TIME"] = "60"
+        }
+        if offline {
+            // A partial clone can fetch missing objects even during a read.
+            env["GIT_NO_LAZY_FETCH"] = "1"
+            env["GIT_ALLOW_PROTOCOL"] = ""
+        }
         env["GIT_AUTHOR_NAME"] = "Tackroom"
         env["GIT_AUTHOR_EMAIL"] = "tackroom@localhost"
         env["GIT_COMMITTER_NAME"] = "Tackroom"
@@ -160,23 +201,120 @@ public struct Git: Sendable {
         let inPipe = input.map { _ in Pipe() }
         if let inPipe { process.standardInput = inPipe } else { process.standardInput = FileHandle.nullDevice }
         try process.run()
-        // Read stderr on the side so a chatty command can't fill its pipe and stall.
-        let errBox = ErrBox()
-        let reading = DispatchGroup()
-        reading.enter()
-        let errHandle = err.fileHandleForReading
-        DispatchQueue.global().async { errBox.data = errHandle.readDataToEndOfFile(); reading.leave() }
-        if let inPipe, let input {
-            let handle = inPipe.fileHandleForWriting
-            DispatchQueue.global().async { handle.write(Data(input.utf8)); try? handle.close() }
+        let deadline = processTimeout.map { ContinuousClock.now + $0 }
+        let outFD = out.fileHandleForReading.fileDescriptor
+        let errFD = err.fileHandleForReading.fileDescriptor
+        func setNonBlocking(_ fd: Int32) {
+            let flags = fcntl(fd, F_GETFL)
+            if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
         }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        setNonBlocking(outFD)
+        setNonBlocking(errFD)
+
+        let inData = input.map { Data($0.utf8) } ?? Data()
+        var inOffset = 0
+        var inOpen = false
+        var inFD: Int32 = -1
+        if let inPipe {
+            inFD = inPipe.fileHandleForWriting.fileDescriptor
+            _ = fcntl(inFD, F_SETNOSIGPIPE, 1)
+            if inData.isEmpty {
+                try? inPipe.fileHandleForWriting.close()
+            } else {
+                setNonBlocking(inFD)
+                inOpen = true
+            }
+        }
+
+        var outData = Data()
+        var errData = Data()
+        var outOpen = true
+        var errOpen = true
+        var buffer = [UInt8](repeating: 0, count: 8192)
+
+        func drain(_ fd: Int32, into target: inout Data) -> Bool {
+            while true {
+                let n = buffer.withUnsafeMutableBytes { ptr in
+                    Darwin.read(fd, ptr.baseAddress, ptr.count)
+                }
+                if n > 0 {
+                    target.append(contentsOf: buffer[..<n])
+                } else if n == 0 {
+                    return false
+                } else if errno == EINTR {
+                    continue
+                } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                    return true
+                } else {
+                    return false
+                }
+            }
+        }
+
+        var timedOut = false
+        while outOpen || errOpen || inOpen || (deadline != nil && process.isRunning) {
+            if let deadline, ContinuousClock.now >= deadline {
+                timedOut = true
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                break
+            }
+            var fds: [pollfd] = []
+            if outOpen { fds.append(pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)) }
+            if errOpen { fds.append(pollfd(fd: errFD, events: Int16(POLLIN), revents: 0)) }
+            if inOpen { fds.append(pollfd(fd: inFD, events: Int16(POLLOUT), revents: 0)) }
+            let ready = fds.withUnsafeMutableBufferPointer { buf in
+                Darwin.poll(buf.baseAddress, nfds_t(buf.count), deadline == nil ? -1 : (buf.isEmpty ? 10 : 100))
+            }
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            for pfd in fds where pfd.revents != 0 {
+                let revents = Int32(pfd.revents)
+                if pfd.fd == inFD && inOpen {
+                    if revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL) != 0 {
+                        while inOffset < inData.count {
+                            let written = inData.withUnsafeBytes { raw -> Int in
+                                guard let base = raw.baseAddress else { return 0 }
+                                return Darwin.write(inFD, base.advanced(by: inOffset), inData.count - inOffset)
+                            }
+                            if written > 0 {
+                                inOffset += written
+                            } else if written < 0 && errno == EINTR {
+                                continue
+                            } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                                break
+                            } else {
+                                inOffset = inData.count
+                                break
+                            }
+                        }
+                        if inOffset >= inData.count {
+                            try? inPipe?.fileHandleForWriting.close()
+                            inOpen = false
+                        }
+                    }
+                } else if pfd.fd == outFD && outOpen {
+                    if revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) != 0 {
+                        outOpen = drain(outFD, into: &outData)
+                    }
+                } else if pfd.fd == errFD && errOpen {
+                    if revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) != 0 {
+                        errOpen = drain(errFD, into: &errData)
+                    }
+                }
+            }
+        }
+
+        try? out.fileHandleForReading.close()
+        try? err.fileHandleForReading.close()
+        if inOpen { try? inPipe?.fileHandleForWriting.close() }
         process.waitUntilExit()
-        reading.wait()
+        if timedOut { throw TackroomError.git(args.first ?? "", L("Git 作業逾時，請稍後再試。")) }
         if process.terminationStatus != 0 && !allowFailure {
-            throw TackroomError.git(args.first ?? "", String(decoding: errBox.data ?? Data(), as: UTF8.self))
+            throw TackroomError.git(args.first ?? "", String(decoding: errData, as: UTF8.self))
         }
-        return (String(decoding: data, as: UTF8.self), process.terminationStatus)
+        return (String(decoding: outData, as: UTF8.self), process.terminationStatus)
     }
 
     /// Copies one tree (`<commit>:<path>`) into an empty folder without
@@ -207,8 +345,6 @@ public struct Git: Sendable {
         return try run(["write-tree"], env: env).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
-
-private final class ErrBox: @unchecked Sendable { var data: Data? }
 
 public enum TackroomError: Error, LocalizedError, Sendable {
     case git(String, String)
@@ -277,20 +413,54 @@ public struct Store: Sendable {
 
     /// Bookkeeping for one registered project: `projects/<name>-<id>/`.
     public func projectDir(_ project: Project) -> URL {
+        let suffix = "-" + project.id.uuidString.prefix(8).lowercased()
+        let parent = root.appendingPathComponent("projects", isDirectory: true)
+        // The folder keeps the name the project had when it was first used, so
+        // a renamed or moved project still finds its records by its id.
+        if let existing = ((try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? [])
+            .sorted().first(where: { $0.hasSuffix(suffix) }) {
+            return parent.appendingPathComponent(existing, isDirectory: true)
+        }
         let safe = project.name.replacingOccurrences(of: "/", with: "-")
-        return root.appendingPathComponent("projects/\(safe)-\(project.id.uuidString.prefix(8).lowercased())", isDirectory: true)
+        return parent.appendingPathComponent(safe + suffix, isDirectory: true)
     }
 
     public func projectLockURL(_ project: Project) -> URL { projectDir(project).appendingPathComponent("tackroom.lock") }
+
+    func relativePath(of path: String) -> String? {
+        let prefix = (Paths.realpath(root.path) ?? root.path) + "/"
+        let full = Paths.realpath((path as NSString).deletingLastPathComponent).map {
+            ($0 as NSString).appendingPathComponent((path as NSString).lastPathComponent)
+        } ?? path
+        guard full.hasPrefix(prefix), !full.hasPrefix(prefix + ".tackroom/") else { return nil }
+        return String(full.dropFirst(prefix.count))
+    }
 
     /// The approved version of a skill installed into a project.
     public func projectSnapshot(_ project: Project, _ name: String) -> URL {
         projectDir(project).appendingPathComponent("skills/\(SkillName.folder(name))", isDirectory: true)
     }
 
+    /// Where one removal keeps the project copies exactly as they were, so
+    /// undoing it brings back what was there (edits included), not the version
+    /// first installed. Each removal has its own folder.
+    public func projectRemovedCopies(_ project: Project, _ name: String) -> URL {
+        projectDir(project).appendingPathComponent("removed/\(SkillName.folder(name))", isDirectory: true)
+    }
+
+    public static func removedCopyKey(_ relativePath: String) -> String {
+        relativePath.replacingOccurrences(of: "/", with: "__")
+    }
+
     public func readProjectLock(_ project: Project) -> Lockfile {
         guard let text = try? String(contentsOf: projectLockURL(project), encoding: .utf8) else { return Lockfile() }
         return Lockfile.parse(text)
+    }
+
+    public func storedCopy(of name: String, entry: LockEntry) -> SkillCopy? {
+        let path = location(of: name, entry: entry)
+        let flat = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        return Scanner.readEntry(path, name: flat ? name + ".md" : name, acceptFlatMarkdown: flat)
     }
 
     /// Where a managed skill's files are.
@@ -305,10 +475,22 @@ public extension Store {
     /// Tackroom holds no copy to put back.
     func driftedNames(_ lock: Lockfile) -> Set<String> {
         var result: Set<String> = []
+        // Earlier receipts used a size-only digest for large files. Git also records
+        // their bytes and executable bits. Read all tracked changes in one pass.
+        let changed = try? git.run(["-c", "core.fileMode=true", "diff", "--no-ext-diff", "--no-textconv",
+                                    "--no-renames", "--name-only", "-z", "HEAD", "--", "skills"])
+        let changedFolders = Set((changed ?? "").split(separator: "\0").compactMap { path -> String? in
+            let parts = path.split(separator: "/")
+            guard parts.count >= 2, parts.first == "skills",
+                  !parts.dropFirst(2).contains(where: { Scanner.isIgnored(String($0)) }) else { return nil }
+            return String(parts[1])
+        })
         for (name, entry) in lock.skills where entry.linkedPath == nil {
             let location = self.location(of: name, entry: entry)
             guard FileManager.default.fileExists(atPath: location) else { result.insert(name); continue }
-            if Scanner.hashFolder(location).0 != entry.contentHash { result.insert(name) }
+            if changedFolders.contains(SkillName.folder(name)) || Scanner.hashFolder(location).0 != entry.contentHash {
+                result.insert(name)
+            }
         }
         return result
     }

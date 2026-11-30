@@ -106,7 +106,7 @@ final class StatusDropView: NSView {
 }
 
 enum MenuBarIcon {
-    /// The mark: a small house-like tag shape with a hole, drawn as a template.
+    /// The mark: the app icon's “t” hook, drawn as a template.
     static func image(attention: Bool, hot: Bool = false) -> NSImage {
         let size = NSSize(width: 22, height: 18)
         let image = NSImage(size: size, flipped: true) { rect in
@@ -116,15 +116,20 @@ enum MenuBarIcon {
                 Theme.nsColor(0xA4502A).setFill()
                 NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: 22, height: 18), xRadius: 5, yRadius: 5).fill()
             }
+            // The app icon's “t”: stem, crossbar, and a foot that turns up into a hook.
             let p = NSBezierPath()
-            p.move(to: NSPoint(x: ox + 8 * s, y: oy + 1.8 * s))
-            p.line(to: NSPoint(x: ox + 13 * s, y: oy + 6 * s))
-            p.line(to: NSPoint(x: ox + 13 * s, y: oy + 13.2 * s))
-            p.line(to: NSPoint(x: ox + 3 * s, y: oy + 13.2 * s))
-            p.line(to: NSPoint(x: ox + 3 * s, y: oy + 6 * s))
-            p.close()
-            p.appendOval(in: NSRect(x: ox + 6.8, y: oy + 5.1, width: 2.4, height: 2.4))
-            p.lineWidth = 1.5
+            let x = ox + 6.5 * s, r = 2.6 * s, foot = oy + 10.6 * s
+            p.move(to: NSPoint(x: x, y: oy + 1.2 * s))
+            p.line(to: NSPoint(x: x, y: foot))
+            p.curve(to: NSPoint(x: x + r, y: foot + r), controlPoint1: NSPoint(x: x, y: foot + r * 0.55),
+                    controlPoint2: NSPoint(x: x + r * 0.45, y: foot + r))
+            p.curve(to: NSPoint(x: x + 2 * r, y: foot), controlPoint1: NSPoint(x: x + r * 1.55, y: foot + r),
+                    controlPoint2: NSPoint(x: x + 2 * r, y: foot + r * 0.55))
+            p.line(to: NSPoint(x: x + 2 * r, y: oy + 8.6 * s))
+            p.move(to: NSPoint(x: x - 3 * s, y: oy + 4.6 * s))
+            p.line(to: NSPoint(x: x + 3.4 * s, y: oy + 4.6 * s))
+            p.lineWidth = 1.6
+            p.lineCapStyle = .round
             p.lineJoinStyle = .round
             (hot ? NSColor.white : NSColor.labelColor).setStroke()
             p.stroke()

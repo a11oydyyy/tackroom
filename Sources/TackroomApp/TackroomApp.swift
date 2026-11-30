@@ -3,22 +3,49 @@ import TackroomKit
 import AppKit
 
 @main
+private enum TackroomEntry {
+    @MainActor
+    static func main() {
+        if let path = AppDelegate.snapshotPath {
+            guard AppDelegate.prepareSnapshot(at: path) else { exit(EXIT_FAILURE) }
+            _ = NSApplication.shared
+            if NSScreen.screens.isEmpty {
+                let defaults = UserDefaults.standard
+                if defaults.bool(forKey: "snapshotRequireDisplay")
+                    || ["settings", "sheet"].contains(defaults.string(forKey: "snapshotWindow") ?? "") {
+                    NSLog("Snapshot requires a display")
+                    exit(EXIT_FAILURE)
+                }
+                // Without a display SwiftUI cannot open a WindowGroup. Render
+                // the main content without traffic lights for headless checks.
+                Task {
+                    let written = await AppDelegate.captureOffscreen(to: path)
+                    exit(written ? EXIT_SUCCESS : EXIT_FAILURE)
+                }
+                CFRunLoopRun()
+                exit(EXIT_FAILURE)
+            }
+        }
+        TackroomApp.main()
+    }
+}
+
 struct TackroomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
 
     var body: some Scene {
         WindowGroup("Tackroom", id: "main") {
-            ContentView()
-                .environment(model)
-                .environment(\.locale, AppLanguage.locale)
-                .frame(minWidth: 900, minHeight: 540)
+            MainWindowContent(model: model)
                 .task {
                     model.applyMenuBarSetting()
                     await model.refresh()
                 }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    model.refreshExplanations()
+                }
         }
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: MainWindowContent.size.width, height: MainWindowContent.size.height)
         // No shared title bar: each column draws its own top, so the column
         // dividers run all the way up.
         .windowStyle(.hiddenTitleBar)
@@ -28,12 +55,35 @@ struct TackroomApp: App {
                 Divider()
             }
             CommandGroup(after: .newItem) {
-                Button("重新掃描") { Task { await model.refresh() } }
+                Button(L("重新掃描")) {
+                    model.revisitRecovery()
+                    Task { await model.refresh(forceUsage: true) }
+                }
                     .keyboardShortcut("r")
                 Button("立即檢查更新") { model.checkUpdates() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
                 Button("安裝 skill…") { model.installSource = nil; model.showingInstall = true }
                     .keyboardShortcut("n")
+                Button("建立新 skill…") { model.showingCreate = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("快速指令…") { model.paletteShown.toggle() }
+                    .keyboardShortcut("k")
+            }
+            CommandMenu("前往") {
+                Button("Skill 總覽") { model.selection = .overview }.keyboardShortcut("1")
+                Button("更新") { model.selection = .updates }.keyboardShortcut("2")
+                Button("Agent 請求") { model.selection = .proposals }.keyboardShortcut("3")
+                Button("紀錄") { model.selection = .activity }.keyboardShortcut("4")
+                Button("文件") { model.selection = .docs }.keyboardShortcut("5")
+                Button("MCP") { model.selection = .mcp }.keyboardShortcut("6")
+            }
+            CommandGroup(replacing: .help) {
+                // Every shortcut in one place, as a menu (no extra window).
+                Menu("鍵盤快捷鍵") {
+                    ForEach(KeyboardHelp.lines, id: \.self) { Text($0) }
+                }
+                Divider()
+                Button("匯出診斷資料…") { model.exportDiagnostics() }
             }
         }
 
@@ -45,43 +95,176 @@ struct TackroomApp: App {
     }
 }
 
+private struct MainWindowContent: View {
+    static let size = NSSize(width: 1180, height: 760)
+    let model: AppModel
+
+    var body: some View {
+        ContentView()
+            .environment(model)
+            .environment(\.locale, AppLanguage.locale)
+            .frame(minWidth: 900, minHeight: 540)
+            .background(WindowHook())
+    }
+}
+
+private struct WindowHook: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { HookView() }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class HookView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { AppDelegate.configureWindow(window) }
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var snapshotPath: String? {
+        guard let home = ProcessInfo.processInfo.environment["TACKROOM_HOME"], !home.isEmpty else { return nil }
+        return UserDefaults.standard.string(forKey: "snapshot")
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Running from `swift run` has no bundle; make it a normal app with a Dock icon.
         NSApp.setActivationPolicy(.regular)
-        // `-appearance dark|light` on launch, for checking both looks.
-        Appearance.apply(UserDefaults.standard.string(forKey: "appearance"))
-        NSApp.activate(ignoringOtherApps: true)
-        // Move the traffic lights inside the floating sidebar (round 9: 14 pt from its top, 16 from its edge).
+        let defaults = UserDefaults.standard
+        let snapshot = Self.snapshotPath
+        Self.applyLaunchAppearance(snapshot: snapshot != nil)
+        // A screen check (`-snapshot`) stays in the background, so typing
+        // meant for another app never lands in this one.
+        if snapshot == nil { NSApp.activate(ignoringOtherApps: true) }
+        // Set the Settings title as its window opens and back up the main window hook.
         for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didEndLiveResizeNotification,
                      NSWindow.didExitFullScreenNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
                 // Delivered on the main queue, so the window can be used there.
                 let window = note.object as? NSWindow
                 MainActor.assumeIsolated {
-                    if let window { Self.placeLights(window) }
+                    if let window { Self.configureWindow(window) }
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.windows.forEach(Self.placeLights) }
         // Screen check in a stand-in home: `-snapshot <file.png>` saves the main
         // window as drawn, even when it is not on screen.
-        if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil,
-           let out = UserDefaults.standard.string(forKey: "snapshot") {
-            let delay = max(UserDefaults.standard.double(forKey: "snapshotDelay"), 6)
+        if let out = snapshot {
+            let delay = max(defaults.double(forKey: "snapshotDelay"), 6)
+            let hintID = defaults.string(forKey: "showHint")
+            // `-offscreen YES`: keep the window away from the pointer, so no row
+            // shows a hover state and repeated shots compare equal.
+            if UserDefaults.standard.bool(forKey: "offscreen") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix("main") == true }
+                        .forEach { $0.setFrameOrigin(NSPoint(x: -20_000, y: -20_000)) }
+                }
+            }
+            // `-snapshotWindow settings`: open Settings and save that window instead.
+            let wantsSettings = UserDefaults.standard.string(forKey: "snapshotWindow") == "settings"
+            // `-snapshotWindow sheet`: the sheet open on the main window.
+            let wantsSheet = UserDefaults.standard.string(forKey: "snapshotWindow") == "sheet"
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
-                      let view = window.contentView?.superview ?? window.contentView,
-                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-                view.cacheDisplay(in: view.bounds, to: rep)
-                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                NSApp.windows.forEach(Self.configureWindow)
+                let main = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
+                let window: NSWindow?
+                if wantsSettings {
+                    window = NSApp.windows.first {
+                        $0.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
+                            || $0.title == L("Tackroom 設定") || $0.title.contains("Settings")
+                    }
+                } else {
+                    window = wantsSheet ? main?.attachedSheet : main
+                }
+                guard let window else {
+                    NSLog("Snapshot window unavailable")
+                    exit(EXIT_FAILURE)
+                }
+                exit(Self.capture(window, to: out, hintID: hintID) ? EXIT_SUCCESS : EXIT_FAILURE)
             }
         }
     }
 
     @MainActor
-    static func placeLights(_ window: NSWindow) {
+    private static func applyLaunchAppearance(snapshot: Bool) {
+        let defaults = UserDefaults.standard
+        let style = defaults.volatileDomain(forName: UserDefaults.argumentDomain)["AppleInterfaceStyle"] as? String
+        if snapshot, let style, style.caseInsensitiveCompare("Dark") == .orderedSame {
+            Appearance.apply("dark")
+        } else {
+            Appearance.apply(defaults.string(forKey: "appearance"))
+        }
+    }
+
+    static func prepareSnapshot(at path: String) -> Bool {
+        let files = FileManager.default
+        do {
+            let attributes = try files.attributesOfItem(atPath: path)
+            guard attributes[.type] as? FileAttributeType != .typeDirectory else {
+                NSLog("Snapshot output is a directory: %@", path)
+                return false
+            }
+            try files.removeItem(atPath: path)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // A fresh output path needs no cleanup.
+        } catch {
+            NSLog("Cannot remove stale snapshot at %@: %@", path, error.localizedDescription)
+            return false
+        }
+        return true
+    }
+
+    @MainActor
+    static func captureOffscreen(to path: String) async -> Bool {
+        applyLaunchAppearance(snapshot: true)
+        let model = AppModel()
+        let bounds = NSRect(origin: .zero, size: MainWindowContent.size)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSApp.appearance
+        let view = NSHostingView(rootView: MainWindowContent(model: model))
+        view.frame = bounds
+        window.contentView = view
+        await model.refresh()
+        let defaults = UserDefaults.standard
+        try? await Task.sleep(for: .seconds(max(defaults.double(forKey: "snapshotDelay"), 6)))
+        return capture(window, to: path, hintID: defaults.string(forKey: "showHint"))
+    }
+
+    @MainActor
+    private static func capture(_ window: NSWindow, to path: String, hintID: String?) -> Bool {
+        guard let view = window.contentView?.superview ?? window.contentView else {
+            NSLog("Snapshot window content unavailable")
+            return false
+        }
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            NSLog("Snapshot bitmap unavailable")
+            return false
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        if let hintID, !HoverHints.shared.compositeSnapshot(id: hintID, in: window, view: view, onto: rep) {
+            NSLog("Snapshot hint anchor unavailable: %@", hintID)
+            return false
+        }
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            NSLog("Cannot encode snapshot PNG")
+            return false
+        }
+        do {
+            try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+            return true
+        } catch {
+            NSLog("Cannot write snapshot to %@: %@", path, error.localizedDescription)
+            return false
+        }
+    }
+
+    @MainActor
+    static func configureWindow(_ window: NSWindow) {
         // The settings window keeps the system title bar; give it a spaced title.
         if window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
             || ["設定", "设置", "Settings"].contains(where: window.title.hasSuffix) {
@@ -89,20 +272,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if window.title != title { window.title = title }
             return
         }
-        // Only the main window has the floating sidebar the lights sit in.
-        guard window.identifier?.rawValue.hasPrefix("main") == true,
-              window.styleMask.contains(.titled), !window.styleMask.contains(.fullScreen),
-              let close = window.standardWindowButton(.closeButton), let container = close.superview else { return }
-        let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-        let spacing: CGFloat = 20
-        let top: CGFloat = 8 + 14  // sidebar inset + padding
-        for (i, type) in buttons.enumerated() {
-            guard let b = window.standardWindowButton(type) else { continue }
-            let y = container.frame.height - top - b.frame.height
-            b.setFrameOrigin(NSPoint(x: 8 + 16 + CGFloat(i) * spacing, y: y))
-        }
+        // An empty toolbar gives AppKit room to lay out the native traffic lights.
+        guard window.identifier?.rawValue.hasPrefix("main") == true, window.toolbar == nil else { return }
+        let toolbar = NSToolbar(identifier: "tackroom.main")
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
     }
 
     // Keep running in the menu bar after the window closes.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+enum KeyboardHelp {
+    static var lines: [String] {
+        [L("⌘K　快速指令：找 skill、跳頁、做動作"),
+         L("⌘1 – ⌘6　前往總覽、更新、Agent 請求、紀錄、文件、MCP"),
+         L("⌘F　搜尋"), L("↑ ↓　在清單中移動"), L("空白鍵　快速查看 SKILL.md"),
+         L("⌘ 點按 / ⇧ 點按　選取多個 skill"), L("Esc　取消多選或清除搜尋"),
+         L("Return　確認預覽（同意變更）"), L("⌘N　安裝 skill"), L("⇧⌘N　建立新 skill"), L("⌘R　重新掃描"), L("⇧⌘U　立即檢查更新"),
+         L("⌘S　儲存正在編輯的文件")]
+    }
 }

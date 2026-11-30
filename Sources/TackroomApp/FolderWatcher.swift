@@ -1,37 +1,161 @@
 import Foundation
 import CoreServices
+import TackroomKit
 
-/// Watches folders with FSEvents and calls back (debounced) on any change.
-final class FolderWatcher: @unchecked Sendable {
+/// Watch an existing directory even when a requested root or file is missing.
+/// Filter its events to the requested paths.
+final class FolderWatcher {
+    struct Locations: Equatable {
+        var anchors = Set<String>()
+        var targets = Set<String>()
+
+        static func resolve(_ globalPaths: Set<String>, projectRoots: Set<String> = [], home: URL = Paths.home) -> Self {
+            var locations = Self()
+            let fm = FileManager.default
+            let requestedHome = home.standardizedFileURL.path
+            let homePath = Paths.realpath(requestedHome) ?? requestedHome
+            let homePrefix = homePath == "/" ? "/" : homePath + "/"
+
+            func insert(_ target: URL, in directory: String, global: Bool) {
+                guard directory != "/" else { return }
+                if global {
+                    // Never the home folder or above: a file right in home (~/.claude.json, which
+                    // Claude Code rewrites all the time) would stream every write in home.
+                    let atOrAboveHome = directory == homePath || homePrefix.hasPrefix(directory + "/")
+                    guard !atOrAboveHome else { return }
+                }
+                locations.anchors.insert(directory)
+                locations.targets.insert(target.path)
+            }
+
+            func add(_ requested: URL, suffix: [String] = [], global: Bool) {
+                var anchor = requested
+                var missing = Array(suffix.reversed())
+                var isDirectory: ObjCBool = false
+                while anchor.path != "/", !fm.fileExists(atPath: anchor.path, isDirectory: &isDirectory) {
+                    missing.append(anchor.lastPathComponent)
+                    anchor.deleteLastPathComponent()
+                }
+                guard anchor.path != "/" else { return }
+                let resolved = URL(fileURLWithPath: Paths.realpath(anchor.path) ?? anchor.path)
+                let directory = isDirectory.boolValue ? resolved.path : resolved.deletingLastPathComponent().path
+                if !global || missing.isEmpty || directory.hasPrefix(homePrefix) {
+                    let target = missing.reversed().reduce(resolved) { $0.appendingPathComponent($1) }
+                    insert(target, in: directory, global: global)
+                }
+
+                // Watch the links themselves so replacing an intermediate link triggers a rescan.
+                var link = requested
+                while link.path != "/" {
+                    if global, link.path == requestedHome || link.path == homePath { break }
+                    let parent = link.deletingLastPathComponent()
+                    if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil,
+                       let linkParent = Paths.realpath(parent.path) {
+                        let target = URL(fileURLWithPath: linkParent).appendingPathComponent(link.lastPathComponent)
+                        insert(target, in: linkParent, global: global)
+                    }
+                    link = parent
+                }
+            }
+            for path in globalPaths {
+                let url = URL(fileURLWithPath: path).standardizedFileURL
+                let components = url.pathComponents
+                if let wildcard = components.firstIndex(of: "*") {
+                    let prefix = URL(fileURLWithPath: NSString.path(withComponents: Array(components[..<wildcard])))
+                    // Match future plugins too, while resolving today's matches for symlinks.
+                    add(prefix, suffix: Array(components[wildcard...]), global: true)
+                    for match in Paths.glob(url.path) { add(URL(fileURLWithPath: match), global: true) }
+                } else {
+                    add(url, global: true)
+                }
+            }
+            for root in projectRoots { add(URL(fileURLWithPath: root).standardizedFileURL, global: false) }
+            return locations
+        }
+
+        func matches(_ path: String, flags: UInt32) -> Bool {
+            if flags & UInt32(kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMustScanSubDirs) != 0 {
+                return true
+            }
+            let ancestorChanged = flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                | kFSEventStreamEventFlagItemRenamed) != 0
+            return targets.contains { target in
+                if !target.contains("*") {
+                    return target == path || path.hasPrefix(target + "/") || (ancestorChanged && target.hasPrefix(path + "/"))
+                }
+                let pattern = target.split(separator: "/")
+                let event = path.split(separator: "/")
+                guard !event.isEmpty, event.count >= pattern.count || ancestorChanged else { return false }
+                return zip(pattern, event).allSatisfy { $0 == $1 || ($0 == "*" && !$1.hasPrefix(".")) }
+            }
+        }
+    }
+
+    private final class Subscription {
+        let locations: Locations
+        let onChange: @Sendable () -> Void
+        init(locations: Locations, onChange: @escaping @Sendable () -> Void) {
+            self.locations = locations
+            self.onChange = onChange
+        }
+    }
+
+    private var locations = Locations()
     private var stream: FSEventStreamRef?
     private let onChange: @Sendable () -> Void
 
     init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
 
-    func watch(_ paths: [String]) {
+    /// Returns true when the subscription changed and needs a catch-up scan.
+    func watch(_ globalPaths: [String], projectRoots: Set<String>, home: URL = Paths.home) -> Bool {
+        let next = Locations.resolve(Set(globalPaths), projectRoots: projectRoots, home: home)
+        guard next != locations else { return false }
         stop()
-        let existing = paths.filter { FileManager.default.fileExists(atPath: $0) }
-        guard !existing.isEmpty else { return }
-        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
-                                           retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        guard !next.anchors.isEmpty else { return false }
+        let subscription = Subscription(locations: next, onChange: onChange)
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(subscription).toOpaque(),
+            retain: { pointer in
+                _ = Unmanaged<Subscription>.fromOpaque(pointer!).retain()
+                return pointer
+            },
+            release: { pointer in Unmanaged<Subscription>.fromOpaque(pointer!).release() }, copyDescription: nil)
+        let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
+            | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer
+        let since = FSEventsGetCurrentEventId()
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
-            Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue().onChange()
+            let sub = Unmanaged<Subscription>.fromOpaque(info).takeUnretainedValue()
+            let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray
+            for index in 0..<count {
+                if let path = list[index] as? String, sub.locations.matches(path, flags: flags[index]) {
+                    sub.onChange()
+                    return
+                }
+            }
         }
-        stream = FSEventStreamCreate(nil, callback, &context, existing as CFArray,
-                                     FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1.0,
-                                     FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer))
-        guard let stream else { return }
-        FSEventStreamSetDispatchQueue(stream, DispatchQueue.global(qos: .utility))
-        FSEventStreamStart(stream)
+        let newStream = withExtendedLifetime(subscription) {
+            FSEventStreamCreate(nil, callback, &context, Array(next.anchors) as CFArray, since, 0.5,
+                                FSEventStreamCreateFlags(flags))
+        }
+        guard let stream = newStream else { return false }
+        FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return false
+        }
+        self.stream = stream
+        locations = next
+        return true
     }
 
-    func stop() {
+    private func stop() {
         guard let stream else { return }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
         self.stream = nil
+        locations = Locations()
     }
 
     deinit { stop() }

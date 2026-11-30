@@ -13,6 +13,10 @@ public enum RootRole: String, Codable, Sendable {
     case builtin   // shipped by the agent; display only
 }
 
+public enum SkillSearchDepth: String, Codable, Sendable {
+    case direct, recursive, recursiveIncludingHidden, codex
+}
+
 /// One folder an agent scans for skills.
 public struct SkillRoot: Codable, Sendable, Hashable {
     /// `~/…` for global roots, relative to the project root for project roots.
@@ -23,12 +27,14 @@ public struct SkillRoot: Codable, Sendable, Hashable {
     public var role: RootRole
     /// Codex looks for project skills in every folder from the project up to the git root.
     public var walkUpToGitRoot: Bool
+    public var searchDepth: SkillSearchDepth?
 
-    public init(_ path: String, _ scope: RootScope, rank: Int, role: RootRole = .user, walkUpToGitRoot: Bool = false) {
+    public init(_ path: String, _ scope: RootScope, rank: Int, role: RootRole = .user, walkUpToGitRoot: Bool = false, searchDepth: SkillSearchDepth? = nil) {
         self.path = path
         self.scope = scope
         self.rank = rank
         self.role = role
+        self.searchDepth = searchDepth
         self.walkUpToGitRoot = walkUpToGitRoot
     }
 }
@@ -70,6 +76,9 @@ public struct HarnessAdapter: Codable, Sendable, Identifiable, Hashable {
     public var writeDir: String?
     /// Folder inside a project where Tackroom puts copies. nil = not supported.
     public var projectWriteDir: String?
+    /// The agent's own global folder when Tackroom does not write to it
+    /// (read-only agents); with `writeDir` set, that one is the main folder.
+    public var ownDir: String?
     /// MCP settings this agent reads (read only; Tackroom never writes them).
     public var mcpFiles: [String] = []
     /// MCP settings inside a project, relative to the project folder.
@@ -125,6 +134,17 @@ public struct HarnessAdapter: Codable, Sendable, Identifiable, Hashable {
         return a
     }
 
+    func own(_ dir: String) -> HarnessAdapter {
+        var a = self
+        a.ownDir = dir
+        return a
+    }
+
+    /// The agent's own global folder, which Settings can move: the one
+    /// Tackroom writes to, else the one named for a read-only agent. nil =
+    /// it only reads folders other agents share, so there is nothing to move.
+    public var mainDir: String? { writeDir ?? ownDir }
+
     public var globalRoots: [SkillRoot] { roots.filter { $0.scope == .global } }
     public var projectRoots: [SkillRoot] { roots.filter { $0.scope == .project } }
 }
@@ -145,10 +165,10 @@ public enum DefaultAdapters {
     public static let codex = HarnessAdapter(
         id: "codex", name: "Codex",
         roots: [
-            SkillRoot(".agents/skills", .project, rank: 10, walkUpToGitRoot: true),
-            SkillRoot("~/.agents/skills", .global, rank: 20),
-            SkillRoot("~/.codex/skills", .global, rank: 30, role: .legacy),
-            SkillRoot("~/.codex/skills/.system", .global, rank: 40, role: .builtin),
+            SkillRoot(".agents/skills", .project, rank: 10, walkUpToGitRoot: true, searchDepth: .codex),
+            SkillRoot("~/.agents/skills", .global, rank: 20, searchDepth: .codex),
+            SkillRoot("~/.codex/skills", .global, rank: 30, role: .legacy, searchDepth: .codex),
+            SkillRoot("~/.codex/skills/.system", .global, rank: 40, role: .builtin, searchDepth: .codex),
         ],
         sameName: .listsAll,
         appPath: nil, accentHex: "#6E6E73",
@@ -219,23 +239,27 @@ public enum DefaultAdapters {
         appPath: "/Applications/Cursor.app", accentHex: "#3C3C3C",
         writeDir: "~/.cursor/skills", projectWriteDir: ".cursor/skills")
         .present(if: "/Applications/Cursor.app", "cmd:cursor-agent")
+        .mcp(files: ["~/.cursor/mcp.json"], project: [".cursor/mcp.json"], plugins: [])
 
-    /// Tested 2026-11-27 with `opencode debug skill` (1.19): follows links; its
-    /// own folder wins over ~/.agents/skills and ~/.claude/skills.
+    /// Tested 2026-11-27 with `opencode debug skill` (1.19): follows links; same-name copies can resolve differently between runs.
     public static let opencode = HarnessAdapter(
         id: "opencode", name: "OpenCode", shortName: "OpenCode",
         roots: [
-            SkillRoot(".opencode/skills", .project, rank: 10, walkUpToGitRoot: true),
-            SkillRoot(".agents/skills", .project, rank: 11, walkUpToGitRoot: true),
-            SkillRoot(".claude/skills", .project, rank: 12, walkUpToGitRoot: true),
-            SkillRoot("~/.config/opencode/skills", .global, rank: 20),
-            SkillRoot("~/.agents/skills", .global, rank: 21),
-            SkillRoot("~/.claude/skills", .global, rank: 22),
+            SkillRoot(".opencode/skill", .project, rank: 10, walkUpToGitRoot: true, searchDepth: .recursive),
+            SkillRoot(".opencode/skills", .project, rank: 10, walkUpToGitRoot: true, searchDepth: .recursive),
+            SkillRoot(".agents/skills", .project, rank: 11, walkUpToGitRoot: true, searchDepth: .recursiveIncludingHidden),
+            SkillRoot(".claude/skills", .project, rank: 12, walkUpToGitRoot: true, searchDepth: .recursiveIncludingHidden),
+            SkillRoot("~/.config/opencode/skill", .global, rank: 20, searchDepth: .recursive),
+            SkillRoot("~/.config/opencode/skills", .global, rank: 20, searchDepth: .recursive),
+            SkillRoot("~/.agents/skills", .global, rank: 21, searchDepth: .recursiveIncludingHidden),
+            SkillRoot("~/.claude/skills", .global, rank: 22, searchDepth: .recursiveIncludingHidden),
         ],
         sameName: .lowestRankWins,
         appPath: "/Applications/OpenCode.app", accentHex: "#C8781E",
         writeDir: "~/.config/opencode/skills", projectWriteDir: ".opencode/skills")
         .present(if: "/Applications/OpenCode.app", "cmd:opencode", "~/.config/opencode")
+        .mcp(files: ["~/.config/opencode/opencode.json", "~/.config/opencode/opencode.jsonc"],
+             project: ["opencode.json", "opencode.jsonc"], plugins: [])
 
     /// Tested 2026-11-27 with `gemini skills list` (0.44): follows links;
     /// ~/.agents/skills wins over ~/.gemini/skills, a project over both.
@@ -251,6 +275,7 @@ public enum DefaultAdapters {
         accentHex: "#7B5CE0",
         writeDir: "~/.gemini/skills", projectWriteDir: ".gemini/skills")
         .present(if: "cmd:gemini")
+        .mcp(files: [GeminiTrust.userSettingsFile], project: [".gemini/settings.json"], plugins: [])
 
     /// Read-only, from GitHub's documentation (not installed here).
     public static let copilot = HarnessAdapter(
@@ -264,6 +289,7 @@ public enum DefaultAdapters {
         ],
         sameName: .lowestRankWins,
         accentHex: "#8250DF")
+        .own("~/.copilot/skills")
         .present(if: "~/.copilot", "cmd:copilot")
 
     /// Read-only, from Devin's documentation for Devin CLI (not installed here).
@@ -278,6 +304,7 @@ public enum DefaultAdapters {
         ],
         sameName: .lowestRankWins,
         accentHex: "#0F766E")
+        .own("~/.config/devin/skills")
         .present(if: "~/.config/devin", "cmd:devin")
 
     public static let all: [HarnessAdapter] = [claudeCode, codex, antigravity, deepseek, cursor, opencode, geminiCLI, copilot, devin]

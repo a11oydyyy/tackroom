@@ -11,6 +11,8 @@ public enum SkillIssue: Sendable, Hashable {
     case problem(String)
     /// A managed skill's files changed outside Tackroom.
     case drifted
+    /// On, but not used in the last 30 days (agents with conversation logs only).
+    case unused
 
     public var needsAttention: Bool { true }
 }
@@ -24,6 +26,8 @@ public struct SkillGroup: Sendable, Hashable, Identifiable {
     public var issues: [SkillIssue]
     /// The copy kept in Tackroom's store, for a managed skill no agent has
     /// turned on right now (so it stays listed and can be turned back on).
+    public var projectOwner: ProjectReceipts.Owner?
+    public var managementEntry: LockEntry?
     public var stored: SkillCopy?
 
     public init(name: String, description: String, placements: [Placement], issues: [SkillIssue], stored: SkillCopy? = nil) {
@@ -40,7 +44,7 @@ public struct SkillGroup: Sendable, Hashable, Identifiable {
     /// Agents that actually load some copy of this skill.
     public var activeHarnessIDs: [String] {
         var seen: [String] = []
-        for p in placements where p.state.isActive && !seen.contains(p.harnessID) { seen.append(p.harnessID) }
+        for p in placements where (p.state.isActive || p.state == .runtimeCandidate) && !seen.contains(p.harnessID) { seen.append(p.harnessID) }
         return seen
     }
     public var isHarnessOwned: Bool { !placements.isEmpty && placements.allSatisfy(\.isHarnessOwned) }
@@ -51,13 +55,30 @@ public struct SkillGroup: Sendable, Hashable, Identifiable {
     public var distinctCopies: [SkillCopy] {
         var seen: Set<String> = []
         var result: [SkillCopy] = []
+        let flat = flatDocuments(in: placements)
         for p in placements {
-            let key = p.copy.resolvedPath ?? p.copy.entryPath
-            if seen.insert(key).inserted { result.append(p.copy) }
+            let copy = underlyingCopy(p.copy, flat: flat)
+            let key = copy.resolvedPath ?? copy.entryPath
+            if seen.insert(key).inserted { result.append(copy) }
         }
         if result.isEmpty, let stored { result.append(stored) }
         return result
     }
+}
+
+// 單檔與只含一個 SKILL.md 捷徑的資料夾入口可指向同一份文件。
+private func flatDocuments(in placements: [Placement]) -> [String: SkillCopy] {
+    var files: [String: SkillCopy] = [:]
+    for p in placements where p.copy.isFlatFile {
+        if let file = p.copy.resolvedPath { files[file] = p.copy }
+    }
+    return files
+}
+
+private func underlyingCopy(_ copy: SkillCopy, flat: [String: SkillCopy]) -> SkillCopy {
+    guard !flat.isEmpty, !copy.isFlatFile, copy.fileCount == 1,
+          let file = copy.skillFile, let resolved = Paths.realpath(file) else { return copy }
+    return flat[resolved] ?? copy
 }
 
 public enum Overview {
@@ -83,12 +104,24 @@ public enum Overview {
             for h in Set(sorted.filter { $0.state == .loadedDuplicate }.map(\.harnessID)).sorted() {
                 issues.append(.duplicate(harnessID: h))
             }
-            let activeHashes = Set(sorted.filter { $0.state.isActive && !$0.isHarnessOwned }.compactMap(\.copy.contentHash))
-            if activeHashes.count > 1 { issues.append(.versionsDiffer) }
+            let flat = flatDocuments(in: sorted)
+            // Copies are compared where they meet: the global folders, and each
+            // project with the global folders. Two projects each keeping their
+            // own version is not a conflict.
+            let active = sorted.filter { $0.state.isActive && !$0.isHarnessOwned }
+            func differ(_ ps: [Placement]) -> Bool {
+                Set(ps.compactMap { underlyingCopy($0.copy, flat: flat).contentHash }).count > 1
+            }
+            let globals = active.filter { $0.projectID == nil }
+            let projects = Set(active.compactMap(\.projectID))
+            if differ(globals) || projects.contains(where: { id in differ(globals + active.filter { $0.projectID == id }) }) {
+                issues.append(.versionsDiffer)
+            }
             if let problem = sorted.first(where: { $0.copy.problem != nil && !$0.copy.isBrokenLink })?.copy.problem {
                 issues.append(.problem(problem))
             }
-            let description = sorted.first(where: { !$0.copy.description.isEmpty })?.copy.description ?? ""
+            let preferred = sorted.filter { $0.state.isActive && $0.scope == .project } + sorted.filter { $0.state.isActive } + sorted
+            let description = preferred.first(where: { !$0.copy.description.isEmpty })?.copy.description ?? ""
             return SkillGroup(name: name, description: description, placements: sorted, issues: issues)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

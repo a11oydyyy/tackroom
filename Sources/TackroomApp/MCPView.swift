@@ -30,14 +30,12 @@ struct MCPView: View {
 
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                TwoTone(strong: "MCP", rest: mine.isEmpty ? L("尚未設定任何 MCP。") :
-                        attention.isEmpty ? L("\(mine.count) 個，皆正常。") : L("\(mine.count) 個，\(attention.count) 個需要留意。"))
-                    .padding(EdgeInsets(top: 24, leading: 22, bottom: 6, trailing: 22))
+                TwoTone(strong: L("MCP"), rest: mine.isEmpty ? L("尚未設定任何 MCP。") :
+                        attention.isEmpty ? L("\(mine.count) 個，皆正常。") : L("\(mine.count) 個，\(attention.count) 個需要留意。"),
+                        hint: L("唯讀，不會修改任何設定檔。"))
+                    .padding(EdgeInsets(top: 24, leading: 22, bottom: 12, trailing: 22))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle()).dragsWindow()
-                Text("唯讀，不會修改任何設定檔。")
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
-                    .padding(.horizontal, 22).padding(.bottom, 10)
 
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -268,10 +266,7 @@ struct MCPDetail: View {
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 8).fill((red ? Theme.red : Theme.amber).opacity(0.13)))
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 2) {
-                    Text(head).font(.system(size: 12.5, weight: .semibold))
-                    if let why { InfoDot(text: why) }
-                }
+                Text(head).font(.system(size: 12.5, weight: .semibold)).hint(why)
                 Text(text).font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

@@ -6,20 +6,37 @@ import TackroomKit
 /// global and per project, readable and editable in place.
 struct DocsView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("docGroupsOpen") private var storedGroupOverrides = "{}"
     @State private var selected: String?
     @Namespace private var ns
 
+    private var groupOverrides: [String: Bool] {
+        (try? JSONDecoder().decode([String: Bool].self, from: Data(storedGroupOverrides.utf8))) ?? [:]
+    }
+
     var body: some View {
-        let sections: [(title: String, docs: [AgentDoc])] =
-            [(L("全域"), model.globalDocs)] + model.projects.map { ($0.name, model.projectDocs[$0.id] ?? []) }
+        let sections = (
+            [(key: "global", title: L("全域"), docs: model.globalDocs)]
+            + model.projects.map { (key: $0.id.uuidString, title: $0.name, docs: model.projectDocs[$0.id] ?? []) }
+        ).filter { !$0.docs.isEmpty }
+        let projectsOpenByDefault = sections.filter { $0.key != "global" }.count <= 3
+        let overrides = groupOverrides
         let all = sections.flatMap(\.docs)
         let current = all.first { $0.path == selected } ?? all.first
 
         HStack(spacing: 0) {
-            ListColumn(strong: L("文件"), rest: all.isEmpty ? L("尚未找到文件。") : L("\(all.count) 份文件。")) {
-                ForEach(sections, id: \.title) { section in
-                    if !section.docs.isEmpty {
-                        GroupHeader(title: section.title, n: section.docs.count)
+            ListColumn(strong: L("文件"), rest: all.isEmpty ? L("尚未找到文件。") : L("\(all.count) 份文件。"),
+                       hint: L("列出全域的 CLAUDE.md、AGENTS.md、GEMINI.md，以及已登記專案最上層的 .md 檔。")
+                           + "\n\n" + L("每次儲存都會記錄，並可恢復。")) {
+                DocSyncCard().padding(.horizontal, 2)
+                ForEach(sections, id: \.key) { section in
+                    let isOpen = overrides[section.key] ?? (section.key == "global" || projectsOpenByDefault)
+                    DisclosureGroupHeader(title: section.title, n: section.docs.count, isOpen: isOpen,
+                                          hasHiddenDraft: !isOpen && section.docs.contains { model.docDrafts[$0.path] != nil }) {
+                        let keys = NSEvent.modifierFlags.contains(.option) ? sections.map(\.key) : [section.key]
+                        setGroups(keys, open: !isOpen)
+                    }
+                    if isOpen {
                         ForEach(section.docs) { doc in
                             TileRow(icon: "M4 1.8h5.5L12.5 5v9.2H4zM9.5 1.8V5h3M6 8h4.5M6 10.5h4.5",
                                     color: doc.readBy != nil ? Theme.brand : Theme.ink2,
@@ -43,24 +60,62 @@ struct DocsView: View {
                         }
                     }
                 }
-            } footer: {
-                HStack(spacing: 2) {
-                    Text("每次儲存都會記錄，並可恢復。")
-                        .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
-                    InfoDot(text: L("列出全域的 CLAUDE.md、AGENTS.md、GEMINI.md，以及已登記專案最上層的 .md 檔。"), size: 10.5)
-                }
-                .padding(EdgeInsets(top: 16, leading: 22, bottom: 22, trailing: 22))
-            }
+            } footer: { EmptyView() }
 
             DetailPane {
                 if let current {
                     DocEditor(doc: current).id(current.path)
                 } else {
-                    EmptyDetail(title: L("沒有文件"), text: L("登記專案後，專案中的 AGENTS.md、DESIGN.md 等文件會顯示於此。"))
+                    EmptyDetail(title: L("沒有文件"), hint: L("登記專案後，專案中的 AGENTS.md、DESIGN.md 等文件會顯示於此。"))
                 }
             }
         }
         .onAppear { model.refreshDocs() }
+    }
+
+    private func setGroups(_ keys: [String], open: Bool) {
+        var overrides = groupOverrides
+        for key in keys { overrides[key] = open }
+        guard let data = try? JSONEncoder().encode(overrides) else { return }
+        withAnimation(Theme.spring) {
+            storedGroupOverrides = String(decoding: data, as: UTF8.self)
+        }
+    }
+}
+
+private struct DisclosureGroupHeader: View {
+    let title: String
+    let n: Int
+    let isOpen: Bool
+    let hasHiddenDraft: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .lastTextBaseline, spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .animation(Theme.reduceMotion ? nil : Theme.spring, value: isOpen)
+                    .frame(width: 10)
+                Text(title).fontWeight(.semibold)
+                Text("\(n)").fontWeight(.medium).monospacedDigit()
+                if hasHiddenDraft {
+                    Circle().fill(Theme.amber).frame(width: 6, height: 6)
+                }
+                Spacer()
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.ink3)
+            .padding(EdgeInsets(top: 0, leading: 12, bottom: 8, trailing: 12))
+            .frame(height: 34, alignment: .bottom)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HoverButtonStyle())
+        .accessibilityLabel(L("\(title), \(n) 份文件"))
+        .accessibilityValue(isOpen ? L("已展開") : hasHiddenDraft ? L("已收合，含未儲存的文件") : L("已收合"))
+        .accessibilityAddTraits(.isHeader)
+        .controlHint(L("按住 ⌥ 點按可全部展開或收合"))
     }
 }
 
@@ -88,10 +143,9 @@ struct DocEditor: View {
                         Text(Paths.abbreviate(doc.path)).font(.system(size: 12)).foregroundStyle(Theme.ink2)
                             .lineLimit(1).truncationMode(.head)
                     }
-                    Text(doc.name).font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54).padding(.top, 10)
-                    Text(doc.readBy.map { $0 + L("，每次開始工作時都會遵循。") } ?? L("參考文件，agent 不會自動讀取。"))
-                        .font(.system(size: 13.5)).lineSpacing(5).foregroundStyle(Theme.ink2)
-                        .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
+                    Text(doc.name).font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                        .hint(doc.readBy.map { $0 + L("，每次開始工作時都會遵循。") } ?? L("參考文件，agent 不會自動讀取。"))
+                        .padding(.top, 10)
 
                     if conflict {
                         HStack(spacing: 10) {

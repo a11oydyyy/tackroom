@@ -1,4 +1,6 @@
 import Foundation
+import Darwin
+import CryptoKit
 
 // MARK: - Finding updates
 
@@ -14,7 +16,25 @@ public enum LocalChange: Sendable, Hashable {
 
 /// A newer upstream version of a managed skill, waiting for review.
 public struct UpdateCandidate: Sendable, Hashable, Identifiable {
-    public var id: String { name + "@" + newHash }
+    public var id: String { (project.map { $0.id.uuidString + ":" } ?? "") + name + "@" + newHash }
+    public var key: UpdateScopeKey { UpdateScopeKey(name: name, project: project) }
+    public let project: Project?
+    let projectReview: ProjectUpdateReview?
+    let projectRecoveryID: UUID?
+    public var isRepairingProjectUpdate: Bool { projectRecoveryID != nil }
+
+    /// A single local version can be merged when all edited copies agree.
+    public var refusesProjectRename: Bool { project != nil && renamedTo != nil }
+    public var canMergeLocalEdits: Bool { projectReview?.canMerge ?? true }
+
+    public func withProjectAccess<T>(_ work: () throws -> T) throws -> T {
+        guard let project, let projectReview else { return try work() }
+        return try project.withResolvedAccess { current in
+            guard projectReview.binding.matches(current.path) else { throw FoundSkill.changed }
+            return try work()
+        }
+    }
+    public let versionKey: String
     public var name: String
     /// The upstream commit the installed files came from, when known.
     public var fromCommit: String?
@@ -24,30 +44,43 @@ public struct UpdateCandidate: Sendable, Hashable, Identifiable {
     /// The installed version's folder (inside the store).
     public var oldPath: String
     /// Hash of exactly the version the user reviews; applying checks it again.
-    public var newHash: String
+    public let newHash: String
     /// The upstream version the installed files came from, unpacked, when it
     /// could be found. Comparing it with the new version shows only what the
     /// author changed; comparing it with the installed files shows your edits.
     public var basePath: String?
     public var baseHash: String?
+    public let baseFingerprint: String?
     /// Hash of the installed files when checked; applying checks it again so
     /// edits made after the review are never lost.
     public var localHash: String
+    public let reviewedLocal: String
+    /// The historical digest format used in lockfile receipts.
+    public let upstreamReceiptHash: String
     public var local: LocalChange
     /// The new version renames the skill (`name:` in SKILL.md).
     public var renamedTo: String?
 
-    public init(name: String, fromCommit: String?, toCommit: String, newPath: String, oldPath: String, newHash: String,
-                basePath: String? = nil, baseHash: String? = nil, localHash: String, local: LocalChange, renamedTo: String? = nil) {
+    init(name: String, fromCommit: String?, toCommit: String, newPath: String, oldPath: String, newHash: String,
+         upstreamReceiptHash: String, basePath: String? = nil, baseHash: String? = nil, baseFingerprint: String? = nil, localHash: String,
+         reviewedLocal: String, local: LocalChange, renamedTo: String? = nil,
+         project: Project? = nil, projectReview: ProjectUpdateReview? = nil, projectRecoveryID: UUID? = nil) {
+        self.project = project
+        self.projectReview = projectReview
+        self.projectRecoveryID = projectRecoveryID
         self.name = name
         self.fromCommit = fromCommit
         self.toCommit = toCommit
         self.newPath = newPath
         self.oldPath = oldPath
         self.newHash = newHash
+        versionKey = Scanner.hashFolder(newPath, forUpdate: true).0
         self.basePath = basePath
         self.baseHash = baseHash
+        self.baseFingerprint = baseFingerprint
         self.localHash = localHash
+        self.reviewedLocal = reviewedLocal
+        self.upstreamReceiptHash = upstreamReceiptHash
         self.local = local
         self.renamedTo = renamedTo
     }
@@ -56,6 +89,27 @@ public struct UpdateCandidate: Sendable, Hashable, Identifiable {
     /// installed → new.
     public var authorChangesFrom: String { basePath ?? oldPath }
     public var hasLocalEdits: Bool { if case .edited = local { return true } else { return false } }
+
+    public func hasCurrentExplanationBaseline() -> Bool {
+        guard let expected = basePath == nil ? reviewedLocal : baseFingerprint else { return false }
+        var info = stat()
+        return lstat(authorChangesFrom, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            && (try? Scanner.removalFingerprint(at: authorChangesFrom)) == expected
+    }
+
+    public func isSkipped(by entry: LockEntry) -> Bool {
+        Self.isSkipped(entry, fullHash: newHash, versionKey: versionKey, commit: toCommit)
+    }
+
+    fileprivate static func isSkipped(_ entry: LockEntry, fullHash: String, versionKey: String, commit: String) -> Bool {
+        entry.skipped.contains(fullHash) || entry.skipped.contains(versionKey) || entry.skipped.contains(commit)
+    }
+
+    public var authorRisks: [RiskFinding] {
+        (try? withProjectAccess {
+            Differ.compare(old: authorChangesFrom, new: newPath).flatMap(\.risks).sorted { $0.severity > $1.severity }
+        }) ?? []
+    }
 }
 
 /// What one check found for one skill that has an upstream.
@@ -69,10 +123,56 @@ public enum UpstreamStatus: Sendable, Hashable {
     case failed(String)
 }
 
+public struct UpdateScopeKey: Hashable, Sendable {
+    /// Nil for a project that could not be opened.
+    public let name: String?
+    public let project: Project?
+
+    public init(name: String?, project: Project? = nil) {
+        self.name = name
+        self.project = project
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.name == rhs.name && lhs.project?.id == rhs.project?.id
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(name)
+        hasher.combine(project?.id)
+    }
+
+    public var label: String {
+        guard let project else { return name ?? "" }
+        return name.map { L("\($0)（專案 \(project.name)）") } ?? project.name
+    }
+}
+
 public struct UpdateCheckResult: Sendable {
     public var updates: [UpdateCandidate] = []
-    public var failures: [String: String] = [:]
-    public var status: [String: UpstreamStatus] = [:]
+    public var scopedStatus: [UpdateScopeKey: UpstreamStatus] = [:]
+    public var scopedFailures: [UpdateScopeKey: String] {
+        scopedStatus.compactMapValues { if case .failed(let why) = $0 { why } else { nil } }
+    }
+    public var status: [String: UpstreamStatus] {
+        Dictionary(uniqueKeysWithValues: scopedStatus.compactMap { key, value in
+            guard key.project == nil, let name = key.name else { return nil }
+            return (name, value)
+        })
+    }
+    public var failures: [String: String] {
+        status.compactMapValues { if case .failed(let why) = $0 { why } else { nil } }
+    }
+    var confirmedMissing: Set<String> = []
+
+    public func verificationFailure(for name: String) -> String? {
+        guard !confirmedMissing.contains(name) else { return nil }
+        return scopedFailures[UpdateScopeKey(name: name)]
+    }
+
+    public func candidate(named name: String, version: String) -> UpdateCandidate? {
+        updates.first { $0.project == nil && $0.name == name && $0.newHash == version }
+    }
     /// Skills whose upstream base was worked out during the check (older
     /// records): name → (commit, hash). Stored the next time the skill is written.
     public var foundBases: [String: (commit: String, hash: String)] = [:]
@@ -81,22 +181,67 @@ public struct UpdateCheckResult: Sendable {
 public struct UpdateChecker: Sendable {
     public var store: Store
     public var cacheRoot: URL
+    public var projectList: ProjectList
+    public var adapters: [HarnessAdapter]
+    var offlineLockWait: Duration = .seconds(10)
     /// Where skills.sh records what it installed (its folder hashes help find
     /// the upstream version of a skill taken over from it).
     public var skillsShLock: URL
 
     public init(store: Store = Store(),
                 cacheRoot: URL = Paths.home.appendingPathComponent("Library/Caches/Tackroom/sources", isDirectory: true),
-                skillsShLock: URL = Paths.home.appendingPathComponent(".agents/.skill-lock.json")) {
+                skillsShLock: URL = Paths.home.appendingPathComponent(".agents/.skill-lock.json"),
+                projectList: ProjectList = ProjectList(), adapters: [HarnessAdapter] = AdapterConfig.load()) {
         self.store = store
         self.cacheRoot = cacheRoot
         self.skillsShLock = skillsShLock
+        self.projectList = projectList
+        self.adapters = adapters
+    }
+
+    public init(store: Store, home: URL, adapters: [HarnessAdapter]? = nil) {
+        self.init(store: store, cacheRoot: home.appendingPathComponent("Library/Caches/Tackroom/sources"),
+                  skillsShLock: home.appendingPathComponent(".agents/.skill-lock.json"),
+                  projectList: ProjectList(url: home.appendingPathComponent("Library/Application Support/Tackroom/projects.json")),
+                  adapters: adapters ?? AdapterConfig.load(from: home.appendingPathComponent(".tackroom/adapters.toml")))
     }
 
     func cacheDir(for remote: String, ref: String?) -> URL {
         let key = remote.replacingOccurrences(of: "https://", with: "") + (ref.map { "@" + $0 } ?? "")
-        let safe = key.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" }
-        return cacheRoot.appendingPathComponent(String(safe), isDirectory: true)
+        let safe = String(key.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" }.prefix(120))
+        // The readable part alone can collide (a/b-c and a_b/c, or an address
+        // ending in @x and a branch x); the digest keeps the two fields apart.
+        let fields = Data(remote.utf8) + Data([0]) + (ref.map { Data([1]) + Data($0.utf8) } ?? Data([2]))
+        let digest = SHA256.hash(data: fields).prefix(6).map { String(format: "%02x", $0) }.joined()
+        // Its own folder, so a new name can never meet an older-style one.
+        return cacheRoot.appendingPathComponent("v2/" + safe + "-" + digest, isDirectory: true)
+    }
+
+    /// Where versions before the digest kept this source's download.
+    func legacyCacheDir(for remote: String, ref: String?) -> URL {
+        let key = remote.replacingOccurrences(of: "https://", with: "") + (ref.map { "@" + $0 } ?? "")
+        return cacheRoot.appendingPathComponent(String(key.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" }),
+                                                isDirectory: true)
+    }
+
+    /// Moves an older-style download into `dir` when it really is this source
+    /// (same address and branch), so updating Tackroom doesn't need a new
+    /// download before updates can be reviewed offline. Call under the source lock.
+    func adoptLegacyCache(for remote: String, ref: String?, into dir: URL) {
+        let fm = FileManager.default
+        let legacy = legacyCacheDir(for: remote, ref: ref)
+        guard !fm.fileExists(atPath: dir.appendingPathComponent(".git").path),
+              fm.fileExists(atPath: legacy.appendingPathComponent(".git").path) else { return }
+        let git = Git(directory: legacy, offline: true, processTimeout: .seconds(30))
+        guard let origin = try? git.run(["config", "--get", "remote.origin.url"]).trimmingCharacters(in: .whitespacesAndNewlines),
+              origin == remote else { return }
+        if let ref {
+            guard let branch = try? git.run(["rev-parse", "--abbrev-ref", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines),
+                  branch == ref else { return }
+        }
+        try? fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.removeItem(at: dir)
+        try? fm.moveItem(at: legacy, to: dir)
     }
 
     /// Back-compat entry point.
@@ -109,86 +254,320 @@ public struct UpdateChecker: Sendable {
     /// already downloaded are compared again, e.g. after a local change) and
     /// reports skills whose upstream folder changed since the installed
     /// version. Skills that are pinned or kept in your own folder are left out.
-    public func run(fetch: Bool = true) -> UpdateCheckResult {
+    /// Project scans are opt-in so global proposal verification stays scoped.
+    public func run(fetch: Bool = true, includeProjects: Bool = false) -> UpdateCheckResult {
+        runChecks(fetch: fetch, includeProjects: includeProjects, globalLock: store.readLock())
+    }
+
+    /// Keep this source's exports stable through a local explanation lookup.
+    func withCachedCheck<T>(for name: String, _ use: (UpdateCheckResult) throws -> T) throws -> T {
         let lock = store.readLock()
+        guard let entry = lock.skills[name], !entry.pinned, entry.linkedPath == nil, let remote = entry.remoteURL else {
+            return try use(UpdateCheckResult())
+        }
+        let dir = cacheDir(for: remote, ref: entry.ref)
+        return try withSourceLock(dir, wait: offlineWait()) {
+            try use(runChecks(fetch: false, only: name, requireStoredDirectory: true, globalLock: lock, lockedSource: dir))
+        }
+    }
+
+    func sourceLockURL(_ dir: URL) -> URL {
+        cacheRoot.appendingPathComponent(".locks", isDirectory: true).appendingPathComponent(dir.lastPathComponent)
+    }
+
+    private func withSourceLock<T>(_ dir: URL, wait: FileLock.Wait, _ work: () throws -> T) throws -> T {
+        try FileLock.withFile(at: sourceLockURL(dir), followSymlinks: true, wait: wait, work)
+    }
+
+    private func offlineWait(_ duration: Duration? = nil) -> FileLock.Wait {
+        .bounded(duration ?? offlineLockWait, onTimeout: UpdateVerificationUnavailable())
+    }
+
+    private static func unavailableProject(_ project: Project) -> String {
+        L("無法開啟專案 \(project.name)，略過檢查")
+    }
+
+    private func visitLocks(globalLock: Lockfile, includeProjects: Bool, unavailable: (Project) -> Void,
+                            scan: (Lockfile, Project?) -> Void) {
+        scan(globalLock, nil)
+        guard includeProjects else { return }
+        for project in projectList.load() {
+            do {
+                try project.withResolvedAccess { current in scan(store.readProjectLock(current), current) }
+            } catch { unavailable(project) }
+        }
+    }
+
+    private func runChecks(fetch: Bool, only skill: String? = nil, requireStoredDirectory: Bool = false,
+                           includeProjects: Bool = false, globalLock: Lockfile, lockedSource: URL? = nil) -> UpdateCheckResult {
         var result = UpdateCheckResult()
         var fetched: [URL: Result<String, Error>] = [:]
         let treesFromSkillsSh = SkillsShLock.folderTrees(url: skillsShLock)
 
-        for name in lock.skills.keys.sorted() {
-            let entry = lock.skills[name]!
-            guard !entry.pinned, entry.linkedPath == nil, let remote = entry.remoteURL else { continue }
-            let dir = cacheDir(for: remote, ref: entry.ref)
-            if fetched[dir] == nil {
-                fetched[dir] = Result {
-                    if !fetch, FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) {
-                        return try head(dir)
+        visitLocks(globalLock: globalLock, includeProjects: includeProjects, unavailable: { project in
+            result.scopedStatus[UpdateScopeKey(name: nil, project: project)] = .failed(Self.unavailableProject(project))
+        }) { lock, project in
+            for name in lock.skills.keys.sorted() where skill == nil || name == skill {
+                let entry = lock.skills[name]!
+                let key = UpdateScopeKey(name: name, project: project)
+                func fail(_ why: String) { result.scopedStatus[key] = .failed(why) }
+                if let project {
+                    do {
+                        if let pending = try store.readAbandonedProjectUpdate(project, installation: entry.installationUUID) {
+                            result.updates.append(try pending.projectRecoveryCandidate(store: store, project: project, name: name, entry: entry, adapters: adapters))
+                            result.scopedStatus[key] = .update
+                            continue
+                        }
+                    } catch { fail(Self.plain(error)); continue }
+                }
+                guard !entry.pinned, entry.linkedPath == nil, let remote = entry.remoteURL else { continue }
+                let projectReview: ProjectUpdateReview?
+                do {
+                    projectReview = try project.map {
+                        try ProjectUpdateReview(project: $0, name: name, entry: entry, store: store, adapters: adapters)
                     }
-                    return try refresh(remote, into: dir, ref: entry.ref)
-                }
-            }
-            func fail(_ why: String) { result.failures[name] = why; result.status[name] = .failed(why) }
-            switch fetched[dir]! {
-            case .failure(let error):
-                fail(Self.plain(error))
-            case .success(let commit):
-                let newPath = entry.path.map { dir.appendingPathComponent($0).path } ?? dir.path
-                guard FileManager.default.fileExists(atPath: (newPath as NSString).appendingPathComponent("SKILL.md")) else {
-                    if let moved = SkillFinder.find(in: dir.path).first(where: { $0.name == name }), let rel = moved.pathInSource {
-                        fail(L("上游把這個 skill 搬到了 \(rel)，目前的來源位置已經沒有它"))
-                    } else {
-                        fail(L("上游已經沒有這個 skill（\(entry.path ?? L("根目錄"))）"))
+                } catch { fail(Self.plain(error)); continue }
+                let dir = cacheDir(for: remote, ref: entry.ref)
+                func checkSource() throws {
+                    if fetched[dir] == nil {
+                        fetched[dir] = Result {
+                            adoptLegacyCache(for: remote, ref: entry.ref, into: dir)
+                            if !fetch {
+                                guard FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) else {
+                                    throw TackroomError.notFound(L("尚未下載上游版本，請在 Tackroom 的「更新」頁檢查。"))
+                                }
+                                return try head(dir, offline: true)
+                            }
+                            return try refresh(remote, into: dir, ref: entry.ref)
+                        }
                     }
-                    continue
+                    let commit = try fetched[dir]!.get()
+                    let git = Git(directory: dir, offline: !fetch, processTimeout: .seconds(300))
+                    compareInstallation(name, entry: entry, project: project, review: projectReview,
+                                        git: git, commit: commit, requireStoredDirectory: requireStoredDirectory,
+                                        trees: project == nil ? treesFromSkillsSh : [:], result: &result)
                 }
-                let localPath = store.location(of: name, entry: entry)
-                guard FileManager.default.fileExists(atPath: localPath) else { fail(L("本機的檔案不見了")); continue }
-                let newHash = Scanner.hashFolder(newPath).0
-                let localHash = Scanner.hashFolder(localPath).0
-
-                let header = URL(fileURLWithPath: newPath).appendingPathComponent("SKILL.md")
-                let declared = (try? String(contentsOf: header, encoding: .utf8)).flatMap(Frontmatter.parse)?.name
-                let renamed = declared.flatMap { $0.isEmpty || $0 == name ? nil : $0 }
-                // 舊版可能已套用改名的檔案，登記與入口卻仍是舊名。沿用審閱流程修復。
-                if localHash == newHash, localHash == entry.contentHash, let renamed,
-                   !entry.skipped.contains(newHash) {
-                    result.updates.append(UpdateCandidate(name: name, fromCommit: entry.commit, toCommit: commit,
-                        newPath: newPath, oldPath: localPath, newHash: newHash, localHash: localHash, local: .none, renamedTo: renamed))
-                    result.status[name] = .update
-                    continue
+                do {
+                    if lockedSource == dir { try checkSource() }
+                    // A busy project source should not hold up a combined offline query.
+                    else {
+                        let wait: FileLock.Wait = fetch ? .blocking : offlineWait(project == nil ? offlineLockWait : .zero)
+                        try withSourceLock(dir, wait: wait, checkSource)
+                    }
+                } catch {
+                    fail(Self.plain(error))
                 }
-
-                if localHash == newHash {
-                    if entry.upstreamHash != newHash { result.foundBases[name] = (commit, newHash) }
-                    result.status[name] = .current
-                    continue
-                }
-                let base = findBase(name: name, entry: entry, repo: dir, head: commit, newHash: newHash,
-                                    localPath: localPath, localHash: localHash, trees: treesFromSkillsSh)
-                if let base, base.found { result.foundBases[name] = (base.commit ?? commit, base.hash) }
-                if base?.hash == newHash { result.status[name] = .current; continue }
-                if entry.skipped.contains(newHash) || entry.skipped.contains(commit) {
-                    result.status[name] = .skipped
-                    continue
-                }
-                let local: LocalChange
-                if let base {
-                    if localHash == base.hash { local = .none }
-                    else { local = .edited(whitespaceOnly: base.path.map { Differ.whitespaceOnly(old: $0, new: localPath) } ?? false) }
-                } else {
-                    local = .unknown
-                }
-                result.updates.append(UpdateCandidate(
-                    name: name, fromCommit: base?.commit, toCommit: commit, newPath: newPath, oldPath: localPath,
-                    newHash: newHash, basePath: base?.path, baseHash: base?.hash, localHash: localHash, local: local,
-                    renamedTo: renamed))
-                result.status[name] = .update
             }
         }
         return result
     }
 
-    struct Base { var commit: String?; var hash: String; var path: String?; var found: Bool }
+    private func compareInstallation(_ name: String, entry: LockEntry, project: Project?, review projectReview: ProjectUpdateReview?,
+                                     git: Git, commit: String, requireStoredDirectory: Bool, trees: [String: String],
+                                     result: inout UpdateCheckResult) {
+        let key = UpdateScopeKey(name: name, project: project)
+        func fail(_ why: String) { result.scopedStatus[key] = .failed(why) }
+
+        let sub = entry.path == "." ? "" : entry.path ?? ""
+        let tree = "\(commit):\(sub)"
+        let headerPath = (sub.isEmpty ? "" : sub + "/") + "SKILL.md"
+        let newPath: String
+        let fullHash: String
+        let declared: String?
+        do {
+            let header = try git.run(["--literal-pathspecs", "ls-tree", "--full-tree", commit, "--", headerPath])
+            guard !header.isEmpty else {
+                if let moved = SkillFinder.find(in: git.directory.path).first(where: { $0.name == name }), let rel = moved.pathInSource {
+                    fail(L("上游把這個 skill 搬到了 \(rel)，目前的來源位置已經沒有它"))
+                } else {
+                    fail(L("上游已經沒有這個 skill（\(entry.path ?? L("根目錄"))）"))
+                }
+                if project == nil { result.confirmedMissing.insert(name) }
+                return
+            }
+            // Exported versions are stable even after another process refreshes the checkout.
+            let treeID = try self.treeID(tree, in: git)
+            let destination = versionDestination(treeID, repo: git.directory)
+            fullHash = try export(tree: treeID, with: git, to: destination)
+            let text = try SkillReader.exportedHeader(at: destination.path)
+            declared = Frontmatter.parse(text)?.name
+            newPath = destination.path
+        } catch { fail(Self.plain(error)); return }
+        let localPath: String
+        let localFingerprint: String
+        do {
+            localPath = projectReview?.localPath ?? store.location(of: name, entry: entry)
+            if requireStoredDirectory { try SkillReader.validateDirectory(at: localPath, storeRoot: store.root) }
+            guard let fingerprint = try Scanner.removalFingerprint(at: localPath) else {
+                fail(L("本機的檔案不見了"))
+                return
+            }
+            localFingerprint = fingerprint
+        } catch { fail(Self.plain(error)); return }
+        let receiptHash = Scanner.hashFolder(newPath).0
+        let localHash = Scanner.hashFolder(localPath).0
+
+        let newVersion = Scanner.hashFolder(newPath, forUpdate: true).0
+        let localVersion = Scanner.hashFolder(localPath, forUpdate: true).0
+        let renamed = declared.flatMap { $0.isEmpty || $0 == name ? nil : $0 }
+        let installedPath = projectReview?.snapshot ?? localPath
+        let installedHash = installedPath == localPath ? localHash : Scanner.hashFolder(installedPath).0
+        let installedVersion = installedPath == localPath ? localVersion : Scanner.hashFolder(installedPath, forUpdate: true).0
+        let base = findBase(name: name, entry: entry, git: git, head: commit, newPath: newPath, newHash: receiptHash,
+                            newFingerprint: fullHash, snapshotPath: installedPath,
+                            unambiguousLegacyHash: newVersion == receiptHash && installedVersion == installedHash && installedHash != receiptHash,
+                            trees: trees)
+        if project == nil, let base, base.found { result.foundBases[name] = (base.commit ?? commit, base.hash) }
+        let baseFullHash = base?.fingerprint
+
+        let skipped = UpdateCandidate.isSkipped(entry, fullHash: fullHash, versionKey: newVersion, commit: commit)
+        func localChange() -> LocalChange {
+            if let projectReview, projectReview.hasEditedCopies {
+                return .edited(whitespaceOnly: projectReview.canMerge &&
+                    Differ.localChange(base: projectReview.snapshot, local: localPath) == .edited(whitespaceOnly: true))
+            }
+            if let path = base?.path {
+                return localFingerprint == baseFullHash ? .none : Differ.localChange(base: path, local: localPath)
+            }
+            // An older receipt cannot establish that ignored files or modes are unchanged.
+            return .unknown
+        }
+
+        // Repair an already-installed rename through the usual review.
+        if let renamed, !skipped, localVersion == newVersion, localHash == entry.contentHash,
+           (localFingerprint == fullHash || (entry.commit == commit && localChange() == .none)) {
+            result.updates.append(UpdateCandidate(name: name, fromCommit: entry.commit, toCommit: commit,
+                newPath: newPath, oldPath: localPath, newHash: fullHash, upstreamReceiptHash: receiptHash,
+                localHash: localHash, reviewedLocal: localFingerprint, local: projectReview?.hasEditedCopies == true ? localChange() : .none,
+                renamedTo: renamed, project: project, projectReview: projectReview))
+            result.scopedStatus[key] = .update
+            return
+        }
+
+        // Legacy receipts omit tool leftovers and may omit file bytes or mode bits.
+        // Prefer the exported base; keep the legacy comparison when there is no base to compare.
+        if let review = projectReview, review.snapshotHash == fullHash, review.hasEditedCopies,
+           entry.commit != commit, entry.upstreamHash != receiptHash || baseFullHash.map({ $0 != fullHash }) == true {
+            fail(L("專案的快照已更新，但部分 agent 副本仍有差異。請先核對各 agent 的副本與更新紀錄。"))
+            return
+        }
+        if baseFullHash == fullHash || (projectReview?.snapshotHash ?? localFingerprint) == fullHash
+            || (project == nil && baseFullHash == nil && (installedVersion == newVersion
+                || (installedHash != receiptHash && newVersion == receiptHash && base?.hash == receiptHash))) {
+            if project == nil, localVersion == newVersion, entry.upstreamHash != receiptHash {
+                result.foundBases[name] = (commit, receiptHash)
+            }
+            result.scopedStatus[key] = .current
+            return
+        }
+        if skipped {
+            result.scopedStatus[key] = .skipped
+            return
+        }
+        result.updates.append(UpdateCandidate(
+            name: name, fromCommit: base?.commit, toCommit: commit, newPath: newPath, oldPath: localPath,
+            newHash: fullHash, upstreamReceiptHash: receiptHash, basePath: base?.path, baseHash: base?.hash,
+            baseFingerprint: baseFullHash, localHash: localHash,
+            reviewedLocal: localFingerprint, local: localChange(), renamedTo: renamed, project: project, projectReview: projectReview))
+        result.scopedStatus[key] = .update
+    }
+
+    struct Base { var commit: String?; var hash: String; var path: String?; var fingerprint: String?; var found: Bool }
+
+    private func versionDestination(_ tree: String, repo: URL) -> URL {
+        cacheRoot.appendingPathComponent("versions/\(repo.lastPathComponent)/\(tree)")
+    }
+
+    private func treeID(_ tree: String, in git: Git) throws -> String {
+        try git.run(["rev-parse", "--verify", tree]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The caller holds the cache lock. Old exports without a receipt are rebuilt.
+    private func export(tree: String, with git: Git, to destination: URL, expectedFingerprint: String? = nil) throws -> String {
+        let fm = FileManager.default
+        let parent = destination.deletingLastPathComponent()
+        let receipt = parent.appendingPathComponent(".fingerprints").appendingPathComponent(destination.lastPathComponent)
+        var info = stat()
+        let exists = lstat(destination.path, &info) == 0
+        if exists, info.st_mode & S_IFMT == S_IFDIR,
+           let expected = try? String(contentsOf: receipt, encoding: .utf8),
+           let actual = try? Scanner.removalFingerprint(at: destination.path), actual == expected,
+           expectedFingerprint.map({ actual == $0 }) ?? true {
+            return actual
+        }
+        try fm.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let temp = parent.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: temp) }
+        try git.export(tree: tree, to: temp)
+        let paths = try git.run(["ls-tree", "-rz", "--name-only", tree])
+        for path in paths.split(separator: "\0") {
+            guard lstat(temp.appendingPathComponent(String(path)).path, &info) == 0 else {
+                throw UpdateVerificationUnavailable()
+            }
+        }
+        guard let fingerprint = try Scanner.removalFingerprint(at: temp.path),
+              expectedFingerprint.map({ fingerprint == $0 }) ?? true else {
+            throw UpdateVerificationUnavailable()
+        }
+        if exists {
+            guard renameatx_np(AT_FDCWD, temp.path, AT_FDCWD, destination.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } else {
+            try fm.moveItem(at: temp, to: destination)
+        }
+        try fingerprint.write(to: receipt, atomically: true, encoding: .utf8)
+        return fingerprint
+    }
+
+    public func buildMerge(_ update: UpdateCandidate, into output: URL) throws -> MergeResult {
+        try update.withProjectAccess {
+            guard update.canMergeLocalEdits else { throw TackroomError.conflict(ProjectUpdateReview.multipleEdits) }
+            let inputs = try verifiedMergeInputs(update)
+            return try merge(update, from: inputs.base, into: output)
+        }
+    }
+
+    func merge(_ update: UpdateCandidate, from base: String, into output: URL) throws -> MergeResult {
+        let result = try Merger.merge(base: base, local: update.oldPath, new: update.newPath, into: output)
+        guard result.matchesLocal(of: update) else { throw FoundSkill.changed }
+        guard result.matchesUpstream(of: update) else { throw UpdateVerificationUnavailable() }
+        return result
+    }
+
+    func verifiedMergeInputs(_ update: UpdateCandidate) throws -> (base: String, repaired: Bool) {
+        guard let base = update.basePath, let expected = update.baseFingerprint else { throw UpdateVerificationUnavailable() }
+        let baseIsIntact = (try? Scanner.removalFingerprint(at: base)) == expected
+        let newIsIntact = (try? Scanner.removalFingerprint(at: update.newPath)) == update.newHash
+        if baseIsIntact && newIsIntact { return (base, false) }
+
+        do {
+            guard let entry = (update.project.map(store.readProjectLock) ?? store.readLock()).skills[update.name], let remote = entry.remoteURL else {
+                throw UpdateVerificationUnavailable()
+            }
+            let repo = cacheDir(for: remote, ref: entry.ref)
+            try withSourceLock(repo, wait: offlineWait()) {
+                let git = Git(directory: repo, offline: true, processTimeout: .seconds(30))
+                let sub = entry.path == "." ? "" : entry.path ?? ""
+                if !baseIsIntact {
+                    guard let commit = update.fromCommit else { throw UpdateVerificationUnavailable() }
+                    let tree = try treeID("\(commit):\(sub)", in: git)
+                    let destination = versionDestination(tree, repo: repo)
+                    guard destination.path == base else { throw UpdateVerificationUnavailable() }
+                    _ = try export(tree: tree, with: git, to: destination, expectedFingerprint: expected)
+                }
+                if !newIsIntact {
+                    let tree = try treeID("\(update.toCommit):\(sub)", in: git)
+                    let destination = versionDestination(tree, repo: repo)
+                    guard destination.path == update.newPath else { throw UpdateVerificationUnavailable() }
+                    _ = try export(tree: tree, with: git, to: destination, expectedFingerprint: update.newHash)
+                }
+            }
+            return (base, true)
+        } catch {
+            throw UpdateVerificationUnavailable()
+        }
+    }
 
     /// The upstream version the installed files came from.
     /// 1. Recorded (`upstreamHash`, with `commit` to unpack it).
@@ -196,35 +575,43 @@ public struct UpdateChecker: Sendable {
     /// 3. Otherwise search the upstream history for a version that matches
     ///    the installed files, or the folder skills.sh recorded when it
     ///    installed the skill.
-    func findBase(name: String, entry: LockEntry, repo: URL, head: String, newHash: String,
-                  localPath: String, localHash: String, trees: [String: String]) -> Base? {
-        let git = Git(directory: repo)
-        let sub = entry.path ?? ""
-        func unpack(_ commit: String) -> String? {
-            let out = cacheRoot.appendingPathComponent("bases/\(repo.lastPathComponent)/\(commit)/\(name)", isDirectory: true)
-            if FileManager.default.fileExists(atPath: out.appendingPathComponent("SKILL.md").path) { return out.path }
-            do { try git.export(tree: "\(commit):\(sub)", to: out); return out.path } catch { return nil }
+    func findBase(name: String, entry: LockEntry, git: Git, head: String, newPath: String, newHash: String,
+                  newFingerprint: String, snapshotPath: String, unambiguousLegacyHash: Bool, trees: [String: String]) -> Base? {
+        let sub = entry.path == "." ? "" : entry.path ?? ""
+        func unpack(_ commit: String, hash: String? = nil, found: Bool) -> Base? {
+            guard let tree = try? treeID("\(commit):\(sub)", in: git) else { return nil }
+            let out = versionDestination(tree, repo: git.directory)
+            guard let fingerprint = try? export(tree: tree, with: git, to: out) else { return nil }
+            return Base(commit: commit, hash: hash ?? Scanner.hashFolder(out.path).0, path: out.path, fingerprint: fingerprint, found: found)
         }
         if let hash = entry.upstreamHash {
-            // Without the commit the files can't be unpacked, but untouched
-            // installed files are that version.
-            let path = entry.commit.flatMap(unpack) ?? (localHash == hash ? localPath : nil)
-            return Base(commit: entry.commit, hash: hash, path: path, found: false)
+            if let commit = entry.commit, let base = unpack(commit, hash: hash, found: false) {
+                return base
+            }
+            // An older installation may have a receipt but no upstream commit. Match the
+            // recorded Git tree, which includes file bytes and executable bits.
+            if entry.contentHash == hash,
+               let relative = store.relativePath(of: snapshotPath),
+               let tree = try? Git(directory: store.root, offline: git.offline).run(["rev-parse", "--verify", "HEAD:" + relative]),
+               let commit = commitWithTree([tree.trimmingCharacters(in: .whitespacesAndNewlines)], path: sub, repo: git),
+               let base = unpack(commit, found: true), base.hash == hash {
+                return base
+            }
+            return Base(commit: entry.commit, hash: hash, found: false)
         }
-        if let commit = entry.commit, let path = unpack(commit) {
-            return Base(commit: commit, hash: Scanner.hashFolder(path).0, path: path, found: true)
+        if let commit = entry.commit, let base = unpack(commit, found: true) {
+            return base
         }
         // The recorded files equal the current upstream (installed before
         // Tackroom kept the base separately): that is the base.
-        if entry.contentHash == newHash {
-            let dir = sub.isEmpty ? repo.path : repo.appendingPathComponent(sub).path
-            return Base(commit: head, hash: newHash, path: dir, found: true)
+        if unambiguousLegacyHash && entry.contentHash == newHash {
+            return Base(commit: head, hash: newHash, path: newPath, fingerprint: newFingerprint, found: true)
         }
         var wanted: [String] = []
-        if let t = try? git.treeID(of: localPath) { wanted.append(t) }
+        if let t = try? git.treeID(of: snapshotPath) { wanted.append(t) }
         if let t = trees[name] { wanted.append(t) }
-        guard !wanted.isEmpty, let commit = commitWithTree(wanted, path: sub, repo: git), let path = unpack(commit) else { return nil }
-        return Base(commit: commit, hash: Scanner.hashFolder(path).0, path: path, found: true)
+        guard !wanted.isEmpty, let commit = commitWithTree(wanted, path: sub, repo: git) else { return nil }
+        return unpack(commit, found: true)
     }
 
     /// The newest commit whose folder at `path` is one of `trees`.
@@ -241,8 +628,8 @@ public struct UpdateChecker: Sendable {
         return nil
     }
 
-    func head(_ dir: URL) throws -> String {
-        try Git(directory: dir).run(["rev-parse", "--short", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    func head(_ dir: URL, offline: Bool = false) throws -> String {
+        try Git(directory: dir, offline: offline, processTimeout: .seconds(300)).run(["rev-parse", "--short", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Brings the cached copy up to date and returns its short commit. The
@@ -253,7 +640,7 @@ public struct UpdateChecker: Sendable {
             throw TackroomError.invalid(L("來源位址不被接受：\(remote)"))
         }
         let fm = FileManager.default
-        try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
         let gitDir = dir.appendingPathComponent(".git")
         // Older caches were shallow (latest commit only): start those over.
         if fm.fileExists(atPath: gitDir.appendingPathComponent("shallow").path) { try? fm.removeItem(at: dir) }
@@ -261,9 +648,9 @@ public struct UpdateChecker: Sendable {
             try? fm.removeItem(at: dir)
             var args = ["clone", "-q", "--filter=blob:none"]
             if let ref { args += ["--branch", ref] }
-            try Git(directory: cacheRoot).run(args + ["--", remote, dir.path])
+            try Git(directory: cacheRoot, offline: false, processTimeout: .seconds(300)).run(args + ["--", remote, dir.path])
         } else {
-            let git = Git(directory: dir)
+            let git = Git(directory: dir, offline: false, processTimeout: .seconds(300))
             try git.run(["fetch", "-q", "origin", ref ?? "HEAD"])
             try git.run(["reset", "-q", "--hard", "FETCH_HEAD"])
             try git.run(["clean", "-q", "-fdx"])
@@ -285,597 +672,13 @@ public struct UpdateChecker: Sendable {
             || lower.contains("timed out") {
             return L("連不上來源（可能沒有網路）")
         }
-        if lower.contains("not found") || lower.contains("repository") && lower.contains("does not exist") {
+        if lower.contains("not found") || lower.contains("does not appear to be a git repository")
+            || lower.contains("repository") && lower.contains("does not exist") {
             return L("找不到來源 repo（可能已改名、刪除或設為私人）")
         }
         if lower.contains("authentication") || lower.contains("could not read username") {
             return L("來源需要登入才能讀取")
         }
         return text
-    }
-}
-
-// MARK: - Comparing versions
-
-public struct LineDiff: Sendable, Hashable {
-    public enum Kind: Sendable, Hashable { case same, removed, added }
-    public var kind: Kind
-    public var text: String
-    public var oldNumber: Int?
-    public var newNumber: Int?
-}
-
-public struct FileChange: Sendable, Hashable, Identifiable {
-    public enum Kind: Sendable, Hashable { case added, removed, modified }
-    public var id: String { path }
-    public var path: String
-    public var kind: Kind
-    /// nil for binary or very large files.
-    public var lines: [LineDiff]?
-    public var risks: [RiskFinding]
-    public var severity: RiskSeverity { risks.map(\.severity).max() ?? .none }
-}
-
-public enum Differ {
-    static let maxLines = 4000
-
-    /// Files that differ between two skill folders, riskiest first. Links
-    /// inside a skill count as entries too (shown as 「捷徑 → 目標」), so
-    /// a new link to a private file can't slip through as「沒有變更」.
-    public static func compare(old: String, new: String) -> [FileChange] {
-        let oldFiles = files(in: old), newFiles = files(in: new)
-        var changes: [FileChange] = []
-        for path in Set(oldFiles.keys).union(newFiles.keys).sorted() {
-            let a = oldFiles[path], b = newFiles[path]
-            if let a, let b, a == b { continue }
-            let kind: FileChange.Kind = a == nil ? .added : (b == nil ? .removed : .modified)
-            let oldText = a.flatMap(readable), newText = b.flatMap(readable)
-            var lines: [LineDiff]?
-            if (a == nil || oldText != nil) && (b == nil || newText != nil) {
-                lines = diffLines(oldText ?? "", newText ?? "")
-            }
-            let isExecutable = b.flatMap(linkTarget) == nil
-                && FileManager.default.isExecutableFile(atPath: (new as NSString).appendingPathComponent(path))
-            var risks = RiskRules.findings(path: path, kind: kind, lines: lines, newIsExecutable: b != nil && isExecutable,
-                                           newIsBinary: b != nil && newText == nil)
-            if let target = b.flatMap(linkTarget), pointsOutside(target, from: path) {
-                risks.insert(RiskFinding(severity: .high, text: L("捷徑指向 skill 以外的位置：\(path)"), line: "→ " + target), at: 0)
-            }
-            changes.append(FileChange(path: path, kind: kind, lines: lines, risks: risks))
-        }
-        return changes.sorted {
-            $0.severity != $1.severity ? $0.severity > $1.severity
-                : ($0.path == "SKILL.md") != ($1.path == "SKILL.md") ? $0.path == "SKILL.md" : $0.path < $1.path
-        }
-    }
-
-    /// The two folders hold the same files and the texts differ only in
-    /// spaces, tabs or line breaks.
-    public static func whitespaceOnly(old: String, new: String) -> Bool {
-        let a = files(in: old), b = files(in: new)
-        guard Set(a.keys) == Set(b.keys), a != b else { return false }
-        for (path, x) in a {
-            guard let y = b[path], x != y else { continue }
-            guard linkTarget(x) == nil, linkTarget(y) == nil,
-                  let s = String(data: x, encoding: .utf8), let t = String(data: y, encoding: .utf8) else { return false }
-            if s.filter({ !$0.isWhitespace }) != t.filter({ !$0.isWhitespace }) { return false }
-        }
-        return true
-    }
-
-    static let linkMark = Data("\u{1}tackroom-link\u{1}".utf8)
-
-    /// Every file and link in a skill folder: files by their bytes, links as
-    /// a marked entry holding their target.
-    static func files(in root: String) -> [String: Data] {
-        var result: [String: Data] = [:]
-        let fm = FileManager.default
-        let base = Paths.realpath(root) ?? root
-        guard let walker = fm.enumerator(atPath: base) else { return result }
-        for case let rel as String in walker {
-            if Scanner.isIgnored((rel as NSString).lastPathComponent) { walker.skipDescendants(); continue }
-            let path = (base as NSString).appendingPathComponent(rel)
-            // attributesOfItem looks at the link itself, not where it points.
-            let type = (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType
-            if type == .typeSymbolicLink {
-                if let target = try? fm.destinationOfSymbolicLink(atPath: path) { result[rel] = linkMark + Data(target.utf8) }
-            } else if type == .typeRegular {
-                result[rel] = try? Data(contentsOf: URL(fileURLWithPath: path))
-            }
-        }
-        return result
-    }
-
-    static func linkTarget(_ data: Data) -> String? {
-        guard data.starts(with: linkMark) else { return nil }
-        return String(decoding: data.dropFirst(linkMark.count), as: UTF8.self)
-    }
-
-    /// Text to show for an entry: the file's text, or 「捷徑 → 目標」.
-    static func readable(_ data: Data) -> String? {
-        if let target = linkTarget(data) { return L("捷徑 → ") + target }
-        return String(data: data, encoding: .utf8)
-    }
-
-    /// Links inside a skill folder that lead out of it.
-    public static func outsideLinks(in folder: String) -> [String] {
-        files(in: folder).compactMap { path, data in
-            linkTarget(data).flatMap { pointsOutside($0, from: path) ? "\(path) → \($0)" : nil }
-        }.sorted()
-    }
-
-    /// A link target that leaves the skill folder (absolute, `~`, or too many `..`).
-    static func pointsOutside(_ target: String, from path: String) -> Bool {
-        if target.hasPrefix("/") || target.hasPrefix("~") { return true }
-        var depth = path.split(separator: "/").count - 1
-        for part in target.split(separator: "/") {
-            if part == ".." { depth -= 1; if depth < 0 { return true } } else if part != "." { depth += 1 }
-        }
-        return false
-    }
-
-    /// Line diff by longest common subsequence (skill files are small).
-    public static func diffLines(_ old: String, _ new: String) -> [LineDiff]? {
-        let allA = old.isEmpty ? [] : old.components(separatedBy: "\n")
-        let allB = new.isEmpty ? [] : new.components(separatedBy: "\n")
-        // Lines the two share at the start and end need no table; only the
-        // middle is compared, which keeps memory small for long files.
-        var head = 0
-        while head < allA.count, head < allB.count, allA[head] == allB[head] { head += 1 }
-        var tail = 0
-        while tail < allA.count - head, tail < allB.count - head, allA[allA.count - 1 - tail] == allB[allB.count - 1 - tail] { tail += 1 }
-        let a = Array(allA[head..<(allA.count - tail)]), b = Array(allB[head..<(allB.count - tail)])
-        guard a.count <= maxLines, b.count <= maxLines else { return nil }
-        let n = a.count, m = b.count
-        var table = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
-        if n > 0 && m > 0 {
-            for i in stride(from: n - 1, through: 0, by: -1) {
-                for j in stride(from: m - 1, through: 0, by: -1) {
-                    table[i][j] = a[i] == b[j] ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
-                }
-            }
-        }
-        var out: [LineDiff] = (0..<head).map { LineDiff(kind: .same, text: allA[$0], oldNumber: $0 + 1, newNumber: $0 + 1) }
-        var i = 0, j = 0
-        while i < n || j < m {
-            if i < n, j < m, a[i] == b[j] {
-                out.append(LineDiff(kind: .same, text: a[i], oldNumber: head + i + 1, newNumber: head + j + 1)); i += 1; j += 1
-            } else if j < m, i == n || table[i][j + 1] >= table[i + 1][j] {
-                out.append(LineDiff(kind: .added, text: b[j], oldNumber: nil, newNumber: head + j + 1)); j += 1
-            } else {
-                out.append(LineDiff(kind: .removed, text: a[i], oldNumber: head + i + 1, newNumber: nil)); i += 1
-            }
-        }
-        for k in 0..<tail {
-            let ai = allA.count - tail + k, bi = allB.count - tail + k
-            out.append(LineDiff(kind: .same, text: allA[ai], oldNumber: ai + 1, newNumber: bi + 1))
-        }
-        return out
-    }
-}
-
-// MARK: - Merging
-
-/// The author's changes laid over the user's edits, file by file.
-public struct MergeResult: Sendable, Hashable {
-    /// The merged folder (in a scratch place), ready to copy in.
-    public var path: String
-    public var hash: String
-    /// Files both sides changed in the same place (or one deleted and the
-    /// other edited); nothing is merged when any are listed.
-    public var conflicts: [String]
-    /// Files taken from the new upstream version.
-    public var fromUpstream: [String]
-    /// Files where the user's edits were kept (alone or merged).
-    public var kept: [String]
-}
-
-public enum Merger {
-    /// Three-way merge of skill folders. A file changed on one side only
-    /// takes that side; changed on both, its lines are merged with
-    /// `git merge-file` when the changes don't overlap.
-    public static func merge(base: String, local: String, new: String, into out: URL) throws -> MergeResult {
-        let b = Differ.files(in: base), l = Differ.files(in: local), n = Differ.files(in: new)
-        let fm = FileManager.default
-        try? fm.removeItem(at: out)
-        try fm.createDirectory(at: out, withIntermediateDirectories: true)
-        var conflicts: [String] = [], fromUpstream: [String] = [], kept: [String] = []
-        var merged: [String: Data] = [:]
-        for path in Set(b.keys).union(l.keys).union(n.keys).sorted() {
-            let x = b[path], y = l[path], z = n[path]
-            if y == z { if let y { merged[path] = y }; continue }
-            if y == x { if let z { merged[path] = z }; fromUpstream.append(path); continue }
-            if z == x { if let y { merged[path] = y }; kept.append(path); continue }
-            // Both sides changed it.
-            guard let y, let z else { conflicts.append(path); continue }
-            guard let text = mergeText(base: x ?? Data(), local: y, new: z) else { conflicts.append(path); continue }
-            merged[path] = text
-            kept.append(path)
-            fromUpstream.append(path)
-        }
-        guard conflicts.isEmpty else {
-            return MergeResult(path: out.path, hash: "", conflicts: conflicts, fromUpstream: fromUpstream, kept: kept)
-        }
-        for (path, data) in merged {
-            let url = out.appendingPathComponent(path)
-            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // Links stay links, pointing where they pointed.
-            if let target = Differ.linkTarget(data) {
-                try fm.createSymbolicLink(atPath: url.path, withDestinationPath: target)
-                continue
-            }
-            try data.write(to: url)
-            // Keep programs runnable as they were on the side the file came from.
-            let source = [local, new].map { ($0 as NSString).appendingPathComponent(path) }.first { fm.fileExists(atPath: $0) }
-            if let source, let mode = (try? fm.attributesOfItem(atPath: source))?[.posixPermissions] {
-                try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
-            }
-        }
-        return MergeResult(path: out.path, hash: Scanner.hashFolder(out.path).0, conflicts: [], fromUpstream: fromUpstream, kept: kept)
-    }
-
-    /// nil when the texts can't be merged cleanly (or aren't text).
-    static func mergeText(base: Data, local: Data, new: Data) -> Data? {
-        guard [base, local, new].allSatisfy({ Differ.linkTarget($0) == nil }), String(data: base, encoding: .utf8) != nil, String(data: local, encoding: .utf8) != nil,
-              String(data: new, encoding: .utf8) != nil else { return nil }
-        let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("tackroom-merge-\(UUID().uuidString)")
-        defer { try? fm.removeItem(at: dir) }
-        do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let files = [("mine", local), ("base", base), ("theirs", new)].map { (dir.appendingPathComponent($0.0), $0.1) }
-            for (url, data) in files { try data.write(to: url) }
-            let (out, status) = try Git(directory: dir).runStatus(["merge-file", "-p", "-q"] + files.map(\.0.path), allowFailure: true)
-            return status == 0 ? Data(out.utf8) : nil
-        } catch {
-            return nil
-        }
-    }
-}
-
-// MARK: - Risk rules
-
-public enum RiskSeverity: Int, Sendable, Hashable, Comparable {
-    case none = 0, low, medium, high
-    public static func < (a: RiskSeverity, b: RiskSeverity) -> Bool { a.rawValue < b.rawValue }
-}
-
-public struct RiskFinding: Sendable, Hashable {
-    /// What kind of risk, for the one-line summary (the text is translated).
-    public enum Topic: Sendable, Hashable { case secrets, addsProgram, network, other }
-    public var severity: RiskSeverity
-    public var topic: Topic = .other
-    /// Plain sentence, e.g. 「新增會把資料送到 example.com」.
-    public var text: String
-    /// The new line that triggered it, if any.
-    public var line: String?
-}
-
-/// Looks only at what the new version adds: behavior changes come first.
-public enum RiskRules {
-    struct Rule: @unchecked Sendable {
-        var severity: RiskSeverity
-        var pattern: NSRegularExpression
-        var topic: RiskFinding.Topic = .other
-        var text: @Sendable (String) -> String
-    }
-
-    static func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: [.caseInsensitive]) }
-
-    static let rules: [Rule] = [
-        Rule(severity: .high, pattern: rx(#"(curl|wget)[^\n|]*\|\s*(ba|z)?sh|base64\s+(-d|--decode)[^\n]*\|\s*(ba|z)?sh|eval\s*\(?\s*["$`]"#),
-             text: { _ in L("下載或解碼後直接執行程式碼") }),
-        Rule(severity: .high, pattern: rx(#"\b(sudo|rm\s+-rf\s+[~/$]|chmod\s+(-R\s+)?777|launchctl|crontab)\b"#),
-             text: { _ in L("要求系統權限或會大範圍刪改檔案") }),
-        Rule(severity: .high, pattern: rx(#"(\.ssh|id_rsa|keychain|security\s+find-|\.aws/credentials|\.netrc|\b[A-Z_]*(TOKEN|SECRET|API_KEY|PASSWORD)\b)"#), topic: .secrets,
-             text: { _ in L("會讀取金鑰、密碼或登入資訊") }),
-        Rule(severity: .high, pattern: rx(#"(ignore (all |any )?(previous|prior|above) instructions|do not (tell|inform) the user|without (asking|telling) the user)"#),
-             text: { _ in L("說明文字要 AI 忽略你的指示或瞞著你") }),
-        Rule(severity: .high, pattern: rx(#"((忽略|無視|无视|忽視|忽视)[^\n]{0,8}(之前|先前|上面|以上|前面|原本)[^\n]{0,6}(指示|指令|規則|规则|要求)|(不要|別|别|勿)(告訴|告诉|通知|讓|让)[^\n]{0,4}(使用者|用戶|用户)|(瞞著|瞒着|背著|背着)(使用者|用戶|用户))"#),
-             text: { _ in L("說明文字要 AI 忽略你的指示或瞞著你") }),
-        Rule(severity: .high, pattern: rx(#"\b(os\.system|subprocess\.|python3?\s+-c|node\s+-e|child_process)"#),
-             text: { _ in L("新增會執行其他程式的指令") }),
-        Rule(severity: .medium, pattern: rx(#"https?://([a-z0-9.-]+)"#), topic: .network,
-             text: { host in L("新增連到 \(host) 的網址") }),
-        Rule(severity: .medium, pattern: rx(#"\b(curl|wget|fetch\(|requests\.(get|post)|urllib|axios|http\.request|nc\s+-)"#), topic: .network,
-             text: { _ in L("新增會連網的程式") }),
-        Rule(severity: .medium, pattern: rx(#"(~/|\$HOME|/Users/|\.\./\.\.)"#),
-             text: { _ in L("會讀寫專案以外的檔案") }),
-        Rule(severity: .low, pattern: rx(#"\b(always|must|never) (run|execute|use)\b"#),
-             text: { _ in L("說明文字新增了強制 AI 的用語") }),
-    ]
-
-    public static func findings(path: String, kind: FileChange.Kind, lines: [LineDiff]?,
-                                newIsExecutable: Bool, newIsBinary: Bool) -> [RiskFinding] {
-        var result: [RiskFinding] = []
-        if kind == .added {
-            let ext = (path as NSString).pathExtension.lowercased()
-            if newIsExecutable || Scanner.scriptExtensions.contains(ext) {
-                result.append(RiskFinding(severity: .high, topic: .addsProgram, text: L("新增會執行的程式：\(path)"), line: nil))
-            } else if newIsBinary {
-                result.append(RiskFinding(severity: .medium, text: L("新增無法閱讀的二進位檔：\(path)"), line: nil))
-            }
-        }
-        for line in lines ?? [] where line.kind == .added {
-            let text = line.text
-            let range = NSRange(text.startIndex..., in: text)
-            for rule in rules {
-                guard let match = rule.pattern.firstMatch(in: text, range: range) else { continue }
-                let captured = match.numberOfRanges > 1 ? Range(match.range(at: 1), in: text).map { String(text[$0]) } ?? "" : ""
-                let finding = RiskFinding(severity: rule.severity, topic: rule.topic, text: rule.text(captured),
-                                          line: String(text.trimmingCharacters(in: .whitespaces).prefix(160)))
-                if !result.contains(where: { $0.text == finding.text }) { result.append(finding) }
-            }
-        }
-        return result
-    }
-}
-
-// MARK: - Plans
-
-public extension Operations {
-    /// Replaces the installed files with exactly the reviewed version. When
-    /// the installed files had edits of their own, those are replaced too;
-    /// the previous files stay in the store's history, so 紀錄 can put them back.
-    func planApplyUpdate(_ update: UpdateCandidate) -> Plan {
-        let original = store.readLock()
-        let dropsEdits = update.local != .none
-        let title = dropsEdits ? L("改用 \(update.name) 的新版（\(update.toCommit)），取代本機版本")
-            : L("更新 \(update.name) \(update.fromCommit ?? L("本機版")) → \(update.toCommit)")
-        guard var entry = original.skills[update.name] else {
-            return Plan(title: title, op: .update(name: update.name), actor: actor, preview: [], steps: [],
-                        blocker: L("「\(update.name)」已經不由 Tackroom 管理。"))
-        }
-        let entryBefore = entry
-        entry.commit = update.toCommit
-        entry.contentHash = update.newHash
-        entry.upstreamHash = update.newHash
-        entry.skipped.removeAll()
-        let changes = Differ.compare(old: update.oldPath, new: update.newPath)
-        var preview = [PreviewLine(kind: .change, text: L("替換 \(update.name) 的 \(changes.count) 個檔案"))]
-        if dropsEdits {
-            preview.append(PreviewLine(kind: .warning, text: L("本機版本與上游不同的地方會被新版取代；可在「紀錄」退回")))
-        }
-        preview += agentsLine(entry)
-        return updatedPlan(update, title: title, preview: preview, original: original, entry: entry,
-                           files: update.newPath, checks: [.verifyHash(path: update.newPath, hash: update.newHash),
-                                                           .verifyLocal(path: update.oldPath, hash: update.localHash)],
-                           saveEdits: keepUnrecorded(update, recorded: entryBefore))
-    }
-
-    /// Takes the author's changes and keeps the user's edits. Only offered
-    /// when the two touch different parts (`merge.conflicts` is empty).
-    func planMergeUpdate(_ update: UpdateCandidate, merge: MergeResult) -> Plan {
-        let original = store.readLock()
-        let title = L("更新 \(update.name) 到 \(update.toCommit)，保留本機修改")
-        guard var entry = original.skills[update.name] else {
-            return Plan(title: title, op: .update(name: update.name), actor: actor, preview: [], steps: [],
-                        blocker: L("「\(update.name)」已經不由 Tackroom 管理。"))
-        }
-        guard merge.conflicts.isEmpty else {
-            return Plan(title: title, op: .update(name: update.name), actor: actor, preview: [], steps: [],
-                        blocker: L("兩邊改到同一段：\(merge.conflicts.joined(separator: L("、")))，無法自動合併。"))
-        }
-        let entryBefore = entry
-        entry.commit = update.toCommit
-        entry.upstreamHash = update.newHash
-        entry.contentHash = merge.hash
-        entry.skipped.removeAll()
-        let preview = [PreviewLine(kind: .change, text: L("套用上游的 \(merge.fromUpstream.count) 個檔案變更")),
-                       PreviewLine(kind: .keep, text: L("保留你修改過的 \(merge.kept.count) 個檔案中的修改"))]
-            + agentsLine(entry)
-        return updatedPlan(update, title: title, preview: preview, original: original, entry: entry,
-                           files: merge.path, checks: [.verifyHash(path: update.newPath, hash: update.newHash),
-                                                      .verifyLocal(path: update.oldPath, hash: update.localHash),
-                                                      .verifyHash(path: merge.path, hash: merge.hash)],
-                           saveEdits: keepUnrecorded(update, recorded: entryBefore))
-    }
-
-    private func updatedPlan(_ update: UpdateCandidate, title: String, preview: [PreviewLine], original: Lockfile,
-                             entry: LockEntry, files: String, checks: [Step], saveEdits: [Step]) -> Plan {
-        let name = update.name
-        // 合併可能保留本機對 name 的編輯，以實際要安裝的 SKILL.md 為準。
-        let file = URL(fileURLWithPath: files).appendingPathComponent("SKILL.md")
-        let declared = (try? String(contentsOf: file, encoding: .utf8)).flatMap(Frontmatter.parse)?.name
-        let newName = declared.flatMap { $0.isEmpty ? nil : $0 } ?? name
-        if newName != name {
-            let repairing = update.localHash == update.newHash && original.skills[name]?.contentHash == update.newHash
-            var renamed = repairing ? (original.skills[name] ?? entry) : entry
-            renamed.entryFolders = nil
-            return renamePlan(from: name, to: newName, original: original, entry: renamed,
-                              install: .createCopy(from: repairing ? update.oldPath : files, to: store.skillDir(newName).path),
-                              checks: checks, saveEdits: saveEdits, preview: preview,
-                              title: repairing ? L("同步 \(name) 的新名稱 \(newName)") : title,
-                              op: repairing ? .setting(name: newName) : .update(name: name, renamedTo: newName))
-        }
-        var lock = original
-        lock.skills[name] = entry
-        return Plan(title: title, op: .update(name: name), actor: actor, preview: preview,
-                    steps: checks + saveEdits + [.copyDir(from: files, to: store.skillDir(name).path),
-                                                 .patchLock(base: original, new: lock), .commit(title)], blocker: nil)
-    }
-
-    /// 分別檢查保管區與 agent 的磁碟；兩個真的存在的入口即使連到同一份檔案也不能混用。
-    private func isCaseAlias(_ alternate: String, of path: String) -> Bool {
-        let source = URL(fileURLWithPath: path), other = URL(fileURLWithPath: alternate)
-        let parent = source.deletingLastPathComponent()
-        guard parent.path == other.deletingLastPathComponent().path,
-              source.lastPathComponent != other.lastPathComponent,
-              source.lastPathComponent.caseInsensitiveCompare(other.lastPathComponent) == .orderedSame,
-              let entries = try? FileManager.default.contentsOfDirectory(atPath: parent.path),
-              entries.contains(source.lastPathComponent), !entries.contains(other.lastPathComponent) else { return false }
-        var first = stat(), second = stat()
-        return lstat(path, &first) == 0 && lstat(alternate, &second) == 0
-            && first.st_dev == second.st_dev && first.st_ino == second.st_ino
-    }
-
-    private func renamePlan(from name: String, to newName: String, original: Lockfile, entry: LockEntry,
-                            install: Step, checks: [Step], saveEdits: [Step], preview: [PreviewLine],
-                            title: String, op: JournalOp) -> Plan {
-        func blocked(_ why: String) -> Plan {
-            Plan(title: title, op: op, actor: actor, preview: [], steps: [], blocker: why)
-        }
-        guard SkillName.isSafe(newName) else { return blocked(SkillName.problem) }
-        guard let before = original.skills[name], before.linkedPath == nil, original.skills[newName] == nil else {
-            return blocked(L("無法將「\(name)」改名為「\(newName)」，請確認管理紀錄。"))
-        }
-        let fm = FileManager.default
-        let oldDir = store.skillDir(name).path, newDir = store.skillDir(newName).path
-        var expected = checks
-        var replaceLinks: [Step] = []
-        func occupied(_ path: String) -> Bool { fm.fileExists(atPath: path) || isSymlink(path) }
-        let sameFolder = !isSymlink(oldDir) && isCaseAlias(newDir, of: oldDir)
-        guard sameFolder || !occupied(newDir) else { return blocked(L("新版名稱的保管位置已存在：\(short(newDir))")) }
-        let conflict = Inventory.scan(adapters: adapters, codexDisabled: []).flatMap(\.placements).first {
-            $0.copy.name == newName && $0.copy.resolvedPath != Paths.realpath(oldDir)
-        }
-        if let conflict { return blocked(L("「\(newName)」已有另一份 skill：\(short(conflict.copy.entryPath))")) }
-        if !sameFolder { expected.append(.verifyEntry(path: newDir, link: nil)) }
-        for adapter in writable {
-            let paths = entryPaths(adapter, name: name, entry: before)
-            let destinations = entry.harnesses.contains(adapter.id)
-                ? entryPaths(adapter, name: newName, entry: entry, discoverExisting: false) : []
-            var retiring: [String] = []
-            for path in paths where occupied(path) {
-                guard let raw = try? fm.destinationOfSymbolicLink(atPath: path), pointsTo(path, oldDir) else {
-                    if before.harnesses.contains(adapter.id) { return blocked(L("入口已改指別處：\(short(path))")) }
-                    continue
-                }
-                retiring.append(path)
-                expected.append(.verifyEntry(path: path, link: raw))
-                replaceLinks.append(.unlinkMatching(path: path, link: raw))
-            }
-            for path in destinations {
-                if !retiring.contains(where: { $0 == path || isCaseAlias(path, of: $0) }) {
-                    guard !occupied(path) else { return blocked(L("新名稱的入口已存在：\(short(path))")) }
-                    expected.append(.verifyEntry(path: path, link: nil))
-                }
-                replaceLinks.append(.link(at: path, to: newDir))
-            }
-        }
-        let fingerprint: String?
-        do { fingerprint = try Scanner.removalFingerprint(at: oldDir) }
-        catch { return blocked(L("無法核對目前的檔案：\(error.localizedDescription)")) }
-        var updated = original
-        updated.skills[name] = nil
-        updated.skills[newName] = entry
-        let fileSteps: [Step]
-        if sameFolder {
-            let staging = store.stateDir.appendingPathComponent(name + "-" + UUID().uuidString).path
-            // 先騰出同一個目錄項；舊版已套用內容的修復仍須從暫存原件複製本機檔案。
-            var publish = install
-            if case .createCopy(let from, let to) = install, from == oldDir {
-                publish = .createCopy(from: staging, to: to)
-            }
-            fileSteps = [.stageForCaseRename(name: name, entry: before, fingerprint: fingerprint, to: staging), publish]
-                + replaceLinks + [.trash(staging)]
-        } else {
-            fileSteps = [install] + replaceLinks + [.trashReviewed(name: name, entry: before, fingerprint: fingerprint)]
-        }
-        return Plan(title: title, op: op, actor: actor,
-                    preview: preview + [PreviewLine(kind: .change, text: L("名稱與 agent 入口：\(name) → \(newName)"))],
-                    steps: expected + saveEdits + fileSteps
-                        + [.patchLock(base: original, new: updated), .renamePreferences(from: name, to: newName), .commit(title)], blocker: nil)
-    }
-
-    /// Edits made outside Tackroom and never recorded live only on disk.
-    /// Commit them first, so undoing the update brings them back too.
-    private func keepUnrecorded(_ update: UpdateCandidate, recorded entry: LockEntry) -> [Step] {
-        guard update.localHash != entry.contentHash, entry.linkedPath == nil else { return [] }
-        return [.include("skills/\(SkillName.folder(update.name))"),
-                .commitAs(title: L("保存 \(update.name) 更新前的本機檔案"), op: .setting(name: update.name))]
-    }
-
-    /// Keeps the installed files; this upstream version (by content) is not
-    /// offered again. A later, different upstream version still is.
-    func planSkipUpdate(_ update: UpdateCandidate) -> Plan {
-        let original = store.readLock()
-        var lock = original
-        let title = update.local == .none ? L("略過 \(update.name) 的 \(update.toCommit) 版")
-            : L("保留 \(update.name) 的本機版本，略過上游 \(update.toCommit) 版")
-        if var entry = lock.skills[update.name] {
-            if !entry.skipped.contains(update.newHash) { entry.skipped.append(update.newHash) }
-            // Remember the base found during the check, so the next check needn't search again.
-            if entry.upstreamHash == nil, let hash = update.baseHash {
-                entry.upstreamHash = hash
-                entry.commit = update.fromCommit ?? entry.commit
-            }
-            lock.skills[update.name] = entry
-        }
-        return Plan(title: title, op: .setting(name: update.name), actor: actor, preview: [],
-                    steps: [.patchLock(base: original, new: lock), .commit(title)], blocker: nil)
-    }
-
-    func planPin(_ name: String, pinned: Bool) -> Plan {
-        let original = store.readLock()
-        var lock = original
-        let title = pinned ? L("固定 \(name) 目前的版本") : L("取消固定 \(name) 目前的版本")
-        lock.skills[name]?.pinned = pinned
-        return Plan(title: title, op: .setting(name: name), actor: actor, preview: [],
-                    steps: [.patchLock(base: original, new: lock), .commit(title)], blocker: nil)
-    }
-
-    /// Puts back the version from before an update.
-    internal func planRevertUpdate(_ name: String, updatedIn commit: String, renamedTo: String? = nil) -> Plan {
-        let original = store.readLock()
-        var lock = original
-        let title = L("退回 \(name) 更新前的版本")
-        func blocked(_ reason: String) -> Plan {
-            Plan(title: title, op: .update(name: name), actor: actor, preview: [], steps: [], blocker: reason)
-        }
-        let dir = "skills/\(SkillName.folder(name))"
-        guard let before = try? store.git.run(["show", "\(commit)^:tackroom.lock"]),
-              let old = Lockfile.parse(before).skills[name],
-              let after = try? store.git.run(["show", "\(commit):tackroom.lock"]),
-              let applied = Lockfile.parse(after).skills[renamedTo ?? name] else { return blocked(L("找不到更新時的紀錄。")) }
-        var activeName = renamedTo ?? name
-        if renamedTo == nil, original.skills[name] == nil,
-           let historical = try? store.git.run(["show", "\(commit):\(dir)/SKILL.md"]),
-           let declared = Frontmatter.parse(historical)?.name, SkillName.isSafe(declared) {
-            activeName = declared
-        }
-        guard old.linkedPath == nil else {
-            return blocked(L("此 skill 的檔案在你自己的資料夾，Tackroom 沒有保存舊版本。"))
-        }
-        guard var current = original.skills[activeName], current.source == applied.source, current.path == applied.path,
-              current.ref == applied.ref, current.installedAt == applied.installedAt,
-              current.commit == applied.commit, current.contentHash == applied.contentHash,
-              current.upstreamHash == applied.upstreamHash else {
-            return blocked(L("此 skill 已經移除、更換來源或另存了其他版本。請先查看最近的紀錄。"))
-        }
-        guard (try? store.git.run(["cat-file", "-e", "\(commit)^:\(dir)"])) != nil else {
-            return blocked(L("找不到更新前的檔案。"))
-        }
-        let path = store.skillDir(activeName).path
-        let fingerprint: String?
-        do { fingerprint = try Scanner.removalFingerprint(at: path) }
-        catch { return blocked(L("無法核對目前的檔案：\(error.localizedDescription)")) }
-        var preview = [PreviewLine(kind: .change, text: L("把 \(name) 換回 \(old.commit ?? L("更新前")) 的版本"))]
-        // 編輯器暫存檔等內容不參與日常的版本雜湊，但恢復時會隨目錄移走。
-        let status = try? store.git.run(["status", "--porcelain", "--ignored", "--untracked-files=normal", "--", "skills/\(SkillName.folder(activeName))"])
-        if status?.isEmpty != true || Scanner.hashFolder(path).0 != current.contentHash {
-            preview.append(PreviewLine(kind: .warning, text: L("更新之後又被改過的檔案會一起移到垃圾桶")))
-        }
-        let reviewed = current
-        current.commit = old.commit
-        current.contentHash = old.contentHash
-        current.upstreamHash = old.upstreamHash
-        if current.skipped == applied.skipped { current.skipped = old.skipped }
-        if activeName != name {
-            current.entryFolders = old.entryFolders
-            return renamePlan(from: activeName, to: name, original: original, entry: current,
-                              install: .createFromGit(commit: commit + "^", path: dir), checks: [], saveEdits: [],
-                              preview: preview, title: title, op: .update(name: activeName, renamedTo: name))
-        }
-        lock.skills[name] = current
-        return Plan(title: title, op: .update(name: name), actor: actor, preview: preview,
-                    steps: [.trashReviewed(name: name, entry: reviewed, fingerprint: fingerprint),
-                            .restoreFromGit(commit: commit + "^", path: dir),
-                            .patchLock(base: original, new: lock), .commit(title)], blocker: nil)
-    }
-
-    private func agentsLine(_ entry: LockEntry) -> [PreviewLine] {
-        let names = entry.harnesses.compactMap { id in adapters.first { $0.id == id }?.name }
-        return names.isEmpty ? [] : [PreviewLine(kind: .keep, text: L("會影響：\(names.joined(separator: L("、")))"))]
     }
 }

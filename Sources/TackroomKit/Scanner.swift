@@ -80,7 +80,8 @@ public enum Scanner {
                                      "._*", "*.swp", "*.swo"]
     static let maxHashedFileSize = 20 * 1024 * 1024
 
-    public static func scanRoot(_ path: String, acceptFlatMarkdown: Bool) -> RootScan {
+    public static func scanRoot(_ path: String, acceptFlatMarkdown: Bool, depth: SkillSearchDepth = .direct,
+                                forReading: Bool = false) -> RootScan {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
@@ -97,16 +98,39 @@ public enum Scanner {
                             error: L("無法讀取：\((error as NSError).localizedDescription)"), copies: [])
         }
         var copies: [SkillCopy] = []
-        for name in names.sorted() where !name.hasPrefix(".") {
-            let entry = (path as NSString).appendingPathComponent(name)
-            if let copy = readEntry(entry, name: name, acceptFlatMarkdown: acceptFlatMarkdown) {
-                copies.append(copy)
+        if depth == .direct {
+            for name in names.sorted() where !name.hasPrefix(".") {
+                let entry = (path as NSString).appendingPathComponent(name)
+                if let copy = readEntry(entry, name: name, acceptFlatMarkdown: acceptFlatMarkdown, forReading: forReading) { copies.append(copy) }
             }
+        } else {
+            // 連結可通往其他技能集合。僅排除本次路徑的祖先，避免循環。
+            var ancestors: Set<String> = []
+            func visit(_ directory: String, level: Int, names: [String]? = nil) {
+                guard let real = Paths.realpath(directory), ancestors.insert(real).inserted else { return }
+                defer { ancestors.remove(real) }
+                guard let children = names ?? (try? fm.contentsOfDirectory(atPath: directory)) else { return }
+                if children.contains("SKILL.md"),
+                   let copy = readEntry(directory, name: (directory as NSString).lastPathComponent, acceptFlatMarkdown: false, forReading: forReading) {
+                    copies.append(copy)
+                }
+                if depth == .codex && level == 6 { return }
+                for name in children.sorted() where depth == .recursiveIncludingHidden || !name.hasPrefix(".") {
+                    let entry = (directory as NSString).appendingPathComponent(name)
+                    var isDirectory: ObjCBool = false
+                    if fm.fileExists(atPath: entry, isDirectory: &isDirectory) {
+                        if isDirectory.boolValue { visit(entry, level: level + 1) }
+                    } else if directory == path, let broken = readEntry(entry, name: name, acceptFlatMarkdown: false, forReading: forReading), broken.isBrokenLink {
+                        copies.append(broken)
+                    }
+                }
+            }
+            visit(path, level: 0, names: names)
         }
         return RootScan(path: path, realPath: Paths.realpath(path), exists: true, error: nil, copies: copies)
     }
 
-    public static func readEntry(_ entry: String, name: String, acceptFlatMarkdown: Bool) -> SkillCopy? {
+    public static func readEntry(_ entry: String, name: String, acceptFlatMarkdown: Bool, forReading: Bool = false) -> SkillCopy? {
         let fm = FileManager.default
         let attrs = try? fm.attributesOfItem(atPath: entry)
         let isSymlink = (attrs?[.type] as? FileAttributeType) == .typeSymbolicLink
@@ -129,20 +153,24 @@ public enum Scanner {
                 // Not a skill: folders without SKILL.md are ignored by every agent.
                 return nil
             }
+            let header = forReading ? try? SkillReader.lookupHeader(at: entry, flat: false) : try? String(contentsOfFile: skillFile, encoding: .utf8)
             var copy = parse(skillFile: skillFile, name: name, entry: entry, resolved: resolved,
-                             isSymlink: isSymlink, linkTarget: linkTarget, flat: false)
-            let (hash, count, scripts) = hashFolder(resolved)
-            copy.contentHash = hash
-            copy.fileCount = count
-            copy.hasScripts = scripts
-            copy.codexImplicitOff = readsImplicitOff((resolved as NSString).appendingPathComponent("agents/openai.yaml"))
+                             isSymlink: isSymlink, linkTarget: linkTarget, flat: false, header: header)
+            if !forReading {
+                let (hash, count, scripts) = FolderHashMemo.current?.hash(resolved) ?? hashFolder(resolved)
+                copy.contentHash = hash
+                copy.fileCount = count
+                copy.hasScripts = scripts
+                copy.codexImplicitOff = readsImplicitOff((resolved as NSString).appendingPathComponent("agents/openai.yaml"))
+            }
             return copy
         }
         if acceptFlatMarkdown, name.hasSuffix(".md") {
             let base = String(name.dropLast(3))
+            let header = forReading ? try? SkillReader.lookupHeader(at: entry, flat: true) : try? String(contentsOfFile: resolved, encoding: .utf8)
             var copy = parse(skillFile: resolved, name: base, entry: entry, resolved: resolved,
-                             isSymlink: isSymlink, linkTarget: linkTarget, flat: true)
-            copy.contentHash = hashFile(resolved)
+                             isSymlink: isSymlink, linkTarget: linkTarget, flat: true, header: header)
+            if !forReading { copy.contentHash = hashFile(resolved) }
             copy.fileCount = 1
             return copy
         }
@@ -150,12 +178,12 @@ public enum Scanner {
     }
 
     static func parse(skillFile: String, name: String, entry: String, resolved: String,
-                      isSymlink: Bool, linkTarget: String?, flat: Bool) -> SkillCopy {
+                      isSymlink: Bool, linkTarget: String?, flat: Bool, header: String?) -> SkillCopy {
         var copy = SkillCopy(name: name, folderName: nil, description: "", entryPath: entry, resolvedPath: resolved,
                              skillFile: skillFile, isSymlink: isSymlink, linkTarget: linkTarget, isBrokenLink: false,
                              isFlatFile: flat, contentHash: nil, fileCount: 0, modelInvocable: true,
                              userInvocable: true, problem: nil)
-        guard let text = try? String(contentsOfFile: skillFile, encoding: .utf8) else {
+        guard let text = header else {
             copy.problem = L("SKILL.md 讀不到或不是文字檔")
             return copy
         }
@@ -182,21 +210,25 @@ public enum Scanner {
     /// Hash of every file's relative path and bytes, so any edit changes it.
     public static let scriptExtensions: Set<String> = ["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "swift", "go", "applescript", "command"]
 
-    public static func hashFolder(_ root: String) -> (String, Int, Bool) {
+    public static func hashFolder(_ root: String, excluding excluded: Set<String> = [], forUpdate: Bool = false) -> (String, Int, Bool) {
         let fm = FileManager.default
         // Resolve first so file paths and the root agree (e.g. /var vs /private/var).
         let rootURL = URL(fileURLWithPath: Paths.realpath(root) ?? root)
+        if (try? rootURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+           let hash = hashFile(rootURL.path) {
+            return (hash, 1, false)
+        }
         var files: [(String, URL)] = []
         if let walker = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
                                       options: [], errorHandler: { _, _ in true }) {
             for case let url as URL in walker {
-                if isIgnored(url.lastPathComponent) {
+                let rel = String(url.path.dropFirst(rootURL.path.count + 1))
+                if isIgnored(url.lastPathComponent) || excluded.contains(rel) {
                     walker.skipDescendants()
                     continue
                 }
                 let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 if values?.isRegularFile == true || values?.isSymbolicLink == true {
-                    let rel = String(url.path.dropFirst(rootURL.path.count + 1))
                     files.append((rel, url))
                 }
             }
@@ -207,13 +239,19 @@ public enum Scanner {
         }
         var hasher = SHA256()
         for (rel, url) in files {
+            if forUpdate, (try? fm.attributesOfItem(atPath: url.path)[.type]) as? FileAttributeType == .typeRegular,
+               let mode = try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber,
+               mode.intValue & 0o100 != 0 {
+                // Git tracks the owner execute bit independently of file bytes.
+                hasher.update(data: Data([0, 0x78, 0]))
+            }
             hasher.update(data: Data(rel.utf8))
             hasher.update(data: Data([0]))
             if let link = try? fm.destinationOfSymbolicLink(atPath: url.path) {
                 hasher.update(data: Data(("link:" + link).utf8))
-            } else if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > maxHashedFileSize {
+            } else if !forUpdate, let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > maxHashedFileSize {
                 hasher.update(data: Data("size:\(size)".utf8))
-            } else if let data = try? Data(contentsOf: url) {
+            } else if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
                 hasher.update(data: data)
             }
             hasher.update(data: Data([0]))
@@ -222,7 +260,7 @@ public enum Scanner {
     }
 
     /// 恢復會移走整個目錄，連平常掃描略過的檔案、空目錄與權限都必須核對。
-    static func removalFingerprint(at path: String) throws -> String? {
+    static func removalFingerprint(at path: String, forInstall: Bool = false) throws -> String? {
         let fm = FileManager.default
         let root = URL(fileURLWithPath: path)
         var digest = SHA256()
@@ -242,7 +280,15 @@ public enum Scanner {
                     try visit(child, relative: relative + "/" + name, attributes: fm.attributesOfItem(atPath: child.path))
                 }
             case .typeSymbolicLink:
-                field(try fm.destinationOfSymbolicLink(atPath: url.path))
+                let target = try fm.destinationOfSymbolicLink(atPath: url.path)
+                if forInstall {
+                    guard !relative.isEmpty, !Differ.pointsOutside(target, from: relative),
+                          let rootPath = Paths.realpath(path), let destination = Paths.realpath(url.path),
+                          destination == rootPath || destination.hasPrefix(rootPath + "/") else {
+                        throw TackroomError.invalid(L("「\(url.lastPathComponent)」內有指向 skill 以外的捷徑（\(target)），為了安全不安裝。"))
+                    }
+                }
+                field(target)
             case .typeRegular:
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
@@ -265,5 +311,30 @@ public enum Scanner {
     static func hashFile(_ path: String) -> String? {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
         return "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// During one scan, the same skill folder is reached through many agents'
+/// folders (links, shared folders); its contents are hashed once.
+final class FolderHashMemo: @unchecked Sendable {
+    @TaskLocal static var current: FolderHashMemo?
+    private var hashes: [String: (String, Int, Bool)] = [:]
+    /// Folders being hashed right now; others asking for the same one wait.
+    private var running: Set<String> = []
+    private let condition = NSCondition()
+
+    func hash(_ folder: String) -> (String, Int, Bool) {
+        condition.lock()
+        while running.contains(folder) { condition.wait() }
+        if let hit = hashes[folder] { condition.unlock(); return hit }
+        running.insert(folder)
+        condition.unlock()
+        let value = Scanner.hashFolder(folder)
+        condition.lock()
+        hashes[folder] = value
+        running.remove(folder)
+        condition.broadcast()
+        condition.unlock()
+        return value
     }
 }

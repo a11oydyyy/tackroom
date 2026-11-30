@@ -11,9 +11,11 @@ let package = Package(
     ],
     targets: [
         // All logic lives here; the app and the CLI are thin shells.
-        .target(name: "TackroomKit"),
+        .systemLibrary(name: "CArchive"),
+        .target(name: "TackroomKit", dependencies: ["CArchive"]),
         .executableTarget(name: "TackroomApp", dependencies: ["TackroomKit"]),
         .executableTarget(name: "tackroom", dependencies: ["TackroomKit"]),
         .testTarget(name: "TackroomKitTests", dependencies: ["TackroomKit"]),
+        .testTarget(name: "TackroomAppTests", dependencies: ["TackroomApp"]),
     ]
 )

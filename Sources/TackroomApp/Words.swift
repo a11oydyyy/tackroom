@@ -31,15 +31,17 @@ enum Words {
         case .versionsDiffer: return L("副本不同")
         case .duplicate: return L("重複載入")
         case .problem: return L("檔案有問題")
+        case .unused: return L("30 天沒用過")
         }
     }
 
     static func state(_ placement: Placement) -> String {
         switch placement.state {
         case .loaded:
-            return placement.modelCanUse ? L("載入") : L("已載入，僅能手動呼叫")
+            return placement.modelCanUse ? L("載入") : L("已載入，僅限指定")
         case .loadedDuplicate:
             return L("載入（另有同名的一份也會載入）")
+        case .runtimeCandidate: return L("同名副本由 OpenCode 啟動時擇一載入")
         case .shadowed:
             return L("被同名的另一份蓋過")
         case .hiddenByStub:
@@ -58,9 +60,10 @@ enum Words {
         switch placement.state {
         case .loaded: return placement.modelCanUse ? L("載入") : L("手動")
         case .loadedDuplicate: return L("重複載入")
+        case .runtimeCandidate: return L("同名副本由 OpenCode 啟動時擇一載入")
         case .shadowed: return L("被蓋過")
         case .hiddenByStub, .disabledStub, .disabledInConfig: return L("已停用")
-        case .notLoadable: return L("無法載入")
+        case .notLoadable(let reason): return reason
         }
     }
 
@@ -77,6 +80,8 @@ enum Words {
             return text
         case .drifted:
             return L("檔案在 Tackroom 外部被修改，來源未知")
+        case .unused:
+            return L("開著，但最近 30 天沒用過")
         }
     }
 
@@ -87,6 +92,7 @@ enum Words {
         case .versionsDiffer: return L("版本不同")
         case .problem: return L("檔案有問題")
         case .drifted: return L("外部修改")
+        case .unused: return L("30 天沒用過")
         }
     }
 
