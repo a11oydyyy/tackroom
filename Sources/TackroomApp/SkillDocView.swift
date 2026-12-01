@@ -6,13 +6,21 @@ import TackroomKit
 /// any other file in the folder one click away. Long files open folded with a
 /// table of contents; "展開全文" shows everything.
 struct SkillDocument: View {
+    let copyPath: String?
     /// The skill folder (resolved), or nil for a single-file skill.
     let folder: String?
     /// The instruction file (SKILL.md or the single file).
     let entryFile: String?
     /// Scrolls the detail pane to a line id ("L12").
     var scrollTo: (String) -> Void = { _ in }
-    @State private var openFile: String?
+    struct OpenFile {
+        let copyPath: String?
+        let path: String
+
+        func path(in copy: String?) -> String? { copyPath == copy ? path : nil }
+    }
+
+    @State private var openFile: OpenFile?
     @State private var expanded = false
     @State private var showAllFiles = false
     /// Read off the main thread, so picking a skill never waits on the disk.
@@ -21,9 +29,11 @@ struct SkillDocument: View {
 
     private static let foldAt = 60
 
+    func documentPath(openFile: OpenFile?) -> String? { openFile?.path(in: copyPath) ?? entryFile }
+
     var body: some View {
-        let current = openFile ?? entryFile ?? files.first
-        let doc = loaded?.doc ?? Doc(lines: [])
+        let current = documentPath(openFile: openFile) ?? files.first
+        let doc = loaded.flatMap { $0.path == current ? $0.doc : nil } ?? Doc(lines: [])
         let lines = doc.lines
         let long = lines.count > Self.foldAt
         let shown = expanded || !long ? lines : Array(lines.prefix(Self.foldAt))
@@ -37,7 +47,10 @@ struct SkillDocument: View {
                     ForEach(shownFiles, id: \.self) { f in
                         let on = f == current
                         Button {
-                            withAnimation(Theme.ease) { openFile = f; expanded = false }
+                            withAnimation(Theme.ease) {
+                                openFile = OpenFile(copyPath: copyPath, path: f)
+                                expanded = false
+                            }
                         } label: {
                             Text(relative(f))
                                 .font(.system(size: 11, weight: on ? .semibold : .regular, design: .monospaced))
@@ -48,7 +61,7 @@ struct SkillDocument: View {
                                 .overlay(Capsule().strokeBorder(Theme.hair, lineWidth: on ? 0 : 0.5))
                         }
                         .buttonStyle(HoverTint(radius: 13))
-                        .controlHint(relative(f))
+                        .controlHint(relative(f), wash: false)
                     }
                     if files.count > shownFiles.count || showAllFiles && files.count > cap + 1 {
                         Button {
@@ -132,11 +145,12 @@ struct SkillDocument: View {
         .task(id: (folder ?? "") + "|" + (entryFile ?? "")) {
             let (folder, entry) = (folder, entryFile)
             let list = await Task.detached(priority: .userInitiated) { Self.files(in: folder, entry: entry) }.value
-            files = list
+            if !Task.isCancelled { files = list }
         }
         .task(id: current ?? "") {
             let path = current
             let doc = await Task.detached(priority: .userInitiated) { path.map(Self.load) ?? .missing }.value
+            guard !Task.isCancelled else { return }
             withAnimation(loaded == nil ? nil : .easeOut(duration: 0.15)) { loaded = (path, doc) }
         }
     }

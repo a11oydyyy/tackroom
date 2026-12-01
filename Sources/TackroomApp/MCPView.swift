@@ -2,13 +2,12 @@ import SwiftUI
 import AppKit
 import TackroomKit
 
-/// MCP overview (read only, round-9 style): which MCP servers each agent is
-/// set up with, which are off, plain-text secrets (where, never the value),
-/// and servers that download the newest version on every start.
+/// MCP overview and user-scope changes for Claude Code and Codex.
 struct MCPView: View {
     @Environment(AppModel.self) private var model
     @State private var selected: String?
     @State private var filter: MCPFilter = .all
+    @State private var adding = false
     @Namespace private var ns
     @Namespace private var thumb
 
@@ -26,13 +25,14 @@ struct MCPView: View {
             case .off: return mine.filter(\.allOff)
             }
         }()
-        let current = groups.first { $0.name == selected } ?? attention.first ?? mine.first ?? plugins.first
+        let current = groups.first { $0.name == (selected ?? UserDefaults.standard.string(forKey: "selectMCPName")) }
+            ?? attention.first ?? mine.first ?? plugins.first
 
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 TwoTone(strong: L("MCP"), rest: mine.isEmpty ? L("尚未設定任何 MCP。") :
                         attention.isEmpty ? L("\(mine.count) 個，皆正常。") : L("\(mine.count) 個，\(attention.count) 個需要留意。"),
-                        hint: L("唯讀，不會修改任何設定檔。"))
+                        hint: L("Claude Code 與 Codex 可在此開關或加入；其他 agent 僅顯示。每次修改前都會先列出變更內容，並可在「紀錄」中恢復。"))
                     .padding(EdgeInsets(top: 24, leading: 22, bottom: 12, trailing: 22))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle()).dragsWindow()
@@ -58,9 +58,11 @@ struct MCPView: View {
             .background(Theme.win)
 
             DetailPane {
-                if let current { MCPDetail(group: current).id(current.name) } else { EmptyDetail(title: L("沒有 MCP"), text: L("目前沒有 agent 設定 MCP。")) }
+                if let current { MCPDetail(group: current).id(current.name) }
+                else { EmptyDetail(title: L("沒有 MCP"), text: L("目前沒有 agent 設定 MCP。")) }
             }
         }
+        .sheet(isPresented: $adding) { MCPAddSheet(close: { adding = false }).environment(model) }
     }
 
     private func needsAttention(_ g: MCPGroup) -> Bool {
@@ -73,7 +75,10 @@ struct MCPView: View {
             GroupHeader(title: title, n: groups.count)
             ForEach(groups) { g in
                 MCPRow(group: g, isSelected: g.name == current?.name, namespace: ns)
-                    .onTapGesture { withAnimation(Theme.spring) { selected = g.name } }
+                    .onTapGesture {
+                        model.recordInteraction()
+                        withAnimation(Theme.spring) { selected = g.name }
+                    }
             }
         }
     }
@@ -83,6 +88,20 @@ struct MCPView: View {
             seg(.all, L("全部"))
             seg(.attention, attention > 0 ? L("需留意 \(attention)") : L("需留意"))
             seg(.off, L("關著"))
+            Rectangle().fill(Theme.hair).frame(width: 0.5, height: 16).padding(.horizontal, 3)
+                .accessibilityHidden(true)
+            Button { adding = true } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Theme.brandFill))
+                    .hoverWash(Circle(), color: .white.opacity(0.14))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressScale())
+            .accessibilityLabel(L("新增 MCP"))
+            .controlHint(L("新增 MCP，一次加到多個 agent"), id: "dock.addMCP", wash: false)
         }
         .padding(3)
         .background(Capsule().fill(Theme.card).shadow(color: .black.opacity(0.10), radius: 14, y: 8)
@@ -90,7 +109,10 @@ struct MCPView: View {
     }
 
     private func seg(_ f: MCPFilter, _ label: String) -> some View {
-        Button { withAnimation(Theme.spring) { filter = f; selected = nil } } label: {
+        Button {
+            model.recordInteraction()
+            withAnimation(Theme.spring) { filter = f; selected = nil }
+        } label: {
             Text(label)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(filter == f ? Theme.ink : Theme.ink2)
@@ -161,6 +183,7 @@ struct MCPRow: View {
 struct MCPDetail: View {
     @Environment(AppModel.self) private var model
     let group: MCPGroup
+    @State private var wishes: [String: MCPWish] = [:]
     @State private var appeared = false
     @State private var scrolled = false
 
@@ -187,13 +210,9 @@ struct MCPDetail: View {
                     notices
 
                     label(L("使用的 agent"), trailing: L("\(group.enabledHarnessIDs.count) 個啟用"))
-                    VStack(spacing: 0) {
-                        ForEach(Array(model.installedAdapters.enumerated()), id: \.element.id) { i, adapter in
-                            agentRow(adapter, servers: group.servers.filter { $0.harnessID == adapter.id })
-                                .overlay(alignment: .top) { if i > 0 { Theme.line.frame(height: 0.5) } }
-                        }
+                    MCPAgentCard(group: group, wishes: $wishes) {
+                        model.previewMCP(name: group.name, wishes: wishes, servers: group.servers)
                     }
-                    .card()
 
                     label(L("連線方式"), trailing: nil)
                     setupCard
@@ -214,6 +233,7 @@ struct MCPDetail: View {
             }
         }
         .onAppear { withAnimation(Theme.ease) { appeared = true } }
+        .onChange(of: group.servers) { wishes = [:] }
     }
 
     private var scopeText: String {
@@ -273,29 +293,6 @@ struct MCPDetail: View {
         }
         .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
         .card()
-    }
-
-    private func agentRow(_ adapter: HarnessAdapter, servers: [MCPServer]) -> some View {
-        HStack(spacing: 12) {
-            AgentLogo(adapter: adapter, size: 22)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(adapter.name).font(.system(size: 13, weight: .medium))
-                Text(servers.first.map { Paths.abbreviate($0.file) } ?? L("沒有設定"))
-                    .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.ink3)
-                    .lineLimit(1).truncationMode(.head)
-            }
-            Spacer(minLength: 6)
-            if servers.isEmpty {
-                Text("—").foregroundStyle(Theme.ink3)
-            } else {
-                let on = servers.contains(where: \.enabled)
-                Text(on ? L("開著") : L("關著"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(on ? Theme.green : Theme.ink3)
-            }
-        }
-        .padding(.horizontal, 14).frame(height: 46)
-        .opacity(servers.isEmpty ? 0.6 : 1)
     }
 
     private var setupCard: some View {

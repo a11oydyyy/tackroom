@@ -232,7 +232,7 @@ public enum TagError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .emptyName: return L("標籤名稱不能是空的。")
-        case .exists(let n): return L("已經有叫「\(n)」的標籤了。")
+        case .exists(let n): return L("已有名為「\(n)」的標籤。")
         }
     }
 }

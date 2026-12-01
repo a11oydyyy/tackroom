@@ -82,6 +82,9 @@ struct SidebarView: View {
                     .buttonStyle(HoverButtonStyle())
                 }
             }
+            // Built with the macOS 26+ SDK, a scroll view draws past its top edge
+            // under the title bar; keep the list below the header and traffic lights.
+            .clipped()
 
             Button { openSettings() } label: {
                 HStack(spacing: 9) {
@@ -267,7 +270,7 @@ struct SidebarTagRow: View {
                     }
                 }
             }
-            Button("匯出清單給朋友…") {
+            Button("匯出分享清單…") {
                 model.exportSet(model.groups(for: .tag(name), search: false), suggestedName: name)
             }
             Divider()

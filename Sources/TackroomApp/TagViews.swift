@@ -130,24 +130,44 @@ struct SkillTagRow: View {
     @Environment(AppModel.self) private var model
     let name: String
     @State private var picking = false
+    @State private var expanded = false
+    /// More than this many tags fold into 「+N」, so the row stays one line.
+    private let shownLimit = 4
 
     var body: some View {
         FlowRow(spacing: 6) {
             let tags = model.tags(of: name)
-            ForEach(Array(tags.enumerated()), id: \.element) { i, tag in
+            let folded = !expanded && tags.count > shownLimit + 1
+            let shown = folded ? Array(tags.prefix(shownLimit)) : tags
+            ForEach(Array(shown.enumerated()), id: \.element) { i, tag in
                 SkillTagChip(skill: name, tag: tag, primary: i == 0, single: tags.count == 1)
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+            if folded {
+                Button { withAnimation(Theme.spring) { expanded = true } } label: {
+                    Text("+\(tags.count - shownLimit)").font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.horizontal, 9).frame(height: 24)
+                        .background(Capsule().fill(Theme.pillBg))
+                }
+                .buttonStyle(PressScale())
+                .controlHint(tags.dropFirst(shownLimit).joined(separator: L("、")))
+            } else if tags.count > shownLimit + 1 {
+                Button(L("收起")) { withAnimation(Theme.spring) { expanded = false } }
+                    .buttonStyle(HoverTint(radius: 8, hPad: 6, height: 24))
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink3)
             }
             Button { picking = true } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "plus").font(.system(size: 9, weight: .semibold))
                     Text(model.tags(of: name).isEmpty ? L("新增標籤") : L("標籤")).font(.system(size: 11.5, weight: .medium))
                 }
-                .foregroundStyle(Theme.ink2)
-                .padding(.horizontal, 9).frame(height: 24)
-                .overlay(Capsule().strokeBorder(Theme.selStroke, style: StrokeStyle(lineWidth: 1, dash: [3, 2.5])))
+                .foregroundStyle(Theme.ink3)
+                .padding(.horizontal, 6).frame(height: 24)
             }
-            .buttonStyle(HoverTint(radius: 12))
+            .buttonStyle(HoverTint(radius: 8))
+            // Line the text up with the page when it is the only item.
+            .padding(.leading, model.tags(of: name).isEmpty ? -6 : 0)
             .popover(isPresented: $picking, arrowEdge: .bottom) { TagPicker(names: [name]).environment(model) }
         }
     }
@@ -278,7 +298,7 @@ struct BatchPanel: View {
                     }
                     let shown = model.groups(for: item, search: false).filter { names.contains($0.name) }
                     if shown.contains(where: { $0.managementEntry?.source.hasPrefix("github:") == true }) {
-                        PillButton(title: L("匯出清單給朋友…")) { model.exportSet(shown, suggestedName: L("我的 skill")) }
+                        PillButton(title: L("匯出分享清單…")) { model.exportSet(shown, suggestedName: L("Skill 清單")) }
                     }
                     PillButton(title: L("取消選取")) { model.clearMultiSelection() }
                 }

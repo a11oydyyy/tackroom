@@ -1,10 +1,5 @@
 import Foundation
 
-// MCP overview (M6, read only). Tackroom never writes these files, and no
-// secret value ever leaves this file: readers look at values only to decide
-// whether they are plain-text secrets, then keep the *place* (e.g. "env
-// GITHUB_TOKEN"), never the value.
-
 public enum MCPTransport: String, Sendable, Hashable {
     case stdio, http, sse
 }
@@ -41,145 +36,6 @@ public struct MCPServer: Sendable, Hashable, Identifiable {
     }
 }
 
-// MARK: - Secret rules
-
-enum Secrets {
-    static let secretKey = try! NSRegularExpression(
-        pattern: #"(key|token|secret|passw|pwd|auth|bearer|credential|cookie|session|private|signature)"#, options: [.caseInsensitive])
-    static let knownToken = try! NSRegularExpression(
-        pattern: #"(sk-[A-Za-z0-9_\-]{16,}|sk_(live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9\-]{10,}|AIza[0-9A-Za-z_\-]{30,}|ya29\.[0-9A-Za-z_\-]{20,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.|AKIA[0-9A-Z]{16}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{16,}|Bearer\s+[A-Za-z0-9._\-]{16,})"#)
-    static let secretFlags: Set<String> = ["--token", "--api-key", "--apikey", "--key", "--secret", "--password", "--access-token",
-                                           "--auth", "--auth-token", "--bearer", "--client-secret", "-t", "-k"]
-
-    static func isSecretKey(_ name: String) -> Bool {
-        secretKey.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
-    }
-
-    static func looksLikeToken(_ value: String) -> Bool {
-        knownToken.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
-    }
-
-    /// A value that only points somewhere else (`${VAR}`, `!!js process.env.X`, `${credential:REF}`).
-    static func isReference(_ value: String) -> Bool {
-        let v = value.trimmingCharacters(in: .whitespaces)
-        if v.isEmpty { return true }
-        if v.contains("${") || v.contains("$(") || v.contains("process.env") || v.hasPrefix("!!js") || v.hasPrefix("env:") || v.hasPrefix("op://")
-            || v.contains("{env:") || v.contains("{file:") {
-            return true
-        }
-        if v.hasPrefix("$"), v.dropFirst().allSatisfy({ $0.isUppercase || $0.isNumber || $0 == "_" }) { return true }
-        return false
-    }
-
-    /// Plain-text secret in a name/value pair (env or header).
-    static func isPlaintextSecret(name: String, value: String) -> Bool {
-        if isReference(value) { return false }
-        if looksLikeToken(value) { return true }
-        // A secret-sounding name with a real-looking value (not a flag, path or small word).
-        guard isSecretKey(name) else { return false }
-        let v = value.trimmingCharacters(in: .whitespaces)
-        if ["true", "false", "0", "1", "yes", "no", "none", "null"].contains(v.lowercased()) { return false }
-        if v.hasPrefix("/") || v.hasPrefix("~") || v.hasPrefix("http") { return false }
-        return v.count >= 8
-    }
-
-    /// Masks secret-looking arguments; returns the cleaned list and where secrets were.
-    /// Splits a command line into words, honoring "…" and '…' quotes.
-    static func splitCommand(_ line: String) -> [String] {
-        var words: [String] = []
-        var current = ""
-        var quote: Character?
-        var started = false
-        for ch in line {
-            if let q = quote {
-                if ch == q { quote = nil } else { current.append(ch) }
-            } else if ch == "\"" || ch == "'" {
-                quote = ch; started = true
-            } else if ch.isWhitespace {
-                if started || !current.isEmpty { words.append(current); current = ""; started = false }
-            } else {
-                current.append(ch)
-            }
-        }
-        if started || !current.isEmpty { words.append(current) }
-        return words
-    }
-
-    static func cleanArgs(_ args: [String]) -> ([String], [String]) {
-        var out: [String] = []
-        var spots: [String] = []
-        var maskNext: String?
-        for arg in args {
-            if let flag = maskNext {
-                maskNext = nil
-                if !isReference(arg) { out.append("•••"); spots.append(L("參數 \(flag)")); continue }
-            }
-            if let eq = arg.firstIndex(of: "="), arg.hasPrefix("-") {
-                let flag = String(arg[..<eq]), value = String(arg[arg.index(after: eq)...])
-                if (secretFlags.contains(flag.lowercased()) || isSecretKey(flag)) && !isReference(value) {
-                    out.append(flag + "=•••"); spots.append(L("參數 \(flag)")); continue
-                }
-            }
-            if secretFlags.contains(arg.lowercased()) || (arg.hasPrefix("--") && isSecretKey(arg)) {
-                out.append(arg); maskNext = arg; continue
-            }
-            if looksLikeToken(arg) { out.append("•••"); spots.append(L("參數")); continue }
-            out.append(arg)
-        }
-        return (out, spots)
-    }
-
-    /// Host and path only; reports secret-looking query parameters or user info.
-    static func cleanURL(_ raw: String) -> (String, [String]) {
-        guard !isReference(raw) || raw.hasPrefix("http"), let comps = URLComponents(string: raw), let host = comps.host else {
-            return (raw.hasPrefix("$") ? raw : L("（網址）"), [])
-        }
-        var spots: [String] = []
-        if comps.password != nil || comps.user != nil { spots.append(L("網址裡的帳號密碼")) }
-        for item in comps.queryItems ?? [] where isPlaintextSecret(name: item.name, value: item.value ?? "") {
-            spots.append(L("網址參數 \(item.name)"))
-        }
-        let port = comps.port.map { ":\($0)" } ?? ""
-        let path = comps.path == "/" ? "" : comps.path
-        return (host + port + path, spots)
-    }
-
-    /// `npx -y pkg` (no version) or `pkg@latest`: downloads anew on each start.
-    static func floatingPackage(program: String?, args: [String]) -> String? {
-        guard let program else { return nil }
-        let base = (program as NSString).lastPathComponent
-        let runners = ["npx", "bunx", "uvx", "pnpx"]
-        var rest = args[...]
-        if base == "pnpm" || base == "yarn" || base == "bun" {
-            guard let first = rest.first, ["dlx", "x"].contains(first) else { return nil }
-            rest = rest.dropFirst()
-        } else if base == "pipx" {
-            guard rest.first == "run" else { return nil }
-            rest = rest.dropFirst()
-        } else if !runners.contains(base) {
-            return nil
-        }
-        var skipNext = false
-        for arg in rest {
-            if skipNext { skipNext = false; continue }
-            if arg.hasPrefix("-") {
-                if ["--package", "-p", "--from"].contains(arg) { skipNext = true }
-                continue
-            }
-            let pkg = arg
-            if base == "uvx" || base == "pipx" {
-                return pkg.contains("==") ? nil : pkg
-            }
-            // npm style: @scope/name@1.2.3 or name@1.2.3
-            let body = pkg.hasPrefix("@") ? String(pkg.dropFirst()) : pkg
-            guard let at = body.firstIndex(of: "@") else { return pkg }
-            let version = body[body.index(after: at)...]
-            return (version == "latest" || version == "next" || version.isEmpty) ? pkg : nil
-        }
-        return nil
-    }
-}
-
 // MARK: - Reading
 
 /// One server entry in a generic shape, before cleaning.
@@ -198,7 +54,7 @@ struct RawServer {
 
 public enum MCPInventory {
     /// Every MCP server each agent is set up with, global plus one project.
-    public static func scan(adapters: [HarnessAdapter] = AdapterConfig.load(), project: Project? = nil) -> [MCPServer] {
+    public static func scan(adapters: [HarnessAdapter] = AdapterConfig.load(), project: Project? = nil, home: URL = Paths.home) -> [MCPServer] {
         var out: [MCPServer] = []
         for adapter in adapters {
             for file in adapter.mcpFiles.map(Paths.expand) {
@@ -216,6 +72,20 @@ public enum MCPInventory {
                     out += read(file, adapter: adapter, scope: .project, project: project, plugin: nil).map {
                         var s = $0; s.projectID = project.id; return s
                     }
+                }
+            }
+            if adapter.id == MCPWriteAgent.claude.rawValue {
+                let file = MCPWriteAgent.claude.file(in: home).path
+                let active = Set(out.filter { $0.harnessID == adapter.id && $0.file == file && $0.scope == .global }.map(\.name))
+                for name in MCPParked.names(home: home) where !active.contains(name) {
+                    guard let record = try? MCPParked.read(name, home: home), let json = try? record.definition() else { continue }
+                    var raw = rawFromJSON(name, json)
+                    raw.enabled = false
+                    if record.restoreEnv {
+                        raw.env = [:]
+                        raw.envNames = record.reference?.keys ?? []
+                    }
+                    out.append(clean(raw, adapter: adapter, scope: .global, file: file, plugin: nil))
                 }
             }
             out += plugins(adapter)
@@ -252,7 +122,12 @@ public enum MCPInventory {
         for (k, v) in r.headers where Secrets.isPlaintextSecret(name: k, value: v) || (k.lowercased() == "authorization" && !Secrets.isReference(v)) {
             secrets.append("header \(k)")
         }
-        let (args, argSpots) = Secrets.cleanArgs(r.args)
+        let values = r.env.filter(Secrets.isSensitivePair).values
+        func repeatsSecret(_ value: String) -> Bool {
+            Secrets.repeatsSecretEnvValue(value, secrets: values)
+        }
+        let (maskedArgs, argSpots) = Secrets.cleanArgs(r.args)
+        let args = maskedArgs.map { repeatsSecret($0) ? "•••" : $0 }
         secrets += argSpots
         var address: String?
         if let url = r.url {
@@ -263,17 +138,23 @@ public enum MCPInventory {
         let sse = r.type.map { $0.lowercased().contains("sse") } ?? (r.url.map { URL(string: $0)?.path.hasSuffix("/sse") == true } ?? false)
         let transport: MCPTransport = r.url != nil ? (sse ? .sse : .http) : .stdio
         let program = r.command.map { cmd -> String in
-            // A command line with spaces: keep the program, clean the rest as arguments.
             let words = Secrets.splitCommand(cmd)
-            guard words.count > 1 else { return cmd }
+            guard words.count > 1 else {
+                if Secrets.hasSensitiveValue(cmd) || repeatsSecret(cmd) {
+                    secrets.append(L("啟動指令"))
+                    return "•••"
+                }
+                return cmd
+            }
             let (rest, spots) = Secrets.cleanArgs(Array(words.dropFirst()))
             secrets += spots
-            return ([words[0]] + rest).joined(separator: " ")
+            let executable = Secrets.hasSensitiveValue(words[0]) || repeatsSecret(words[0]) ? "•••" : words[0]
+            return ([executable] + rest.map { repeatsSecret($0) ? "•••" : $0 }).joined(separator: " ")
         }
         return MCPServer(name: r.name, harnessID: adapter.id, scope: scope, projectID: nil, plugin: plugin, file: file,
                          transport: transport, program: program, args: args, address: address, enabled: r.enabled,
                          plaintextSecrets: Array(Set(secrets)).sorted(), variables: Array(Set(variables)).sorted(),
-                         floatingPackage: Secrets.floatingPackage(program: r.command, args: r.args))
+                         floatingPackage: Secrets.floatingPackage(program: program, args: args).flatMap { $0 == "•••" ? nil : $0 })
     }
 
     // MARK: JSON (Claude Code .mcp.json, Antigravity, plugin files)
@@ -393,49 +274,54 @@ public enum MCPInventory {
     static func codexTOML(_ text: String) -> [RawServer] {
         var byName: [String: RawServer] = [:]
         var order: [String] = []
-        for table in MiniTOML.parse(text) where table.name.hasPrefix("mcp_servers.") && !table.isArrayItem {
-            let rest = String(table.name.dropFirst("mcp_servers.".count))
-            let parts = splitDotted(rest)
-            guard let name = parts.first else { continue }
-            if byName[name] == nil { byName[name] = RawServer(name: name); order.append(name) }
-            var r = byName[name]!
-            let v = table.values
-            switch parts.dropFirst().first {
+        func merge(_ name: String, section: String? = nil, values: [String: TOMLValue]) {
+            if byName[name] == nil { order.append(name) }
+            var raw = byName[name] ?? RawServer(name: name)
+            switch section {
             case nil:
-                r.command = v["command"]?.string ?? r.command
-                r.args = v["args"]?.strings ?? r.args
-                r.url = v["url"]?.string ?? r.url
-                if let e = v["enabled"]?.bool { r.enabled = e }
-                r.envNames += v["env_vars"]?.strings ?? []
-                if let b = v["bearer_token_env_var"]?.string { r.headerVariables.append(b) }
-                for (k, x) in v["env"]?.table ?? [:] { r.env[k] = x.string ?? "" }
-                for (k, x) in v["http_headers"]?.table ?? [:] { r.headers[k] = x.string ?? "" }
-                for (k, _) in v["env_http_headers"]?.table ?? [:] { r.headerVariables.append(k) }
+                raw.command = values["command"]?.string ?? raw.command
+                raw.args = values["args"]?.strings ?? raw.args
+                raw.url = values["url"]?.string ?? raw.url
+                if let enabled = values["enabled"]?.bool { raw.enabled = enabled }
+                raw.envNames += values["env_vars"]?.strings ?? []
+                if let bearer = values["bearer_token_env_var"]?.string { raw.headerVariables.append(bearer) }
+                for (key, value) in values["env"]?.table ?? [:] { raw.env[key] = value.string ?? "" }
+                for (key, value) in values["http_headers"]?.table ?? [:] { raw.headers[key] = value.string ?? "" }
+                if let variables = values["env_http_headers"]?.table { raw.headerVariables += Array(variables.keys) }
             case "env":
-                for (k, x) in v { r.env[k] = x.string ?? "" }
+                for (key, value) in values { raw.env[key] = value.string ?? "" }
             case "http_headers":
-                for (k, x) in v { r.headers[k] = x.string ?? "" }
+                for (key, value) in values { raw.headers[key] = value.string ?? "" }
             case "env_http_headers":
-                r.headerVariables += Array(v.keys)
+                raw.headerVariables += Array(values.keys)
             default:
                 break
             }
-            byName[name] = r
+            byName[name] = raw
+        }
+
+        for table in MiniTOML.parse(text, preservingKeys: true) where !table.isArrayItem {
+            let path = table.sourceName.flatMap { MCPCodexConfig.keyPath($0) } ?? []
+            guard path.isEmpty || path.first == "mcp_servers" else { continue }
+            if path.count == 2 { merge(path[1], values: [:]) }
+            for (rawKey, value) in table.sourceValues.sorted(by: { $0.key < $1.key }) {
+                guard let key = MCPCodexConfig.keyPath(rawKey) else { continue }
+                let full = path + key
+                guard full.first == "mcp_servers" else { continue }
+                switch full.count {
+                case 1:
+                    for (name, item) in (value.table ?? [:]).sorted(by: { $0.key < $1.key }) {
+                        if let values = item.table { merge(name, values: values) }
+                    }
+                case 2:
+                    if let values = value.table { merge(full[1], values: values) }
+                case 3: merge(full[1], values: [full[2]: value])
+                case 4: merge(full[1], section: full[2], values: [full[3]: value])
+                default: break
+                }
+            }
         }
         return order.compactMap { byName[$0] }
-    }
-
-    static func splitDotted(_ s: String) -> [String] {
-        var parts: [String] = [], cur = ""
-        var quote: Character? = nil
-        for ch in s {
-            if let q = quote { if ch == q { quote = nil } else { cur.append(ch) }; continue }
-            if ch == "\"" || ch == "'" { quote = ch; continue }
-            if ch == "." { parts.append(cur); cur = ""; continue }
-            cur.append(ch)
-        }
-        parts.append(cur)
-        return parts
     }
 
     // MARK: DSH YAML

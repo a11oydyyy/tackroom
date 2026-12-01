@@ -35,7 +35,7 @@ extension Operations {
         lock.skills[name]?.contentHash = Scanner.hashFolder(store.location(of: name, entry: entry)).0
         return Plan(title: title, op: .update(name: name), actor: actor,
                     preview: [PreviewLine(kind: .keep, text: L("保留目前的檔案，記為本機版本"))]
-                        + (entry.remoteURL != nil ? [PreviewLine(kind: .keep, text: L("之後上游有新版時，會分開顯示你的修改和作者的修改"))] : []),
+                        + (entry.remoteURL != nil ? [PreviewLine(kind: .keep, text: L("日後上游發布新版本時，將分別列出本機修改與作者修改"))] : []),
                     steps: [.include("skills/\(SkillName.folder(name))"), .patchLock(base: original, new: lock), .commit(title)], blocker: nil)
     }
 }

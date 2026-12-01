@@ -18,7 +18,7 @@ extension AppModel {
     func exportSet(_ groups: [SkillGroup], suggestedName: String) {
         let (set, left) = SkillSet.make(name: suggestedName, entries: groups.filter { !$0.isHarnessOwned }.map { ($0.name, $0.managementEntry) })
         guard !set.skills.isEmpty else {
-            errorMessage = L("這些 skill 都不是從 GitHub 安裝的，別人無法下載。可以改把 skill 拖到 Finder，打包成 .zip 分享。")
+            errorMessage = L("這些 skill 皆非從 GitHub 安裝，他人無法下載。可將 skill 拖至 Finder 打包為 .zip 後分享。")
             return
         }
         guard set.skills.count <= SkillSet.limit else {
@@ -28,7 +28,7 @@ extension AppModel {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedName + "." + SkillSet.fileExtension
         panel.allowedContentTypes = [SkillSetFile.type]
-        panel.message = L("清單只記下每個 skill 的來源與版本，不含檔案內容。")
+        panel.message = L("清單僅記錄各 skill 的來源與版本，不含檔案內容。")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try set.encoded().write(to: url, options: .atomic)
@@ -118,7 +118,7 @@ struct CreateSkillSheet: View {
                     .onChange(of: name) { refreshBody() }
             }
             .disabled(saving)
-            field(L("用途"), note: nil, hint: L("做什麼、什麼時候用。AI 靠這句話決定何時使用它。")) {
+            field(L("用途"), note: nil, hint: L("說明功能與使用時機。AI 依此判斷何時使用。")) {
                 TextField("", text: $purpose, prompt: Text("把會議逐字稿整理成重點、決議與待辦。").foregroundStyle(Theme.ink3), axis: .vertical)
                     .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...4)
                     .onChange(of: purpose) { refreshBody() }
@@ -129,7 +129,7 @@ struct CreateSkillSheet: View {
                     Text("SKILL.md 內容").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink2)
                     Spacer()
                     if bodyEdited {
-                        Button("用範本重寫") { bodyEdited = false; refreshBody() }
+                        Button("以範本重設") { bodyEdited = false; refreshBody() }
                             .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                     }
                 }
@@ -142,7 +142,7 @@ struct CreateSkillSheet: View {
             }
             .disabled(saving)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("給").font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                Text("套用於").font(.system(size: 12)).foregroundStyle(Theme.ink2)
                 FlowRow(spacing: 6) {
                 ForEach(model.adapters.filter { $0.writeDir != nil }) { adapter in
                     Button {
@@ -272,7 +272,7 @@ struct DocSyncCard: View {
                                    : L("以 \(Paths.abbreviate(s.primary)) 為主，\(behind.count) 份不同")
                            } ?? L("未開啟"),
                            subtitleColor: behind.isEmpty && !unknown ? Theme.ink3 : Theme.amber,
-                           info: L("選一份為「主要」，其他選「跟著」。主要文件改了之後，在這裡讓其他文件跟上：不會自動改寫，每次都先看預覽，每份都可在紀錄裡恢復。"),
+                           info: L("選定一份為「主要」，其他設為「跟隨」。主要文件變更後，可在此同步其他文件：不會自動改寫，每次皆先預覽，每份皆可在紀錄中恢復。"),
                            open: $open) { EmptyView() }
                 if open {
                     ForEach(candidates, id: \.self) { path in
@@ -304,14 +304,14 @@ struct DocSyncCard: View {
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Paths.abbreviate(Paths.expand(path))).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.ink).lineLimit(1)
-                Text(!exists ? L("還沒有這個檔案") : role == 1 && unknown ? L("無法比較")
+                Text(!exists ? L("檔案尚未建立") : role == 1 && unknown ? L("無法比較")
                      : differs ? L("和主要文件不同")
                      : role == 1 ? L("和主要文件一致") : AgentDocs.readers(Paths.expand(path)).compactMap { id in model.adapter(id)?.name }.joined(separator: L("、")))
                     .font(.system(size: 10.5)).foregroundStyle(differs ? Theme.amber : Theme.ink3).lineLimit(1)
             }
             Spacer(minLength: 6)
             // A file that isn't there can't lead; following needs a main file first.
-            Segments(options: [L("主要"), L("跟著"), L("不動")], selected: role,
+            Segments(options: [L("主要"), L("跟隨"), L("不動")], selected: role,
                      disabled: Set((sync == nil ? [1] : []) + (exists ? [] : [0]))) { choice in
                 set(path, to: choice, sync: sync)
             }

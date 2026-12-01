@@ -4,7 +4,7 @@
 # account; see docs/RELEASING.md.
 #
 #   TACKROOM_SIGN_ID="Developer ID Application: Name (TEAMID)" ./scripts/build-app.sh
-#   TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.0
+#   TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.1
 set -e
 cd "$(dirname "$0")/.."
 VERSION=${1:?usage: notarize.sh <version>}

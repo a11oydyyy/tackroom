@@ -311,7 +311,7 @@ public extension Operations {
             activeName = declared
         }
         guard old.linkedPath == nil else {
-            return blocked(L("此 skill 的檔案在你自己的資料夾，Tackroom 沒有保存舊版本。"))
+            return blocked(L("此 skill 的檔案位於自訂資料夾，Tackroom 未保存舊版本。"))
         }
         guard var current = original.skills[activeName], current.source == applied.source, current.path == applied.path,
               current.ref == applied.ref, current.installedAt == applied.installedAt,
@@ -330,7 +330,7 @@ public extension Operations {
         // 編輯器暫存檔等內容不參與日常的版本雜湊，但恢復時會隨目錄移走。
         let status = try? store.git.run(["status", "--porcelain", "--ignored", "--untracked-files=normal", "--", "skills/\(SkillName.folder(activeName))"])
         if status?.isEmpty != true || Scanner.hashFolder(path).0 != current.contentHash {
-            preview.append(PreviewLine(kind: .warning, text: L("更新之後又被改過的檔案會一起移到垃圾桶")))
+            preview.append(PreviewLine(kind: .warning, text: L("更新後再次修改的檔案將一併移至垃圾桶")))
         }
         let reviewed = current
         current.commit = old.commit

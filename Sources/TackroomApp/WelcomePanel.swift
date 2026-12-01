@@ -17,8 +17,8 @@ struct WelcomePanel: View {
                 Text(L("歡迎使用 Tackroom"))
                     .font(.system(size: 30, weight: .bold, design: .serif))
                     .tracking(-0.54)
-                    .hint(L("Tackroom 不會自己改動任何檔案，每次變更都會先給你看，之後也能恢復。"))
-                Text(L("在這台 Mac 上找到 \(agents) 個 agent、\(groups.count) 個 skill。"))
+                    .hint(L("Tackroom 不會自行修改任何檔案，每項變更都會先預覽，並可恢復。"))
+                Text(L("在此 Mac 上找到 \(agents) 個 agent、\(groups.count) 個 skill。"))
                     .font(.system(size: 13.5)).foregroundStyle(Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 540, alignment: .leading)
@@ -26,25 +26,25 @@ struct WelcomePanel: View {
 
                 VStack(spacing: 0) {
                     step(number: 1,
-                         title: attention > 0 ? L("先看需要留意的 \(attention) 個") : L("目前沒有需要留意的 skill"),
-                         hint: L("例如捷徑失效、同一個 skill 被載入兩次、作者有新版本。每一項都會說明原因和建議做法。"),
+                         title: attention > 0 ? L("檢視需留意的 \(attention) 個") : L("目前沒有需要留意的 skill"),
+                         hint: L("例如捷徑失效、同一 skill 重複載入、作者發布新版本。每一項皆附原因與建議處理方式。"),
                          button: attention > 0 ? L("查看") : nil) {
                         model.listFilter = .attention
                         model.closeWelcome()
                     }
                     step(number: 2,
-                         title: L("把常用的 skill 納入管理"),
+                         title: L("將常用的 skill 納入管理"),
                          text: unmanaged > 0
                              ? L("目前有 \(unmanaged) 個尚未管理。")
                              : L("每個 skill 都已由 Tackroom 管理。"),
-                         hint: L("納入管理後可以為各 agent 開關、自動檢查更新，改錯了也能恢復。"),
-                         button: unmanaged > 0 ? L("查看未管理的") : nil) {
+                         hint: L("納入管理後可為各 agent 開關、自動檢查更新，並可恢復先前的狀態。"),
+                         button: unmanaged > 0 ? L("檢視未管理項目") : nil) {
                         model.manageFilter = .unmanaged
                         model.closeWelcome()
                     }
                     step(number: 3,
-                         title: L("安裝一個新的 skill"),
-                         hint: L("貼上 GitHub 網址，或把資料夾、.zip 拖進視窗。安裝前會先顯示內容與風險。"),
+                         title: L("安裝新的 skill"),
+                         hint: L("貼上 GitHub 網址，或將資料夾、.zip 拖入視窗。安裝前會先顯示內容與風險。"),
                          button: L("安裝…"), last: true) {
                         model.closeWelcome()
                         model.showingInstall = true
@@ -54,7 +54,7 @@ struct WelcomePanel: View {
                 .padding(.top, 24)
 
                 Button { model.closeWelcome() } label: {
-                    Text("知道了，直接開始").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink2)
+                    Text("開始使用").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink2)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 16)

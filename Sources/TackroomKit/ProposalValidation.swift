@@ -138,7 +138,7 @@ extension Operations {
         }
         if candidate.local == .unknown { throw UpdateVerificationUnavailable() }
         guard candidate.local == .none else {
-            throw TackroomError.invalid(L("這個 skill 在本機有修改，要保留哪些需要你在「更新」頁自己決定。"))
+            throw TackroomError.invalid(L("此 skill 有本機修改，需在「更新」頁決定保留內容。"))
         }
         guard candidate.renamedTo == nil else {
             throw TackroomError.invalid(L("這個更新會改名，請在「更新」頁審閱。"))

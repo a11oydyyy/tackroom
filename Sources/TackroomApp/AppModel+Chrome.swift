@@ -99,7 +99,7 @@ extension AppModel {
 
     func closeWelcome() {
         withAnimation(Theme.ease) { welcomeShown = false }
-        UserDefaults.standard.set(true, forKey: "welcomeSeen")
+        defaults?.set(true, forKey: "welcomeSeen")
     }
 
     /// Counts come from the same lists the pages show.

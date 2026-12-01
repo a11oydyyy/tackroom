@@ -153,7 +153,7 @@ struct UpdatesView: View {
                             }
                             .frame(height: 19)
                             (Text(sourceLabel(u) + " · ") + Text(L("\(u.fromCommit ?? L("本機版")) → \(u.toCommit)")).font(.system(size: 11, design: .monospaced))
-                             + Text(u.hasLocalEdits ? L(" · 你也改過") : u.local == .unknown ? L(" · 無法比對") : ""))
+                             + Text(u.hasLocalEdits ? L(" · 本機已修改") : u.local == .unknown ? L(" · 無法比對") : ""))
                                 .font(.system(size: 11)).foregroundStyle(Theme.ink2).lineLimit(1)
                                 .frame(height: 16)
                             if let project = u.project {
@@ -170,9 +170,9 @@ struct UpdatesView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.lastCheckProblem.map { L("無法檢查：") + $0 }
-                         ?? model.lastUpdateCheck.map { L("上次檢查：") + When.text($0) + " " + $0.formatted(date: .omitted, time: .shortened) } ?? L("還沒檢查過"))
+                         ?? model.lastUpdateCheck.map { L("上次檢查：") + When.text($0) + " " + $0.formatted(date: .omitted, time: .shortened) } ?? L("尚未檢查"))
                         .font(.system(size: 11.5)).foregroundStyle(model.lastCheckProblem == nil ? Theme.ink3 : Theme.amber)
-                        .hint(L("啟動時檢查一次，之後每 6 小時檢查一次。只比對上游作者發布的內容：你自己改過的地方不會被當成新版本。"))
+                        .hint(L("啟動時檢查一次，之後每 6 小時檢查一次。僅比對上游作者發布的內容，本機修改不會視為新版本。"))
                     Button(model.isCheckingUpdates ? L("檢查中…") : L("立即檢查")) { model.checkUpdates() }
                         .buttonStyle(HoverTint(radius: 14, base: Theme.soft, hPad: 12, height: 28))
                         .font(.system(size: 12, weight: .semibold))

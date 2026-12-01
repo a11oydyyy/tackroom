@@ -19,10 +19,10 @@ import Testing
         try t.box.skill(".codex/skills", "tk-shared")
         try t.ops.execute(t.ops.planAdopt(try #require(t.group("tk-shared"))))
         let on = t.ops.planToggle("tk-shared", harness: "claude-code", on: true)
-        #expect(on.preview.contains { $0.text == "OpenCode 也會讀到這一份" })
+        #expect(on.preview.contains { $0.text == "OpenCode 也會讀取此份" })
         try t.ops.execute(on)
         #expect(t.group("tk-shared")?.activeHarnessIDs.contains("opencode") == true)
-        #expect(t.ops.planToggle("tk-shared", harness: "claude-code", on: false).preview.contains { $0.text == "OpenCode 也會讀不到這一份" })
+        #expect(t.ops.planToggle("tk-shared", harness: "claude-code", on: false).preview.contains { $0.text == "OpenCode 也將無法讀取此份" })
     }
 
     @Test func geminiPrefersTheSharedAgentsFolder() throws {

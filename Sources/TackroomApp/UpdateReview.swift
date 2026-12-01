@@ -122,7 +122,7 @@ struct UpdateReview: View {
                     if let renamed = update.renamedTo {
                         note(L("新版把名稱改成「\(renamed)」"), update.refusesProjectRename
                              ? L("新版更改了 skill 名稱，無法在專案內套用。")
-                             : L("套用後，agent 會用新名稱叫用它，Tackroom 也會以新名稱列出。"))
+                             : L("套用後，agent 將以新名稱呼叫此 skill，Tackroom 亦以新名稱列出。"))
                     }
                     if !update.canMergeLocalEdits {
                         note(L("無法自動合併"), L("專案內有不同的本機副本，無法自動合併。"))
@@ -131,25 +131,25 @@ struct UpdateReview: View {
                         note(L("中斷的更新"), L("繼續套用上次確認的版本，補完剩餘的 agent 副本。"))
                     }
                     if let conflicts = merge?.conflicts, edited, !conflicts.isEmpty {
-                        note(L("無法自動合併"), L("你和作者都改了 \(conflicts.joined(separator: L("、"))) 的同一段。可以保留你的版本，或改用新版後再自己補回修改。"))
+                        note(L("無法自動合併"), L("本機與作者修改了 \(conflicts.joined(separator: L("、"))) 的同一段落。可保留本機版本，或改用新版後再手動補回修改。"))
                     }
 
                     riskAndExplanation(findings: findings, high: high, medium: medium)
 
-                    sectionLabel(unknownBase ? L("你的版本和新版的差異") : L("作者的變更"),
-                                 hint: unknownBase ? L("這些差異可能來自你的修改，也可能來自作者。SKILL.md 的說明文字同樣是給 AI 的指令。")
+                    sectionLabel(unknownBase ? L("本機版本與新版的差異") : L("作者的變更"),
+                                 hint: unknownBase ? L("這些差異可能來自本機修改或作者更新。SKILL.md 的說明文字同樣屬於給 AI 的指令。")
                                      : L("SKILL.md 的說明文字同樣是給 AI 的指令，也需檢視。"))
                     LazyVStack(spacing: 10) {
                         ForEach(changes) { change in
-                            DiffCard(change: change, left: unknownBase ? L("你的版本") : edited ? L("原本的版本") : L("目前"), right: L("新版"))
+                            DiffCard(change: change, left: unknownBase ? L("本機版本") : edited ? L("原本的版本") : L("目前"), right: L("新版"))
                         }
                     }
                     if edited {
-                        sectionLabel(update.local == .edited(whitespaceOnly: true) ? L("你的修改（只有空格或換行）") : L("你的修改"),
-                                     hint: L("與你當初安裝的版本相比。"))
+                        sectionLabel(update.local == .edited(whitespaceOnly: true) ? L("本機修改（僅空格或換行）") : L("本機修改"),
+                                     hint: L("與安裝時的版本比較。"))
                         LazyVStack(spacing: 10) {
                             ForEach(isReady ? details?.mine ?? [] : []) { change in
-                                DiffCard(change: change, left: L("原本的版本"), right: L("你的版本"))
+                                DiffCard(change: change, left: L("原本的版本"), right: L("本機版本"))
                             }
                         }
                     }
@@ -173,17 +173,17 @@ struct UpdateReview: View {
                         .disabled(model.isWriting)
                 } else if offersKeepLocalVersion {
                     if update.project != nil { pinButton }
-                    PillButton(title: L("保留我的版本")) { let u = update; model.propose { $0.planSkipUpdate(u) } }
-                        .controlHint(L("不套用這一版；上游之後再有不同的新版時會再通知"))
+                    PillButton(title: L("保留本機版本")) { let u = update; model.propose { $0.planSkipUpdate(u) } }
+                        .controlHint(L("不套用此版本；上游發布其他新版本時會再通知"), wash: false)
                     PillButton(title: L("改用新版…"), primary: !canMerge) {
                         withAnimation(Theme.ease) {
-                            confirming = (high.isEmpty ? "" : L("新版含高風險變更。")) + L("你的版本會被取代，可在「紀錄」退回。")
+                            confirming = (high.isEmpty ? "" : L("新版含高風險變更。")) + L("本機版本將被取代，可在「紀錄」中退回。")
                         }
                     }
                     .disabled(model.isWriting || update.refusesProjectRename)
                     if canMerge {
                         PillButton(title: high.isEmpty ? L("合併兩邊") : L("合併兩邊…"), primary: true) { mergeNow(high: !high.isEmpty) }
-                            .controlHint(L("套用作者的變更，同時保留你的修改"))
+                            .controlHint(L("套用作者的變更，並保留本機修改"), wash: false)
                             .disabled(model.isWriting)
                     }
                 } else {
@@ -239,7 +239,7 @@ struct UpdateReview: View {
     private func riskCard(findings: [RiskFinding], high: [RiskFinding], medium: [RiskFinding]) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                stat("\(changes.count)", unknownBase ? L("不同的檔案") : L("作者改的檔案"), Theme.ink)
+                stat("\(changes.count)", unknownBase ? L("不同的檔案") : L("作者修改的檔案"), Theme.ink)
                 Theme.line.frame(width: 0.5)
                 stat("\(high.count)", L("高風險"), high.isEmpty ? Theme.ink : Theme.red)
                 Theme.line.frame(width: 0.5)
@@ -297,28 +297,28 @@ struct UpdateReview: View {
     private func color(_ s: RiskSeverity) -> Color { s == .high ? Theme.red : s == .medium ? Theme.amber : Theme.ink2 }
 
     private func headline(high: [RiskFinding], medium: [RiskFinding]) -> String {
-        if unknownBase { return L("你的版本和上游不同") }
-        if edited { return canMerge ? L("可以合併你的修改") : merge == nil ? L("你和作者都改過") : L("你和作者改到同一段") }
+        if unknownBase { return L("本機版本與上游不同") }
+        if edited { return canMerge ? L("可合併本機修改") : merge == nil ? L("本機與作者皆有修改") : L("本機與作者修改了同一段落") }
         if high.contains(where: { $0.topic == .secrets }) { return L("新版會讀取密碼或金鑰") }
         if high.contains(where: { $0.topic == .addsProgram }) && medium.contains(where: { $0.topic == .network }) {
             return L("新版會連網傳送資料")
         }
         if let first = high.first { return first.text }
         if !medium.isEmpty { return L("新版有需要留意的變更") }
-        return changes.allSatisfy({ $0.path.hasSuffix(".md") }) ? L("只改了說明文字") : L("小幅更新")
+        return changes.allSatisfy({ $0.path.hasSuffix(".md") }) ? L("僅修改說明文字") : L("小幅更新")
     }
 
     private func lead(high: [RiskFinding], medium: [RiskFinding]) -> String {
         if unknownBase {
-            return L("Tackroom 找不到你的版本對應上游的哪一版，無法分辨差異是你改的還是作者改的。請看下方差異再決定。")
+            return L("無法判定本機版本對應的上游版本，因此無法區分差異來自本機修改或作者更新。請檢視下方差異後再決定。")
         }
         if edited {
             let risk = high.isEmpty ? "" : L("作者的變更含高風險項目，請先檢視。")
-            return (canMerge ? L("作者改的地方和你改的地方沒有重疊，合併後兩邊的修改都會保留。") : L("上游有新版本，你也改過這個 skill。")) + risk
+            return (canMerge ? L("作者修改與本機修改沒有重疊，合併後雙方修改皆會保留。") : L("上游有新版本，且此 skill 已在本機修改。")) + risk
         }
         let all = (high + medium).map(\.text)
         if all.isEmpty { return L("未發現風險，檢視變更後即可套用。") }
-        return high.isEmpty ? L("有幾項需要留意，請檢視後再決定。") : L("建議先檢視下方變更；套用前會再次確認。")
+        return high.isEmpty ? L("有數項需要留意，請檢視後再決定。") : L("建議先檢視下方變更；套用前會再次確認。")
     }
 
     /// Header: what is updating and how risky, then the two versions side by side.
@@ -347,7 +347,7 @@ struct UpdateReview: View {
             }
             HStack(alignment: .top, spacing: 0) {
                 version(L("目前版本"), update.fromCommit ?? L("本機版"),
-                        edited ? L("含你的修改") : unknownBase ? L("無法對應上游版本") : installed, color: Theme.ink2)
+                        edited ? L("含本機修改") : unknownBase ? L("無法對應上游版本") : installed, color: Theme.ink2)
                 Image(systemName: "arrow.right").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink3)
                     .frame(width: 44).padding(.top, 21)
                 version(L("新版本"), update.toCommit, nil, color: Theme.ink)

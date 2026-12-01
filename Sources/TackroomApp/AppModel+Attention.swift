@@ -30,21 +30,21 @@ extension AppModel {
             case .problem: return L("檔案有問題")
             case .update: return L("有新版本")
             case .versionsDiffer: return L("副本不同")
-            case .unused: return L("30 天沒用過")
+            case .unused: return L("30 天未使用")
             }
         }
 
         /// One plain sentence: what the problem is.
         var explanation: String {
             switch self {
-            case .riskyUpdate: return L("作者的新版本加入了會執行的程式或可疑指示，套用前請先看過。")
-            case .brokenLink: return L("捷徑指向的資料夾不見了，agent 讀不到這個 skill。")
-            case .drifted: return L("檔案在 Tackroom 之外被改過，請確認是不是你改的。")
+            case .riskyUpdate: return L("作者的新版本加入了可執行程式或可疑指示，套用前請先檢視。")
+            case .brokenLink: return L("捷徑指向的資料夾已不存在，agent 無法載入此 skill。")
+            case .drifted: return L("檔案在 Tackroom 外部被修改，請確認修改來源。")
             case .duplicate: return L("同一個 agent 載入了兩份同名 skill，AI 可能收到不一致的說明。")
             case .problem: return L("SKILL.md 的格式有誤，有些 agent 可能會略過它。")
-            case .update: return L("作者有新版本，可以看過再決定要不要更新。")
-            case .versionsDiffer: return L("不同 agent 用的是內容不一樣的兩份，其中一份可能比較舊。")
-            case .unused: return L("開著但最近 30 天都沒用過。每個開著的 skill 都會佔用 agent 每次對話的空間，可以先關掉，隨時能再打開。")
+            case .update: return L("作者已發布新版本，可檢視後再決定是否更新。")
+            case .versionsDiffer: return L("各 agent 使用的副本內容不同，其中一份可能較舊。")
+            case .unused: return L("已開啟但最近 30 天未使用。每個開啟的 skill 都會佔用 agent 每次對話的上下文空間，可先關閉，日後隨時重新開啟。")
             }
         }
     }
@@ -119,21 +119,16 @@ extension AppModel {
         let management = manageFilter(for: item)
         let all = groups(for: item).filter { passes($0, management) }
         let agent: String? = { if case .agent(let id) = item { return id } else { return nil } }()
-        switch listFilter {
-        case .all:
-            // Pinned first (in pin order), then most used, then by name.
-            return all.sorted { a, b in
-                let pa = pins.names.firstIndex(of: a.name) ?? Int.max, pb = pins.names.firstIndex(of: b.name) ?? Int.max
-                if pa != pb { return pa < pb }
-                let ua = usage[a.name] ?? 0, ub = usage[b.name] ?? 0
-                if ua != ub { return ua > ub }
-                return a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-        case .attention:
+        if listFilter == .attention {
             return all.filter { !$0.isHarnessOwned && needsAttention($0, in: item) }
                 .sorted { (urgency($0, in: item), $0.name.lowercased()) < (urgency($1, in: item), $1.name.lowercased()) }
-        case .manual: return all.filter { !$0.isHarnessOwned && isManualOnly($0, agent: agent) }
         }
+        let shown = listFilter == .manual ? all.filter { !$0.isHarnessOwned && isManualOnly($0, agent: agent) } : all
+        let ordered = orderedSkills(shown)
+        if case .project = item {
+            return ordered.filter(\.hasProjectCopy) + ordered.filter { !$0.hasProjectCopy }
+        }
+        return ordered
     }
 
     /// The skill the detail pane shows: the selected one if it is still in the

@@ -39,10 +39,10 @@ enum MCPStdio {
          definition("check_updates", L("比對全域及已登記專案的上游版本及風險。App 每 6 小時下載一次，此工具只使用本機快取。"), []),
          definition("list_activity", L("查詢最近的操作紀錄，可指定 skill 名稱及筆數。"), ["skill", "limit"]),
          definition("list_proposals", L("查詢待處理的提案及審批結果。"), []),
-         definition("list_explain_requests", L("列出等待 agent 用白話解釋的 skill 和更新。"), []),
+         definition("list_explain_requests", L("列出等待 agent 說明的 skill 與更新。"), []),
          definition("get_explain_material", L("依請求 ID 讀取 skill 或更新的差異與 Tackroom 風險檢查。資料只來自本機。"),
                     ["id"], required: ["id"]),
-         definition("submit_explanation", L("依請求 ID 回覆一段 1 到 4000 字元的白話說明。一筆請求只能回答一次。"),
+         definition("submit_explanation", L("依請求 ID 回覆一段 1 到 4000 字元的淺白說明。每筆請求只能回覆一次。"),
                     ["id", "text"], required: ["id", "text"]),
          definition("propose_change", L("送出請求供使用者在 Tackroom 審批。subject 是 skill 名稱或安裝來源（絕對目錄、zip 或儲存庫）。agents 指定安裝對象或單一開關對象，skills 選擇來源內的 skill，project 指定安裝或移除的專案。update 可指定 version，且要求本機未修改。tag 和 untag 必須指定 tag。"),
                     changeFields, required: ["action", "subject", "reason"]),
@@ -269,7 +269,7 @@ enum MCPStdio {
                         clientName = agentID(fromClient: name)
                     }
                     reply["result"] = ["protocolVersion": supported.contains(version) ? version : supported[0],
-                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.0"]] as Object
+                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.1"]] as Object
                     initialized = true
                 case "ping": reply["result"] = Object()
                 case "tools/list" where initialized: reply["result"] = ["tools": definitions]

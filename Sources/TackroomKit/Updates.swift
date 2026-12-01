@@ -217,11 +217,66 @@ public struct UpdateChecker: Sendable {
         return cacheRoot.appendingPathComponent("v2/" + safe + "-" + digest, isDirectory: true)
     }
 
+    /// The preview is a separate tree so later checks can refresh the
+    /// upstream checkout without changing the reviewed installation files.
+    func downloadForInstall(_ remote: String, ref: String? = nil) throws -> (folder: URL, commit: String) {
+        let dir = cacheDir(for: remote, ref: ref)
+        return try withSourceLock(dir, wait: .blocking) {
+            adoptLegacyCache(for: remote, ref: ref, into: dir)
+            let commit = try refresh(remote, into: dir, ref: ref)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tackroom-source-" + UUID().uuidString)
+            do {
+                let git = Git(directory: dir, offline: false, processTimeout: .seconds(300))
+                try exportCachedTree(commit, with: git, to: folder)
+                return (folder, commit)
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
+        }
+    }
+
     /// Where versions before the digest kept this source's download.
     func legacyCacheDir(for remote: String, ref: String?) -> URL {
         let key = remote.replacingOccurrences(of: "https://", with: "") + (ref.map { "@" + $0 } ?? "")
         return cacheRoot.appendingPathComponent(String(key.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" }),
                                                 isDirectory: true)
+    }
+
+    /// The cache root may itself be reached through an alias. Cache entries
+    /// and Git directories below it must resolve to their own locations.
+    private func isCacheDirectory(_ dir: URL) -> Bool {
+        let root = cacheRoot.standardizedFileURL.path
+        let path = dir.standardizedFileURL.path
+        guard path.hasPrefix(root + "/"), let realRoot = Paths.realpath(root),
+              Paths.realpath(path) == realRoot + path.dropFirst(root.count) else { return false }
+        return (try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map {
+            $0.isDirectory == true && $0.isSymbolicLink == false
+        } == true
+    }
+
+    private func resolvesToCacheRepo(_ git: Git) -> Bool {
+        let dir = git.directory
+        let gitDir = dir.appendingPathComponent(".git")
+        let common = gitDir.appendingPathComponent("commondir")
+        guard isCacheDirectory(dir), isCacheDirectory(gitDir),
+              (try? FileManager.default.attributesOfItem(atPath: common.path)) == nil,
+              let expected = Paths.realpath(gitDir.path),
+              let report = try? git.run(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]) else { return false }
+        let paths = report.split(separator: "\n")
+        return paths.count == 2 && paths.allSatisfy { Paths.realpath(String($0)) == expected }
+    }
+
+    private func hasCacheOrigin(_ remote: String, at dir: URL) -> Bool {
+        let git = Git(directory: dir, offline: true, processTimeout: .seconds(30))
+        guard resolvesToCacheRepo(git) else { return false }
+        return (try? git.run(["config", "--local", "--get", "remote.origin.url"])) == remote + "\n"
+    }
+
+    private func cacheMatches(_ remote: String, at dir: URL) -> Bool {
+        guard hasCacheOrigin(remote, at: dir) else { return false }
+        let git = Git(directory: dir, offline: true, processTimeout: .seconds(30))
+        return (try? git.run(["remote", "get-url", "origin"])) == remote + "\n"
     }
 
     /// Moves an older-style download into `dir` when it really is this source
@@ -231,15 +286,15 @@ public struct UpdateChecker: Sendable {
         let fm = FileManager.default
         let legacy = legacyCacheDir(for: remote, ref: ref)
         guard !fm.fileExists(atPath: dir.appendingPathComponent(".git").path),
-              fm.fileExists(atPath: legacy.appendingPathComponent(".git").path) else { return }
+              cacheMatches(remote, at: legacy) else { return }
         let git = Git(directory: legacy, offline: true, processTimeout: .seconds(30))
-        guard let origin = try? git.run(["config", "--get", "remote.origin.url"]).trimmingCharacters(in: .whitespacesAndNewlines),
-              origin == remote else { return }
         if let ref {
             guard let branch = try? git.run(["rev-parse", "--abbrev-ref", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines),
                   branch == ref else { return }
         }
-        try? fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let parent = dir.deletingLastPathComponent()
+        try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        guard isCacheDirectory(parent) else { return }
         try? fm.removeItem(at: dir)
         try? fm.moveItem(at: legacy, to: dir)
     }
@@ -276,7 +331,11 @@ public struct UpdateChecker: Sendable {
     }
 
     private func withSourceLock<T>(_ dir: URL, wait: FileLock.Wait, _ work: () throws -> T) throws -> T {
-        try FileLock.withFile(at: sourceLockURL(dir), followSymlinks: true, wait: wait, work)
+        let lock = sourceLockURL(dir)
+        let parent = lock.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        guard isCacheDirectory(parent) else { throw UpdateVerificationUnavailable() }
+        return try FileLock.withFile(at: lock, followSymlinks: false, wait: wait, work)
     }
 
     private func offlineWait(_ duration: Duration? = nil) -> FileLock.Wait {
@@ -333,7 +392,7 @@ public struct UpdateChecker: Sendable {
                         fetched[dir] = Result {
                             adoptLegacyCache(for: remote, ref: entry.ref, into: dir)
                             if !fetch {
-                                guard FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) else {
+                                guard cacheMatches(remote, at: dir) else {
                                     throw TackroomError.notFound(L("尚未下載上游版本，請在 Tackroom 的「更新」頁檢查。"))
                                 }
                                 return try head(dir, offline: true)
@@ -342,6 +401,9 @@ public struct UpdateChecker: Sendable {
                         }
                     }
                     let commit = try fetched[dir]!.get()
+                    guard resolvesToCacheRepo(Git(directory: dir, offline: true, processTimeout: .seconds(30))) else {
+                        throw UpdateVerificationUnavailable()
+                    }
                     let git = Git(directory: dir, offline: !fetch, processTimeout: .seconds(300))
                     compareInstallation(name, entry: entry, project: project, review: projectReview,
                                         git: git, commit: commit, requireStoredDirectory: requireStoredDirectory,
@@ -362,6 +424,24 @@ public struct UpdateChecker: Sendable {
         return result
     }
 
+    private func movedSkill(named name: String, in commit: String, with git: Git) throws -> String? {
+        let entries = try git.run(["ls-tree", "-r", "-z", "--full-tree", commit])
+        for entry in entries.split(separator: "\0") {
+            let fields = entry.split(separator: "\t", maxSplits: 1)
+            guard fields.count == 2, fields[0].hasPrefix("100"),
+                  fields[1] == "SKILL.md" || fields[1].hasSuffix("/SKILL.md") else { continue }
+            let path = String(fields[1])
+            let folder = (path as NSString).deletingLastPathComponent
+            let header = try git.run(["cat-file", "blob", "\(commit):\(path)"])
+            let declared = Frontmatter.parse(header)?.name
+            let folderName = (folder as NSString).lastPathComponent
+            if (declared.flatMap { $0.isEmpty ? nil : $0 } ?? folderName) == name {
+                return folder.isEmpty ? L("根目錄") : folder
+            }
+        }
+        return nil
+    }
+
     private func compareInstallation(_ name: String, entry: LockEntry, project: Project?, review projectReview: ProjectUpdateReview?,
                                      git: Git, commit: String, requireStoredDirectory: Bool, trees: [String: String],
                                      result: inout UpdateCheckResult) {
@@ -377,10 +457,10 @@ public struct UpdateChecker: Sendable {
         do {
             let header = try git.run(["--literal-pathspecs", "ls-tree", "--full-tree", commit, "--", headerPath])
             guard !header.isEmpty else {
-                if let moved = SkillFinder.find(in: git.directory.path).first(where: { $0.name == name }), let rel = moved.pathInSource {
-                    fail(L("上游把這個 skill 搬到了 \(rel)，目前的來源位置已經沒有它"))
+                if let rel = try movedSkill(named: name, in: commit, with: git) {
+                    fail(L("上游已將此 skill 移至 \(rel)，原來源位置已不存在"))
                 } else {
-                    fail(L("上游已經沒有這個 skill（\(entry.path ?? L("根目錄"))）"))
+                    fail(L("上游已不再提供此 skill（\(entry.path ?? L("根目錄"))）"))
                 }
                 if project == nil { result.confirmedMissing.insert(name) }
                 return
@@ -399,7 +479,7 @@ public struct UpdateChecker: Sendable {
             localPath = projectReview?.localPath ?? store.location(of: name, entry: entry)
             if requireStoredDirectory { try SkillReader.validateDirectory(at: localPath, storeRoot: store.root) }
             guard let fingerprint = try Scanner.removalFingerprint(at: localPath) else {
-                fail(L("本機的檔案不見了"))
+                fail(L("本機檔案已不存在"))
                 return
             }
             localFingerprint = fingerprint
@@ -482,6 +562,33 @@ public struct UpdateChecker: Sendable {
         try git.run(["rev-parse", "--verify", tree]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Git's checkout-index may fetch each missing blob separately. Hydrate
+    /// only this tree in one request, then forbid network access during export.
+    private func exportCachedTree(_ tree: String, with git: Git, to folder: URL) throws {
+        let reader = Git(directory: git.directory, offline: true, processTimeout: git.processTimeout)
+        if !git.offline,
+           try reader.run(["config", "--local", "--bool", "--get", "remote.origin.promisor"], allowFailure: true) == "true\n" {
+            let entries = try reader.run(["ls-tree", "-r", "--format=%(objecttype) %(objectname)", tree])
+            let blobs = Set(entries.split(separator: "\n").compactMap { line in
+                line.hasPrefix("blob ") ? String(line.dropFirst(5)) : nil
+            })
+            if !blobs.isEmpty {
+                let checks = try reader.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                                            input: blobs.sorted().joined(separator: "\n") + "\n")
+                let missing = checks.split(separator: "\n").compactMap { line in
+                    line.hasSuffix(" missing") ? String(line.dropLast(" missing".count)) : nil
+                }
+                if !missing.isEmpty {
+                    guard resolvesToCacheRepo(reader) else { throw UpdateVerificationUnavailable() }
+                    try git.run(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags",
+                                 "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"],
+                                input: missing.joined(separator: "\n") + "\n")
+                }
+            }
+        }
+        try reader.export(tree: tree, to: folder)
+    }
+
     /// The caller holds the cache lock. Old exports without a receipt are rebuilt.
     private func export(tree: String, with git: Git, to destination: URL, expectedFingerprint: String? = nil) throws -> String {
         let fm = FileManager.default
@@ -498,7 +605,7 @@ public struct UpdateChecker: Sendable {
         try fm.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
         let temp = parent.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: temp) }
-        try git.export(tree: tree, to: temp)
+        try exportCachedTree(tree, with: git, to: temp)
         let paths = try git.run(["ls-tree", "-rz", "--name-only", tree])
         for path in paths.split(separator: "\0") {
             guard lstat(temp.appendingPathComponent(String(path)).path, &info) == 0 else {
@@ -547,6 +654,7 @@ public struct UpdateChecker: Sendable {
             }
             let repo = cacheDir(for: remote, ref: entry.ref)
             try withSourceLock(repo, wait: offlineWait()) {
+                guard cacheMatches(remote, at: repo) else { throw UpdateVerificationUnavailable() }
                 let git = Git(directory: repo, offline: true, processTimeout: .seconds(30))
                 let sub = entry.path == "." ? "" : entry.path ?? ""
                 if !baseIsIntact {
@@ -632,30 +740,49 @@ public struct UpdateChecker: Sendable {
         try Git(directory: dir, offline: offline, processTimeout: .seconds(300)).run(["rev-parse", "--short", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Brings the cached copy up to date and returns its short commit. The
-    /// cache keeps the full history of commits and folders (file contents
-    /// are fetched only when needed), so earlier versions can be unpacked.
+    /// Advances the cached commit and keeps its history. The working tree of
+    /// an older cache is irrelevant: all callers export from Git objects.
     func refresh(_ remote: String, into dir: URL, ref: String?) throws -> String {
-        guard Self.allowedRemote(remote), ref.map({ !$0.hasPrefix("-") }) ?? true else {
-            throw TackroomError.invalid(L("來源位址不被接受：\(remote)"))
-        }
+        let rejected = TackroomError.invalid(L("來源位址不被接受：\(remote)"))
+        guard Self.allowedRemote(remote), ref.map({ !$0.hasPrefix("-") }) ?? true else { throw rejected }
         let fm = FileManager.default
-        try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let parent = dir.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        guard isCacheDirectory(parent) else { throw rejected }
+
         let gitDir = dir.appendingPathComponent(".git")
-        // Older caches were shallow (latest commit only): start those over.
-        if fm.fileExists(atPath: gitDir.appendingPathComponent("shallow").path) { try? fm.removeItem(at: dir) }
-        if !fm.fileExists(atPath: gitDir.path) {
-            try? fm.removeItem(at: dir)
-            var args = ["clone", "-q", "--filter=blob:none"]
-            if let ref { args += ["--branch", ref] }
-            try Git(directory: cacheRoot, offline: false, processTimeout: .seconds(300)).run(args + ["--", remote, dir.path])
-        } else {
-            let git = Git(directory: dir, offline: false, processTimeout: .seconds(300))
-            try git.run(["fetch", "-q", "origin", ref ?? "HEAD"])
-            try git.run(["reset", "-q", "--hard", "FETCH_HEAD"])
-            try git.run(["clean", "-q", "-fdx"])
+        let offline = Git(directory: dir, offline: true, processTimeout: .seconds(30))
+        let existing = hasCacheOrigin(remote, at: dir)
+        if existing {
+            guard try offline.run(["remote", "get-url", "origin"]) == remote + "\n" else { throw rejected }
         }
-        return try head(dir)
+        if !existing || fm.fileExists(atPath: gitDir.appendingPathComponent("shallow").path) {
+            if fm.fileExists(atPath: dir.path) || (try? fm.destinationOfSymbolicLink(atPath: dir.path)) != nil {
+                try fm.removeItem(at: dir)
+            }
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            do {
+                try offline.run(["init", "-q", "--template="])
+                guard resolvesToCacheRepo(offline) else { throw rejected }
+                try offline.run(["remote", "add", "origin", remote])
+                // gitdir-conditional configuration is active here, before any transport starts.
+                guard cacheMatches(remote, at: dir) else { throw rejected }
+                try offline.run(["config", "--local", "remote.origin.promisor", "true"])
+                try offline.run(["config", "--local", "remote.origin.partialclonefilter", "blob:none"])
+            } catch {
+                try? fm.removeItem(at: dir)
+                throw error
+            }
+        }
+
+        let git = Git(directory: dir, offline: false, processTimeout: .seconds(300))
+        let filter = try offline.run(["config", "--local", "--get", "remote.origin.partialclonefilter"], allowFailure: true)
+        let fetch = filter == "blob:none\n" ? ["fetch", "-q", "--filter=blob:none"] : ["fetch", "-q"]
+        try git.run(fetch + ["origin", ref ?? "HEAD"])
+        guard cacheMatches(remote, at: dir) else { throw rejected }
+        let commit = try treeID("FETCH_HEAD^{commit}", in: offline)
+        try offline.run(["update-ref", "--no-deref", "HEAD", commit])
+        return try head(dir, offline: true)
     }
 
     /// Only ordinary addresses: https, ssh, git@host:… and local file:// (tests).
@@ -670,7 +797,7 @@ public struct UpdateChecker: Sendable {
         let lower = text.lowercased()
         if lower.contains("could not resolve host") || lower.contains("unable to access") || lower.contains("network")
             || lower.contains("timed out") {
-            return L("連不上來源（可能沒有網路）")
+            return L("無法連線至來源（可能未連上網路）")
         }
         if lower.contains("not found") || lower.contains("does not appear to be a git repository")
             || lower.contains("repository") && lower.contains("does not exist") {

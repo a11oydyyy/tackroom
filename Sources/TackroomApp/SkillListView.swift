@@ -89,11 +89,14 @@ struct SkillListColumn: View {
                             .lineLimit(1).truncationMode(.middle).hint(path)
                     }
                 }
-                SearchField()
-                if !isProject && model.hasScanned {
-                    ManageSwitch(groups: unfiltered.filter { !$0.isHarnessOwned })
+                HStack(spacing: 8) {
+                    SearchField()
+                    SortButton(mockOpen: UserDefaults.standard.bool(forKey: "mockSortMenu")
+                               && ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false)
                 }
+                .zIndex(2)
             }
+            .zIndex(2)
             .padding(EdgeInsets(top: 24, leading: 22, bottom: 12, trailing: 22))
             .contentShape(Rectangle())
             .dragsWindow()
@@ -111,7 +114,6 @@ struct SkillListColumn: View {
                                 if case .agent(let id) = item { ContextBudgetCard(agentID: id) }
                                 if case .tag(let name) = item { TagSwitchCard(tag: name) }
                             }
-                            if filter == .all, !isProject, !attention.isEmpty && model.searchText.isEmpty { attentionHint(attention.count) }
                             // A single ForEach keeps a skill's identity when it changes sections.
                             ForEach(listItems(shown)) { entry in
                                 switch entry {
@@ -133,26 +135,35 @@ struct SkillListColumn: View {
                     }
                     .focusable()
                     .focusEffectDisabled()
+                    .onChange(of: model.spotlightID, initial: true) {
+                        guard (model.selection ?? .overview) == item else { return }
+                        // Bring the first new skill to the middle of the list.
+                        guard let first = displayOrder().first(where: model.spotlight.contains) else { return }
+                        withAnimation(Theme.reduceMotion ? nil : .smooth(duration: Spot.t(0.75))) {
+                            proxy.scrollTo("row:" + first, anchor: .center)
+                        }
+                    }
                     .onKeyPress(.upArrow) { step(-1, proxy: proxy); return .handled }
                     .onKeyPress(.downArrow) { step(1, proxy: proxy); return .handled }
                     .onKeyPress(.space) {
                         // Only one skill in view: not with a document open or several picked.
                         guard model.selectedDoc == nil, !model.isMultiSelecting,
                               let name = model.shownSkill(in: item) else { return .ignored }
-                        model.previewURL = model.previewFile(for: name, in: item)
+                        model.previewedSkill = (name, item)
                         return .handled
                     }
                 }
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.86),
                                              .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
                 .overlay(alignment: .bottom) {
-                    Dock(filter: Binding(get: { model.listFilter }, set: { model.listFilter = $0 }), attention: attention.count)
+                    Dock(showsUnmanaged: !isProject, attention: attention.count)
                         .padding(.bottom, 18)
                 }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.win)
+        .task { SpotlightDemo.startIfAsked(model) }
         .onChange(of: filter) { model.selectedSkill = nil }
         .onChange(of: manageFilter) { model.selectedSkill = nil }
         .onChange(of: model.tagBook.skills) {
@@ -168,30 +179,11 @@ struct SkillListColumn: View {
         }
     }
 
-    /// One quiet line instead of a to-do section: what to look at, and how it is decided.
-    private func attentionHint(_ n: Int) -> some View {
-        Button { withAnimation(Theme.spring) { model.listFilter = .attention } } label: {
-            HStack(spacing: 8) {
-                Circle().fill(Theme.amber).frame(width: 6, height: 6)
-                Text(L("\(n) 個需要留意")).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink)
-                Spacer()
-                Text(L("只顯示這些")).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.ink3)
-            }
-            .padding(.horizontal, 12).frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.attentionWash))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .controlHint(L("包含有新版本、版本不一致、外部修改、連結失效或格式有誤的 skill。可在右側選擇「忽略」。"))
-        .padding(.horizontal, 2).padding(.bottom, 10)
-    }
-
     /// Nothing listed: say why, and offer the way back.
     private var emptyList: some View {
         VStack(spacing: 10) {
             Text(model.searchText.isEmpty ? (filter == .all && manageFilter == .all ? L("沒有 skill")
-                    : manageFilter == .managed && filter == .all ? L("還沒有由 Tackroom 管理的 skill")
+                    : manageFilter == .managed && filter == .all ? L("尚無由 Tackroom 管理的 skill")
                     : manageFilter == .unmanaged && filter == .all ? L("每個 skill 都已由 Tackroom 管理") : L("沒有符合篩選條件的 skill"))
                  : L("找不到符合「\(model.searchText)」的 skill"))
                 .font(.system(size: 12)).foregroundStyle(Theme.ink2)
@@ -251,6 +243,11 @@ struct SkillListColumn: View {
     private func groupHeader(_ title: String, _ n: Int, hint: String? = nil, warning: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .lastTextBaseline, spacing: 6) {
+                // Mock-up only (`-mockListIcons YES`): the list headers with icons, for comparison.
+                if UserDefaults.standard.bool(forKey: "mockListIcons"), let icon = [L("釘選"): "pin", L("常用"): "flame", L("其他"): "square.stack",
+                                                                               L("指令文件"): "doc.text"][title] {
+                    Image(systemName: icon).font(.system(size: 10)).foregroundStyle(Theme.ink3)
+                }
                 Text(title).fontWeight(.semibold).hint(hint)
                 Text(n.formatted()).fontWeight(.medium).monospacedDigit()
                 Spacer()
@@ -280,16 +277,21 @@ struct SkillListColumn: View {
     /// The list for the current page and filter: section headers and rows, in order.
     private func listItems(_ shown: [SkillGroup]) -> [ListItem] {
         var sections: [(title: String?, hint: String?, warning: String?, groups: [SkillGroup])] = []
-        if isProject {
+        if isProject && filter != .attention {
             sections = [(L("專案內"), nil, nil, shown.filter(\.hasProjectCopy)), (L("全域"), nil, nil, shown.filter { !$0.hasProjectCopy })]
+        } else if filter != .attention && model.displayedSort != .smart {
+            // A chosen order reads as one list; only pins keep their own heading.
+            let pinned = shown.filter { model.isPinned($0.name) }
+            sections = pinned.isEmpty ? [(nil, nil, nil, shown)]
+                : [(L("釘選"), nil, nil, pinned), (L("其他"), nil, nil, shown.filter { !model.isPinned($0.name) })]
         } else if filter == .all {
             let pinned = shown.filter { model.isPinned($0.name) }
-            let used = shown.filter { !model.isPinned($0.name) && (model.usage[$0.name] ?? 0) > 0 }
+            let used = shown.filter { !model.isPinned($0.name) && (model.knownUsage(of: $0) ?? 0) > 0 }
             if pinned.isEmpty && used.isEmpty {
                 sections = [(nil, nil, nil, shown)]
             } else {
                 sections = [(L("釘選"), nil, nil, pinned), (L("常用"), nil, nil, used),
-                            (L("其他"), nil, nil, shown.filter { !model.isPinned($0.name) && (model.usage[$0.name] ?? 0) == 0 })]
+                            (L("其他"), nil, nil, shown.filter { !model.isPinned($0.name) && (model.knownUsage(of: $0) ?? 0) == 0 })]
             }
         } else if filter == .attention {
             // Put the high-risk warning in view and explain the other headings on hover.
@@ -321,6 +323,7 @@ struct SkillListColumn: View {
             let targets = multi && model.selectedSkills.contains(group.name)
                 ? displayOrder().filter { model.selectedSkills.contains($0) } : [group.name]
             SkillRowView(group: group, item: item, agentPage: agentID, isSelected: isSelected, multi: multi, namespace: selection)
+                .modifier(SpotlightRow(lit: model.spotlight.contains(group.name), active: !model.spotlight.isEmpty))
                 .contextMenu {
                     if targets.count > 1 { Text("已選取 \(targets.count) 個") }
                     Menu("標籤") { TagMenuItems(names: targets) }
@@ -393,6 +396,8 @@ struct SkillListColumn: View {
                         .frame(height: 16).padding(.top, 3)
                 }
                 .onTapGesture {
+                    model.recordInteraction()
+                    model.endSpotlight(immediately: true)
                     withAnimation(Theme.spring) { model.selectedSkills = []; model.selectedDoc = doc.path }
                 }
             }
@@ -401,6 +406,8 @@ struct SkillListColumn: View {
 
     /// Plain click picks one; ⌘-click adds or removes; ⇧-click picks a run.
     private func click(_ name: String, selected: String?) {
+        model.recordInteraction()
+        model.endSpotlight(immediately: true)
         let flags = NSEvent.modifierFlags
         withAnimation(Theme.spring) {
             if flags.contains(.command) {
@@ -442,6 +449,7 @@ struct SkillListColumn: View {
         guard !order.isEmpty else { return }
         let current = model.shownSkill(in: item).flatMap { order.firstIndex(of: $0) }
         let next = current.map { min(max($0 + by, 0), order.count - 1) } ?? 0
+        model.recordInteraction()
         model.selectedSkills = []
         model.selectedDoc = nil
         withAnimation(Theme.spring) { model.selectedSkill = order[next] }
@@ -477,6 +485,7 @@ struct SkillRowView: View {
     var body: some View {
         let style = model.tagStyle(for: group.name)
         let tags = model.tags(of: group.name)
+        let sort = model.listFilter == .attention ? .smart : model.displayedSort
         HStack(spacing: 12) {
             PathIcon(d: style.icon, size: 20, lineWidth: 1.7)
                 .foregroundStyle(style.color)
@@ -492,8 +501,21 @@ struct SkillRowView: View {
                     if model.isPinned(group.name) {
                         Image(systemName: "pin.fill").font(.system(size: 9.5)).foregroundStyle(Theme.ink3)
                     }
-                    if let n = model.usage[group.name], n > 0 {
-                        Text("近 30 天 \(n) 次").font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink2)
+                    if sort == .installed || sort == .modified {
+                        // The date the list is ordered by.
+                        Text(When.text(sort == .installed ? model.addedDate(of: group) : model.updatedDate(of: group)))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(Theme.ink2)
+                    } else if sort == .usage {
+                        if let n = model.knownUsage(of: group) {
+                            if n == 0 {
+                                Text(L("近 30 天未使用")).font(.system(size: 11)).foregroundStyle(Theme.ink3)
+                            } else {
+                                Text(L("近 30 天 \(n) 次")).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink2)
+                            }
+                        }
+                    } else if let n = model.knownUsage(of: group), n > 0 {
+                        Text(L("近 30 天 \(n) 次")).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink2)
                     } else {
                         Text(When.text(model.updatedDate(of: group)))
                             .font(.system(size: 11).monospacedDigit())
@@ -560,76 +582,54 @@ struct SkillRowView: View {
     }
 }
 
-/// 「全部 · 已管理 · 未管理」 with counts, under the search field.
-struct ManageSwitch: View {
-    @Environment(AppModel.self) private var model
-    let groups: [SkillGroup]
-    @Namespace private var thumb
-
-    var body: some View {
-        let managed = groups.filter { $0.managementEntry != nil }.count
-        HStack(spacing: 4) {
-            chip(.all, L("全部"), groups.count)
-            chip(.managed, L("已管理"), managed, mark: true)
-                .controlHint(L("由 Tackroom 保管，可在這裡為各 agent 開關、檢查上游更新、發現外部修改並退回。"), id: "manage.managed")
-            chip(.unmanaged, L("未管理"), groups.count - managed)
-                .controlHint(L("Tackroom 只顯示，不會改動，也不檢查更新。"))
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func chip(_ f: ManageFilter, _ label: String, _ n: Int, mark: Bool = false) -> some View {
-        let on = model.manageFilter == f
-        return Button {
-            withAnimation(Theme.spring) { model.manageFilter = f }
-        } label: {
-            HStack(spacing: 4) {
-                if mark { ManagedMark(size: 9.5).accessibilityHidden(true) }
-                Text(label)
-                Text("\(n)").monospacedDigit().foregroundStyle(on ? Theme.ink2 : Theme.ink3)
-            }
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(on ? Theme.ink : Theme.ink2)
-            .padding(.horizontal, 9).frame(height: 24)
-            .background {
-                if on { Capsule().fill(Theme.soft).matchedGeometryEffect(id: "manage", in: thumb) }
-            }
-            .hoverWash(Capsule(), color: on ? .clear : Theme.hover)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
+/// The one place to filter the list: a single choice among four views.
+enum DockFilter: String, CaseIterable {
+    case all, attention, unmanaged, manual
 }
 
 /// Floating skill filters and install action.
 struct Dock: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
-    @Binding var filter: ListFilter
+    var showsUnmanaged = true
     let attention: Int
     @Namespace private var thumb
 
     private var thumbOpacity: Double { colorScheme == .dark ? 0.20 : 0.12 }
 
+    private var filter: DockFilter {
+        if model.manageFilter == .unmanaged && showsUnmanaged { return .unmanaged }
+        switch model.listFilter {
+        case .all: return .all
+        case .attention: return .attention
+        case .manual: return .manual
+        }
+    }
+
+    private func select(_ option: DockFilter) {
+        model.manageFilter = option == .unmanaged ? .unmanaged : .all
+        switch option {
+        case .all, .unmanaged: model.listFilter = .all
+        case .attention: model.listFilter = .attention
+        case .manual: model.listFilter = .manual
+        }
+    }
+
+    private var options: [DockFilter] { DockFilter.allCases.filter { $0 != .unmanaged || showsUnmanaged } }
+
     var body: some View {
         HStack(spacing: 4) {
             HStack(spacing: 0) {
-                segment(.all, L("全部"))
-                segment(.attention, L("需留意"))
-                segment(.manual, L("僅限指定"))
-                    .controlHint(L("AI 不會自動選用這些 skill，需在對話中指定名稱才會使用（Claude Code 輸入 /名稱，Codex 輸入 $名稱）。"), id: "dock.manual")
+                ForEach(options, id: \.self) { option in
+                    segment(option)
+                }
             }
             .background {
+                // One thumb whose color blends from the old tint to the new one as it slides.
                 if !Theme.reduceMotion {
-                    ZStack {
-                        ForEach(ListFilter.allCases, id: \.self) { option in
-                            Capsule().fill(tint(for: option))
-                                .opacity(filter == option ? thumbOpacity : 0)
-                        }
-                    }
-                    .matchedGeometryEffect(id: filter, in: thumb, isSource: false)
-                    .allowsHitTesting(false)
+                    Capsule().fill(tint(for: filter).opacity(thumbOpacity))
+                        .matchedGeometryEffect(id: filter, in: thumb, isSource: false)
+                        .allowsHitTesting(false)
                 }
             }
             .animation(Theme.spring, value: filter)
@@ -651,27 +651,75 @@ struct Dock: View {
             }
             .buttonStyle(PressScale())
             .accessibilityLabel(L("安裝"))
-            .controlHint(L("安裝 skill（也可直接拖入視窗）"), id: "dock.install")
+            .controlHint(L("安裝 skill（亦可將檔案拖入視窗）"), id: "dock.install", wash: false)
         }
         .padding(3)
         .background(Capsule().fill(Theme.card).shadow(color: .black.opacity(0.10), radius: 14, y: 8)
             .overlay(Capsule().strokeBorder(Theme.hair, lineWidth: 0.5)))
+        .onAppear(perform: recordFramesIfAsked)
     }
 
-    private func tint(for option: ListFilter) -> Color {
+    /// Screen check in a stand-in home: `-dockFrames <folder>` steps through the
+    /// filters and saves the window every 1/30 s, to see the thumb's transition.
+    private func recordFramesIfAsked() {
+        guard ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil,
+              let dir = UserDefaults.standard.string(forKey: "dockFrames") else { return }
+        let steps: [DockFilter] = [.attention, .unmanaged, .manual, .all]
+        var frame = 0
+        func shoot() {
+            guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+                  let view = w.contentView?.superview ?? w.contentView,
+                  case let rect = NSRect(x: 240, y: view.isFlipped ? view.bounds.height - 75 : 0, width: 370, height: 75),
+                  let rep = view.bitmapImageRepForCachingDisplay(in: rect) else { return }
+            view.cacheDisplay(in: rect, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(String(format: "f%04d.png", frame)))
+            frame += 1
+        }
+        for (i, step) in steps.enumerated() {
+            let start = 3.0 + Double(i) * 1.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + start) { withAnimation(Theme.spring) { select(step) } }
+            for k in 0..<30 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + start + Double(k) / 30) { shoot() }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7.5) { exit(0) }
+    }
+
+    private func tint(for option: DockFilter) -> Color {
         switch option {
         case .all: Theme.brand
         case .attention: Theme.amber
+        case .unmanaged: Theme.ink2
         case .manual: TagStyle.accent("teal")
         }
     }
 
-    private func segment(_ option: ListFilter, _ label: String) -> some View {
+    private func label(for option: DockFilter) -> String {
+        switch option {
+        case .all: L("全部")
+        case .attention: L("需留意")
+        case .unmanaged: L("未管理")
+        case .manual: L("僅限指定")
+        }
+    }
+
+    private func hint(for option: DockFilter) -> String? {
+        switch option {
+        case .all: nil
+        case .attention: L("包含有新版本、版本不一致、外部修改、連結失效或格式有誤的 skill。可在右側選擇「忽略」。")
+        case .unmanaged: L("Tackroom 僅顯示，不會修改，也不檢查更新。納入管理後才能為各 agent 開關。")
+        case .manual: L("AI 不會自動選用這些 skill，需在對話中指定名稱才會使用（Claude Code 輸入 /名稱，Codex 輸入 $名稱）。")
+        }
+    }
+
+    private func segment(_ option: DockFilter) -> some View {
         let selected = filter == option
+        let label = label(for: option)
         // The dark brand tint needs lighter text to reach 4.5:1 on the thumb.
-        let selectedInk = option == .all && colorScheme == .dark ? Color(nsColor: Theme.nsColor(0xF09169)) : tint(for: option)
+        let selectedInk = option == .all && colorScheme == .dark ? Color(nsColor: Theme.nsColor(0xF09169))
+            : option == .unmanaged ? Theme.ink : tint(for: option)
         return Button {
-            withAnimation(Theme.spring) { filter = option }
+            withAnimation(Theme.spring) { select(option) }
         } label: {
             HStack(spacing: 4) {
                 Text(label).lineLimit(1).minimumScaleFactor(0.82)
@@ -690,8 +738,10 @@ struct Dock: View {
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(selected ? selectedInk : Theme.ink2)
-            .padding(.horizontal, 4)
-            .frame(width: 82, height: 28)
+            .contentTransition(.interpolate)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 54)
+            .frame(height: 28)
             .background {
                 if Theme.reduceMotion {
                     Capsule().fill(tint(for: option)).opacity(selected ? thumbOpacity : 0)
@@ -702,6 +752,7 @@ struct Dock: View {
         }
         .buttonStyle(.plain)
         .matchedGeometryEffect(id: option, in: thumb)
+        .controlHint(hint(for: option), id: "dock." + option.rawValue, wash: false)
         .accessibilityLabel(option == .attention && attention > 0 ? L("需留意 \(attention)") : label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

@@ -38,6 +38,7 @@ struct TackroomApp: App {
         WindowGroup("Tackroom", id: "main") {
             MainWindowContent(model: model)
                 .task {
+                    model.refreshMCPLauncher()
                     model.applyMenuBarSetting()
                     await model.refresh()
                 }
@@ -288,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 enum KeyboardHelp {
     static var lines: [String] {
-        [L("⌘K　快速指令：找 skill、跳頁、做動作"),
+        [L("⌘K　快速指令：搜尋 skill、前往頁面、執行動作"),
          L("⌘1 – ⌘6　前往總覽、更新、Agent 請求、紀錄、文件、MCP"),
          L("⌘F　搜尋"), L("↑ ↓　在清單中移動"), L("空白鍵　快速查看 SKILL.md"),
          L("⌘ 點按 / ⇧ 點按　選取多個 skill"), L("Esc　取消多選或清除搜尋"),

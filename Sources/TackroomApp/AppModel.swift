@@ -73,8 +73,27 @@ final class AppModel {
     var lastScan: Date?
     var errorMessage: String?
 
+    @ObservationIgnored private(set) var interactionStamp: UInt64 = 0
+
+    func recordInteraction() {
+        interactionStamp &+= 1
+        if !spotlightInstallations.isEmpty { spotlightInstallations = [:] }
+    }
+
     var selection: SidebarItem? = .overview {
-        didSet { if selection != .updates { updateRequest = nil } }
+        didSet {
+            if selection != .updates { updateRequest = nil }
+            if selection != oldValue {
+                recordInteraction()
+                endSpotlight(immediately: true)
+                if let project = installSpotlightProject, oldValue == .project(project.id) {
+                    installSpotlightProject = nil
+                    if !projects.contains(where: { $0.id == project.id }) {
+                        projectScans[project.id] = nil
+                    }
+                }
+            }
+        }
     }
     var updateSelection: UpdateScopeKey?
     var updateRequest: ProposalUpdateReview?
@@ -84,10 +103,19 @@ final class AppModel {
     var isMultiSelecting: Bool { selectedSkills.count > 1 }
     var tagPrompt: TagPrompt?
 
-    func clearMultiSelection() { withAnimation(Theme.spring) { selectedSkills = [] } }
-    var searchText = ""
-    /// File shown in Quick Look (space bar on a selected skill, or the preview button).
-    var previewURL: URL?
+    func clearMultiSelection() {
+        recordInteraction()
+        withAnimation(Theme.spring) { selectedSkills = [] }
+    }
+    var searchText = "" {
+        didSet { if searchText != oldValue { recordInteraction() } }
+    }
+    /// Resolve Quick Look through the current copy, including a same-name install.
+    var previewedSkill: (name: String, page: SidebarItem)?
+    var previewURL: URL? {
+        guard let previewedSkill else { return nil }
+        return previewFile(for: previewedSkill.name, in: previewedSkill.page)
+    }
 
     // Writing (M2)
     var lock = Lockfile()
@@ -98,10 +126,12 @@ final class AppModel {
     /// A plan waiting for the user to look at and confirm.
     var proposal: Plan? {
         didSet {
+            mcpInputs = [:]
             createDraft.keepPreview(for: proposal)
             if undoBatchReview?.confirmation != proposal { undoBatchReview = nil }
         }
     }
+    @ObservationIgnored var mcpInputs: [String: MCPLaunch] = [:]
     /// A plan that was cut off last time.
     var interrupted: Plan? {
         didSet { if interrupted != oldValue { recoveryDeferred = false } }
@@ -119,7 +149,15 @@ final class AppModel {
     var installSource: URL?
     var showingInstall = false
 
-    private let home: URL
+    let home: URL
+    let defaults: UserDefaults?
+    @ObservationIgnored var usageCountingEnabled: Bool
+
+    nonisolated func detachedInHome<T: Sendable>(priority: TaskPriority? = nil,
+                                                _ work: @escaping @Sendable () -> T) -> Task<T, Never> {
+        let home = self.home
+        return Task.detached(priority: priority) { Paths.$scopedHome.withValue(home, operation: work) }
+    }
     var proposalQueue: ProposalQueue { ProposalQueue(dir: home.appendingPathComponent(".tackroom/proposals")) }
     var operations: Operations { Operations(store: Store(root: home.appendingPathComponent(".tackroom/store")), adapters: adapters, home: home) }
 
@@ -185,7 +223,7 @@ final class AppModel {
         let generation = checkGeneration
         let checker = UpdateChecker(store: operations.store, home: home, adapters: adapters)
         Task {
-            let (result, sev, counts) = await Task.detached(priority: .utility) {
+            let (result, sev, counts) = await detachedInHome(priority: .utility) {
                 let result = checker.run(fetch: fetch, includeProjects: true)
                 var sev: [String: RiskSeverity] = [:]
                 var counts: [String: (Int, Int)] = [:]
@@ -222,7 +260,7 @@ final class AppModel {
             }
             if fetch, lastCheckProblem == nil {
                 lastUpdateCheck = Date()
-                UserDefaults.standard.set(lastUpdateCheck, forKey: Self.lastCheckKey)
+                defaults?.set(lastUpdateCheck, forKey: Self.lastCheckKey)
             }
         }
     }
@@ -231,7 +269,7 @@ final class AppModel {
         guard !updateTimerStarted else { return }
         updateTimerStarted = true
         checkUpdates()
-        Task.detached(priority: .background) { TempSweep.run() }
+        _ = detachedInHome(priority: .background) { TempSweep.run() }
         Task {
             while true {
                 try? await Task.sleep(for: .seconds(600))
@@ -245,12 +283,12 @@ final class AppModel {
     /// what the last check found.
     func upstreamLine(_ name: String) -> (text: String, tone: Color)? {
         guard let entry = lock.skills[name] else { return nil }
-        if entry.linkedPath != nil { return (L("檔案在你自己的資料夾，Tackroom 不會替它檢查更新"), Theme.ink3) }
+        if entry.linkedPath != nil { return (L("檔案位於自訂資料夾，Tackroom 不檢查更新"), Theme.ink3) }
         guard entry.remoteURL != nil else { return (L("沒有上游來源，不會收到更新"), Theme.ink3) }
         if entry.pinned { return (L("已固定目前版本，不檢查更新"), Theme.ink2) }
         let when = lastUpdateCheck.map { L("（\(When.text($0)) \($0.formatted(date: .omitted, time: .shortened)) 檢查）") } ?? ""
         switch checkStatus.statusBySkill[UpdateScopeKey(name: name)] {
-        case .current?: return (L("已是最新") + (entry.hasLocalEdits == true ? L("，保留了你的修改") : "") + when, Theme.ink2)
+        case .current?: return (L("已是最新") + (entry.hasLocalEdits == true ? L("，已保留本機修改") : "") + when, Theme.ink2)
         case .update?: return (L("上游有新版本"), Theme.brand)
         case .skipped?: return (L("上游的新版本已略過") + when, Theme.ink2)
         case .failed(let why)?: return (L("無法檢查：") + why, Theme.amber)
@@ -263,8 +301,12 @@ final class AppModel {
     init(home: URL = Paths.home, adapters: [HarnessAdapter]? = nil, tagBook: TagBook? = nil,
          defaults: UserDefaults? = .standard) {
         self.home = home
+        self.defaults = defaults
+        usageCountingEnabled = defaults?.object(forKey: "usageCounting") == nil || defaults?.bool(forKey: "usageCounting") == true
         let state = home.appendingPathComponent(".tackroom")
-        self.adapters = adapters ?? AdapterConfig.load(from: state.appendingPathComponent("adapters.toml"))
+        self.adapters = adapters ?? Paths.$scopedHome.withValue(home) {
+            AdapterConfig.load(from: state.appendingPathComponent("adapters.toml"))
+        }
         self.tagBook = tagBook ?? TagBook(url: state.appendingPathComponent("tags.json"))
         projectList = ProjectList(url: home.appendingPathComponent("Library/Application Support/Tackroom/projects.json"))
         projects = projectList.load()
@@ -275,6 +317,13 @@ final class AppModel {
         sidebarWidth = Self.storedWidth("sidebarWidth", 216, Self.sidebarRange, defaults: defaults)
         listWidth = Self.storedWidth("listWidth", 392, Self.listRange, defaults: defaults)
         welcomeShown = defaults?.bool(forKey: "welcomeSeen") != true
+        let screenCheck = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
+        let sortSettings = screenCheck ? defaults?.volatileDomain(forName: UserDefaults.argumentDomain) : nil
+        let savedSort = defaults?.persistentDomain(forName: Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)
+        skillSort = SkillSort(rawValue: (sortSettings?["skillSort"] ?? savedSort?["skillSort"]) as? String ?? "") ?? .smart
+        sortReversed = sortSettings?["sortReversed"] != nil
+            ? defaults?.bool(forKey: "sortReversed") == true
+            : (savedSort?["sortReversed"] as? Bool) ?? false
         // `-selectSkill <name>` / `-selectAgent <id>` on launch, for checking screens.
         guard let defaults else { return }
         if let agent = defaults.string(forKey: "selectAgent") { selection = .agent(agent) }
@@ -299,6 +348,8 @@ final class AppModel {
             pendingSkill = name
         }
         if defaults.bool(forKey: "showAttention") { listFilter = .attention }
+        if screenCheck, defaults.bool(forKey: "showManual") { listFilter = .manual }
+        if defaults.bool(forKey: "showUnmanaged") { manageFilter = .unmanaged }
         if let query = defaults.string(forKey: "activitySearch") { activitySearch = query }
         activitySkill = defaults.string(forKey: "activitySkill")
         // Screen checks in a stand-in home only: `-proposeAdopt <name>` opens that
@@ -322,15 +373,22 @@ final class AppModel {
     // MARK: Scanning
 
     func refresh(forceUsage: Bool = false) async {
+        await Paths.$scopedHome.withValue(home) { await scanAndPublish(forceUsage: forceUsage) }
+    }
+
+    private func scanAndPublish(forceUsage: Bool) async {
         guard !isScanning else {
             queuedRefreshForceUsage = forceUsage || queuedRefreshForceUsage == true
             return
         }
         isScanning = true
-        let adapters = AdapterConfig.load()
-        let projects = self.projects
-        let (global, perProject, lock, drifted, activity, undoableBatches, interrupted, receipts, flatRepairError) = await Task.detached(priority: .userInitiated) {
-            let store = Store()
+        let store = operations.store
+        let adapters = AdapterConfig.load(from: home.appendingPathComponent(".tackroom/adapters.toml"))
+        let temporaryProject = installSpotlightProject.flatMap { candidate in
+            projects.contains(where: { $0.id == candidate.id }) ? nil : candidate
+        }
+        let scannedProjects = projects + (temporaryProject.map { [$0] } ?? [])
+        let (global, perProject, lock, drifted, activity, undoableBatches, interrupted, receipts, flatRepairError) = await detachedInHome(priority: .userInitiated) {
             let ops = Operations(store: store, adapters: adapters)
             var repairError: String?
             do {
@@ -339,20 +397,19 @@ final class AppModel {
             } catch { repairError = error.localizedDescription }
             let global = Inventory.scan(adapters: adapters)
             var perProject: [UUID: ProjectScan] = [:]
-            for project in projects {
+            for project in scannedProjects {
                 let (access, results) = Inventory.scan(project: project, adapters: adapters)
                 perProject[project.id] = ProjectScan(access: access, results: results)
             }
             let lock = store.readLock()
-            let receipts = ProjectReceipts(store: ops.store, adapters: ops.adapters, registered: projects)
+            let receipts = ProjectReceipts(store: ops.store, adapters: ops.adapters, registered: scannedProjects)
             let activity = Activity.load(store: store)
             return (global, perProject, lock, store.driftedNames(lock), activity, Activity.undoableBatches(in: activity, store: store),
                     ops.pendingPlan(), receipts, repairError)
         }.value
         if let flatRepairError { errorMessage = flatRepairError }
         let lockNow = lock
-        storedCopies = await Task.detached(priority: .userInitiated) { () -> [String: SkillCopy] in
-            let store = Store()
+        storedCopies = await detachedInHome(priority: .userInitiated) { () -> [String: SkillCopy] in
             var out: [String: SkillCopy] = [:]
             for (name, entry) in lockNow.skills {
                 if let copy = store.storedCopy(of: name, entry: entry) {
@@ -366,7 +423,7 @@ final class AppModel {
         let files = (global.flatMap(\.placements) + perProject.values.flatMap { $0.results.flatMap(\.placements) })
             .compactMap { p in p.copy.skillFile.map { (p.copy.name, $0) } }
         Task {
-            self.skillText = await Task.detached(priority: .utility) { () -> [String: String] in
+            self.skillText = await detachedInHome(priority: .utility) { () -> [String: String] in
                 var out: [String: String] = [:]
                 for (name, file) in files where out[name] == nil {
                     guard let handle = FileHandle(forReadingAtPath: file) else { continue }
@@ -377,16 +434,17 @@ final class AppModel {
                 return out
             }.value
         }
-        let mcpProjects = projects
+        let mcpProjects = self.projects
         let mcpAdapters = adapters
+        let mcpHome = home
         Task {
-            let servers = await Task.detached(priority: .utility) {
-                var all = MCPInventory.scan(adapters: mcpAdapters)
+            let servers = await detachedInHome(priority: .utility) {
+                var all = MCPInventory.scan(adapters: mcpAdapters, home: mcpHome)
                 for p in mcpProjects {
                     let (_, found) = p.withAccess { path, access -> (ProjectAccess, [MCPServer]) in
                         guard access == .ok else { return (access, []) }
                         var q = p; q.path = path
-                        return (access, MCPInventory.scan(adapters: mcpAdapters, project: q).filter { $0.scope == .project })
+                        return (access, MCPInventory.scan(adapters: mcpAdapters, project: q, home: mcpHome).filter { $0.scope == .project })
                     }
                     all += found
                 }
@@ -396,11 +454,12 @@ final class AppModel {
         }
         let queue = proposalQueue
         let proposalOps = Operations(store: operations.store, adapters: adapters, home: home)
-        self.proposals = await Task.detached { (try? queue.refreshed(operations: proposalOps)) ?? queue.all() }.value
+        self.proposals = await detachedInHome { (try? queue.refreshed(operations: proposalOps)) ?? queue.all() }.value
         refreshExplanations()
         self.adapters = adapters
         self.lock = lock
         dateCache = [:]
+        installedDates = [:]
         scriptCache = [:]
         tagBook = TagBook(url: tagBook.url)
         pins = Pins()
@@ -415,6 +474,9 @@ final class AppModel {
         self.interrupted = interrupted
         self.globalResults = global
         self.projectScans = perProject
+        if let temporaryProject, installSpotlightProject?.id != temporaryProject.id {
+            self.projectScans[temporaryProject.id] = nil
+        }
         refreshUsage(force: forceUsage)
         recomputeUnused()
         refreshDocs()
@@ -458,7 +520,7 @@ final class AppModel {
         if let pending = pendingSkill {
             pendingSkill = nil
             // `-selectDelay <seconds>` waits first, so the opening can be recorded.
-            let delay = UserDefaults.standard.double(forKey: "selectDelay")
+            let delay = defaults?.double(forKey: "selectDelay") ?? 0
             Task { @MainActor in
                 if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
                 self.selectedSkill = pending
@@ -467,14 +529,16 @@ final class AppModel {
     }
 
     /// Disk lookups the list and detail repeat on every redraw; cleared on each scan.
+    @ObservationIgnored let installDateFormatter = ISO8601DateFormatter()
+    @ObservationIgnored var installedDates: [String: Date?] = [:]
     @ObservationIgnored var dateCache: [String: Date?] = [:]
     @ObservationIgnored var scriptCache: [String: Int] = [:]
 
     var sidebarWidth: CGFloat {
-        didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "sidebarWidth") }
+        didSet { defaults?.set(Double(sidebarWidth), forKey: "sidebarWidth") }
     }
     var listWidth: CGFloat {
-        didSet { UserDefaults.standard.set(Double(listWidth), forKey: "listWidth") }
+        didSet { defaults?.set(Double(listWidth), forKey: "listWidth") }
     }
     @ObservationIgnored var statusController: StatusController?
     /// Set by the main window so the menu bar can bring it back after it was closed.
@@ -560,8 +624,15 @@ final class AppModel {
     /// state, whichever page (agent, tag, search) it was opened from.
     func detailGroup(named name: String, in item: SidebarItem) -> SkillGroup? {
         let scope: SidebarItem
-        switch item { case .project, .global: scope = item; default: scope = .overview }
-        return groups(for: scope, search: false).first { $0.name == name }
+        switch item {
+        case .project, .global: scope = item
+        default: scope = spotlightInstallations[name].map { $0.projectID == nil } == true ? .global : .overview
+        }
+        guard var group = groups(for: scope, search: false).first(where: { $0.name == name }) else { return nil }
+        if let installed = spotlightInstallations[name], installed.matches(group) {
+            group.description = installed.copy.description
+        }
+        return group
     }
 
     func copyStatus(_ placement: Placement) -> String {
@@ -590,7 +661,10 @@ final class AppModel {
     /// Plans from the app are marked (`made(with:)`); unmarked ones are
     /// checked by the operations themselves.
     func planUsesOldFolders(_ plan: Plan) -> Bool {
-        if AdapterConfig.load(from: home.appendingPathComponent(".tackroom/adapters.toml")) != adapters { return true }
+        let configured = Paths.$scopedHome.withValue(home) {
+            AdapterConfig.load(from: home.appendingPathComponent(".tackroom/adapters.toml"))
+        }
+        if configured != adapters { return true }
         if let key = plan.adaptersKey, key != operations.adaptersKey { return true }
         return false
     }
@@ -599,7 +673,7 @@ final class AppModel {
     func propose(_ make: @escaping @Sendable (Operations) -> Plan) {
         let ops = operations
         Task {
-            let plan = await Task.detached { make(ops).made(with: ops) }.value
+            let plan = await detachedInHome { make(ops).made(with: ops) }.value
             proposal = plan
         }
     }
@@ -635,15 +709,19 @@ final class AppModel {
 
     /// Runs a plan right away (switches flip without a confirm step).
     func run(_ plan: Plan, approving request: Proposal? = nil, then done: (@MainActor (Error?) -> Void)? = nil) {
+        let launches = proposal == plan ? mcpInputs : [:]
         guard beginWrite([plan], then: done) else { return }
+        let interaction = interactionStamp
         let queue = proposalQueue
         let ops = operations
         Task {
-            let result: Result<TagBook?, Error> = await Task.detached {
+            let result: Result<TagBook?, Error> = await detachedInHome {
                 do {
                     if let request {
                         if case .tag = request.kind { return .success(try queue.approveTag(request, operations: ops)) }
                         try queue.approve(request, plan: plan, operations: ops)
+                    } else if plan.mcpFiles != nil {
+                        try ops.execute(plan, mcpLaunches: launches)
                     } else {
                         try ops.execute(plan)
                     }
@@ -658,6 +736,8 @@ final class AppModel {
                 if let book { tagBook = TagBook(url: book.url) }
                 showToast(plan.title)
                 done?(nil)
+                await refreshAfterInstalling([plan], interaction: interaction)
+                return
             }
             await refresh()
         }
@@ -677,7 +757,8 @@ final class AppModel {
             return adapter.globalRoots.map(\.path) + adapter.mcpFiles + pluginFiles
         }
         let paths = (adapterPaths + AgentDocs.globalFiles).map(Paths.expand) + GeminiTrust.watchedInputs
-                    + [operations.store.root.path, proposalQueue.dir.path, explainQueue.dir.path]
+                    + [operations.store.root.path, proposalQueue.dir.path, explainQueue.dir.path,
+                       home.appendingPathComponent(".tackroom/mcp/parked").path]
                     + [explanationWatchedPath].compactMap { $0 }
         var projectRoots = Set(projectScans.values.flatMap { scan in
             scan.results.flatMap(\.roots).filter { $0.root.scope == .project }.map(\.path)
@@ -738,8 +819,8 @@ final class AppModel {
     /// Conversations in the last 30 days that used each skill (Claude Code, Codex).
     var usage: [String: Int] = [:]
     /// Names the last count looked for, and the agents whose logs were read in full.
-    @ObservationIgnored var usageCounted: Set<String> = []
-    @ObservationIgnored var usageReadable: Set<String> = []
+    var usageCounted: Set<String> = []
+    var usageReadable: Set<String> = []
     @ObservationIgnored var usageCompletedAt: ContinuousClock.Instant?
     @ObservationIgnored var usageTimer: Task<Void, Never>?
     @ObservationIgnored var usageWorker: (names: Set<String>, task: Task<UsageCounter.Report?, Never>)?
@@ -750,13 +831,36 @@ final class AppModel {
     var pins: Pins
     var dismissed: DismissedNotices
     /// The list column's filter, kept here so the detail pane follows it.
-    var listFilter: ListFilter = .all
+    var listFilter: ListFilter = .all {
+        didSet { if listFilter != oldValue { recordInteraction() } }
+    }
     /// The History page's search (a skill name when opened from a skill).
     var activitySearch = ""
     /// Opened from a skill's menu: History shows only that skill.
     var activitySkill: String?
     /// Managed by Tackroom or not, on top of `listFilter`.
-    var manageFilter: ManageFilter = .all
+    var manageFilter: ManageFilter = .all {
+        didSet { if manageFilter != oldValue { recordInteraction() } }
+    }
+    /// How the skill list is ordered; pinned skills always stay on top.
+    var skillSort: SkillSort {
+        didSet {
+            if skillSort != oldValue { recordInteraction() }
+            defaults?.set(skillSort.rawValue, forKey: "skillSort")
+        }
+    }
+    var sortReversed: Bool {
+        didSet {
+            if sortReversed != oldValue { recordInteraction() }
+            defaults?.set(sortReversed, forKey: "sortReversed")
+        }
+    }
+    /// Skills just added, lit up in the list for a moment (`spotlightID` starts each run).
+    var spotlight: Set<String> = []
+    var spotlightID = 0
+    /// Hold the exact installed copies until the next user interaction.
+    var spotlightInstallations: [String: SpotlightInstallation] = [:]
+    var installSpotlightProject: Project?
     var proposals: [Proposal] = []
     var explainRequests: [ExplainRequest] = []
     @ObservationIgnored var explainExpiryTask: Task<Void, Never>?

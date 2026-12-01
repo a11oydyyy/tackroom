@@ -25,8 +25,9 @@ public struct ActivityEntry: Sendable, Hashable, Identifiable {
     public var canUndo: Bool {
         guard let op, !undone else { return false }
         switch op {
-        case .undo, .setting, .projectSetting: return false
+        case .undo, .mcpUndo, .setting, .projectSetting: return false
         case .toggleMany(let changes, _) where changes.isEmpty: return false
+        case .mcp(let changes) where changes.isEmpty: return false
         default: return true
         }
     }
@@ -43,6 +44,15 @@ public struct ActivityEntry: Sendable, Hashable, Identifiable {
 
 public enum Activity {
     static let format = "--format=%H%x1f%aI%x1f%B%x1e"
+
+    static func mcpUndoTransactions(of id: String, store: Store) throws -> Set<UUID> {
+        guard (7...64).contains(id.count), id.allSatisfy(\.isHexDigit) else { throw MCPWriteIssue.externalUndo }
+        let log = try store.git.run(["log", format, "--fixed-strings", "--grep=" + ActivityEntry.opTrailer, "\(id)..HEAD", "--"])
+        return Set(parse(log).flatMap { entry -> [UUID] in
+            guard case .mcpUndo(let original, let changes) = entry.op, original == id else { return [] }
+            return changes.map(\.transaction)
+        })
+    }
 
     /// Batches in the visible activity that still have an undoable entry anywhere in history.
     public static func undoableBatches(in entries: [ActivityEntry], store: Store) -> Set<String> {
@@ -117,6 +127,10 @@ public enum Activity {
             }
         }
         for i in entries.indices {
+            if case .mcpUndo(_, let changes)? = entries[i].op {
+                entries[i].undid = .mcp(changes: changes)
+                continue
+            }
             guard case .undo(let of)? = entries[i].op else { continue }
             // What the undo really reversed: a batch's switches, not entries it only tidied.
             if case .toggleMany(let changes, _)?? = byID[of] {

@@ -56,7 +56,10 @@ struct DocsView: View {
                                     .font(.system(size: 11)).foregroundStyle(doc.readBy != nil ? Theme.ink2 : Theme.ink3)
                                     .frame(height: 16).padding(.top, 3)
                             }
-                            .onTapGesture { withAnimation(Theme.spring) { selected = doc.path } }
+                            .onTapGesture {
+                                model.recordInteraction()
+                                withAnimation(Theme.spring) { selected = doc.path }
+                            }
                         }
                     }
                 }
@@ -153,7 +156,7 @@ struct DocEditor: View {
                             Text("編輯期間，此檔案已被其他程式修改。").font(.system(size: 12.5))
                             Spacer()
                             PillButton(title: L("載入最新版本")) { load(force: true) }
-                            PillButton(title: L("保留我的版本"), primary: true) { save(force: true) }
+                            PillButton(title: L("保留本機版本"), primary: true) { save(force: true) }
                         }
                         .padding(14).card().padding(.top, 18)
                     }

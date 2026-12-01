@@ -69,7 +69,7 @@ extension AppModel {
             return L("這份 skill 放在專案資料夾裡，跟著專案一起保管與分享；Tackroom 目前只把全域的 skill 納入管理。")
         }
         let names = Set(group.placements.compactMap { adapter($0.harnessID)?.name }).sorted().joined(separator: L("、"))
-        return L("它只在 \(names) 的資料夾裡，這些 agent 目前唯讀，Tackroom 不改動。")
+        return L("僅存在於 \(names) 的資料夾；這些 agent 目前為唯讀，Tackroom 不會修改。")
     }
 
     func makePrimaryTag(_ tag: String, for name: String) { tagEdit { try $0.makePrimary(tag, for: name) } }
@@ -151,7 +151,7 @@ extension AppModel {
         guard let file = copy?.skillFile else { return nil }
         if let hit = dateCache[file] { return hit }
         let date = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
-        dateCache[file] = date
+        dateCache[file] = .some(date)
         return date
     }
 

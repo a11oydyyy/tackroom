@@ -78,7 +78,7 @@ extension Operations {
                     !group.placements.contains { $0.harnessID == other.id && $0.state.isActive && $0.copy.entryPath != p.copy.entryPath }
                 }
                 if !stranded.isEmpty {
-                    preview.append(PreviewLine(kind: .keep, text: L("\(stranded.map(\.name).joined(separator: L("、"))) 只從這裡讀到它，保持原樣：\(short(p.copy.entryPath))")))
+                    preview.append(PreviewLine(kind: .keep, text: L("\(stranded.map(\.name).joined(separator: L("、"))) 僅從此處讀取，保持不變：\(short(p.copy.entryPath))")))
                     continue
                 }
                 entries.append(RepairEntry(path: p.copy.entryPath, priorLink: target))
@@ -99,7 +99,7 @@ extension Operations {
     /// folders become links to it. Folders that are replaced are kept in the
     /// store, so undoing brings them back exactly.
     public func planUseOneCopy(_ group: SkillGroup, keepPath: String) -> Plan {
-        let title = L("讓各 agent 都用同一份 \(group.name)")
+        let title = L("讓各 agent 使用同一份 \(group.name)")
         let keepHash = Scanner.hashFolder(keepPath).0
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: keepPath, isDirectory: &isDir), isDir.boolValue else {

@@ -566,7 +566,7 @@ struct ColumnResizer: View {
                 .onEnded { _ in start = nil; if !hovering { NSCursor.arrow.set() } }
         )
         .onTapGesture(count: 2) { withAnimation(Theme.spring) { width = reset } }
-        .hint(L("拖動調整寬度，按兩下恢復"), wash: false)
+        .hint(L("拖曳以調整寬度，按兩下恢復預設"), wash: false)
     }
 }
 

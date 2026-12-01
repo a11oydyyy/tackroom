@@ -36,7 +36,6 @@ struct ActivityView: View {
     }
 
     var body: some View {
-        @Bindable var model = model
         let all = (model.activity.map(Item.commit) + model.externalLog.map(Item.external)).sorted { $0.date > $1.date }
         let query = model.activitySearch.trimmingCharacters(in: .whitespaces)
         let skill = model.activitySkill
@@ -51,10 +50,16 @@ struct ActivityView: View {
             ListColumn(strong: L("紀錄"),
                        rest: all.isEmpty ? L("尚無紀錄。") : query.isEmpty && skill == nil ? L("\(all.count) 筆紀錄。") : L("\(items.count) 筆符合。"),
                        accessory: all.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 10) {
-                           SearchField(text: $model.activitySearch, prompt: L("搜尋 skill 名稱或操作"))
+                           SearchField(text: Binding(get: { model.activitySearch }, set: {
+                               model.recordInteraction()
+                               model.activitySearch = $0
+                           }), prompt: L("搜尋 skill 名稱或操作"))
                            if let skill {
                                // Opened from a skill: only its own entries, until cleared.
-                               Button { withAnimation(Theme.ease) { model.activitySkill = nil } } label: {
+                               Button {
+                                   model.recordInteraction()
+                                   withAnimation(Theme.ease) { model.activitySkill = nil }
+                               } label: {
                                    HStack(spacing: 6) {
                                        Text("只看 \(skill)").font(.system(size: 12, weight: .medium))
                                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
@@ -115,7 +120,7 @@ struct ActivityView: View {
             Spacer(minLength: 4)
             if canUndo {
                 PillButton(title: L("全部恢復")) { model.proposeUndoBatch(batch) }
-                    .controlHint(L("恢復前會先顯示各項變更和警告。"))
+                    .controlHint(L("恢復前會先顯示各項變更和警告。"), wash: false)
                     .disabled(model.isWriting)
             }
         }
@@ -181,7 +186,10 @@ struct ActivityView: View {
                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(who.color).frame(height: 16).padding(.top, 2)
             }
             .opacity(e.undone ? 0.6 : 1)
-            .onTapGesture { withAnimation(Theme.spring) { selected = item.id } }
+            .onTapGesture {
+                model.recordInteraction()
+                withAnimation(Theme.spring) { selected = item.id }
+            }
         case .external(let x):
             TileRow(icon: "M8 2 14.5 13.5h-13zM8 6.5v3M8 11.5v.2", color: Theme.amber, isSelected: isSelected, namespace: ns) {
                 HStack {
@@ -192,7 +200,10 @@ struct ActivityView: View {
                 .frame(height: 19)
                 Text("來源未知").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.amber).frame(height: 16).padding(.top, 2)
             }
-            .onTapGesture { withAnimation(Theme.spring) { selected = item.id } }
+            .onTapGesture {
+                model.recordInteraction()
+                withAnimation(Theme.spring) { selected = item.id }
+            }
         }
     }
 
@@ -201,7 +212,7 @@ struct ActivityView: View {
         case .toggle: return "M3 8h10M9 4l4 4-4 4"
         case .remove, .projectRemove: return "M3 5h10M6 5V3.5h4V5M4.5 5l.8 8.5h5.4l.8-8.5"
         case .update, .projectUpdate: return "M8 2a6 6 0 1 0 .01 0M8 5v6M5.5 8.5 8 11l2.5-2.5"
-        case .undo: return "M4 6h6a3 3 0 0 1 0 6H6M4 6l2.5-2.5M4 6l2.5 2.5"
+        case .undo, .mcpUndo: return "M4 6h6a3 3 0 0 1 0 6H6M4 6l2.5-2.5M4 6l2.5 2.5"
         default: return "M8 3v10M3 8h10"
         }
     }
@@ -253,7 +264,7 @@ struct ActivityDetail: View {
             case .commit(let e) where e.canUndo:
                 ActionDock {
                     PillButton(title: L("恢復…"), primary: true) { model.propose { $0.planUndo(e) } }
-                        .controlHint(L("恢復前會先列出受影響的檔案，確認後才執行。"))
+                        .controlHint(L("恢復前會先列出受影響的檔案，確認後才執行。"), wash: false)
                 }
             case .external(let x):
                 ActionDock {

@@ -16,9 +16,11 @@ extension View {
         }
     }
 
+    /// `wash: false` for a control that already shows its own hover shape (a capsule
+    /// or circle), so the hint's rounded-rectangle wash doesn't draw a second box.
     func controlHint(_ text: String?, edge: VerticalEdge = .bottom, id: String? = nil,
-                     suppressed: Bool = false) -> some View {
-        modifier(ControlHint(text: text, edge: edge, id: id, suppressed: suppressed))
+                     suppressed: Bool = false, wash: Bool = true) -> some View {
+        modifier(ControlHint(text: text, edge: edge, id: id, suppressed: suppressed, wash: wash))
     }
 }
 
@@ -27,10 +29,11 @@ private struct ControlHint: ViewModifier {
     let edge: VerticalEdge
     let id: String?
     let suppressed: Bool
+    let wash: Bool
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
-        content.focused($focused).hint(text, edge: edge, id: id, focused: focused, suppressed: suppressed)
+        content.focused($focused).hint(text, edge: edge, id: id, focused: focused, suppressed: suppressed, wash: wash)
     }
 }
 

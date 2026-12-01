@@ -194,7 +194,7 @@ struct MenuPanel: View {
             menuItem(L("打開 Tackroom"), key: "⌘O") { open(nil) }.keyboardShortcut("o")
             menuItem(model.isCheckingUpdates ? L("檢查中…") : L("立即檢查更新"), key: "") { model.checkUpdates() }
             Text(model.lastCheckProblem.map { L("無法檢查：") + $0 }
-                 ?? model.lastUpdateCheck.map { L("上次檢查：") + When.text($0) + " " + $0.formatted(date: .omitted, time: .shortened) } ?? L("還沒檢查過更新"))
+                 ?? model.lastUpdateCheck.map { L("上次檢查：") + When.text($0) + " " + $0.formatted(date: .omitted, time: .shortened) } ?? L("尚未檢查更新"))
                 .font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink3)
                 .frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 2)
         }

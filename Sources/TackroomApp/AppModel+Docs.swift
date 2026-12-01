@@ -22,7 +22,7 @@ extension AppModel {
     func refreshDocs() {
         let list = projects
         Task {
-            let (global, perProject) = await Task.detached(priority: .utility) { () -> ([AgentDoc], [UUID: [AgentDoc]]) in
+            let (global, perProject) = await detachedInHome(priority: .utility) { () -> ([AgentDoc], [UUID: [AgentDoc]]) in
                 var out: [UUID: [AgentDoc]] = [:]
                 for p in list {
                     out[p.id] = p.withAccess { path, access in access == .ok ? AgentDocs.inProject(path, id: p.id) : [] }
@@ -57,10 +57,13 @@ extension AppModel {
     // MARK: 常用與釘選
 
     var usageCounting: Bool {
-        get { access(keyPath: \.usageCounting); return UserDefaults.standard.object(forKey: "usageCounting") as? Bool ?? true }
+        get { access(keyPath: \.usageCounting); return usageCountingEnabled }
         set {
             guard newValue != usageCounting else { return }
-            withMutation(keyPath: \.usageCounting) { UserDefaults.standard.set(newValue, forKey: "usageCounting") }
+            withMutation(keyPath: \.usageCounting) {
+                usageCountingEnabled = newValue
+                defaults?.set(newValue, forKey: "usageCounting")
+            }
             if newValue {
                 refreshUsage(force: true)
             } else {
@@ -75,6 +78,15 @@ extension AppModel {
                 recomputeUnused()
             }
         }
+    }
+
+    /// The usage report only establishes a count for names it looked for,
+    /// with readable logs for all agents that can load this row.
+    func knownUsage(of group: SkillGroup) -> Int? {
+        let agents = group.activeHarnessIDs
+        guard usageCounting, usageCounted.contains(group.name), !agents.isEmpty,
+              agents.allSatisfy(usageReadable.contains) else { return nil }
+        return usage[group.name] ?? 0
     }
 
     func refreshUsage(force: Bool = false) {
@@ -107,7 +119,7 @@ extension AppModel {
     }
 
     private func startUsageCount(_ names: Set<String>) {
-        let task = Task.detached(priority: .background) {
+        let task = detachedInHome(priority: .background) {
             UsageCounter.report(names: names, cache: UsageCounter.defaultCacheURL, isCancelled: { Task.isCancelled })
         }
         usageWorker = (names, task)

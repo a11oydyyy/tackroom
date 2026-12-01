@@ -62,7 +62,63 @@ struct IconCircleButton: View {
                 .hoverWash(Circle())
         }
         .buttonStyle(PressScale())
-        .controlHint(help)
+        .controlHint(help, wash: false)
+    }
+}
+
+/// The detail pane's top-right actions as one floating capsule, like a small toolbar.
+struct PaneToolbar<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(spacing: 0) { content }
+            .padding(2)
+            .background(Capsule().fill(Theme.card).shadow(color: .black.opacity(0.07), radius: 6, y: 2)
+                .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 0.5)))
+    }
+}
+
+struct PaneToolbarButton: View {
+    let systemImage: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage).font(.system(size: 13))
+                .foregroundStyle(Theme.ink2)
+                .frame(width: 32, height: 28)
+                .hoverWash(Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressScale())
+        .controlHint(help, wash: false)
+    }
+}
+
+struct PaneToolbarMenu<Items: View>: View {
+    let help: String
+    @ViewBuilder var items: Items
+
+    var body: some View {
+        Menu { items } label: {
+            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.ink2)
+                .frame(width: 32, height: 28)
+                .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .hoverWash(Capsule())
+        .controlHint(help, wash: false)
+    }
+}
+
+struct PaneToolbarDivider: View {
+    var body: some View {
+        Rectangle().fill(Theme.hair).frame(width: 0.5, height: 14).accessibilityHidden(true)
     }
 }
 
@@ -79,6 +135,8 @@ struct SkillDetail: View {
     @State private var showingDrift = false
     @State private var driftChanges: [FileChange]?
     @State private var driftWhitespaceOnly: Bool?
+    @State private var health: [HealthFinding]?
+    @State private var explainSubject: ExplainRequest.Subject?
 
     var body: some View {
         if let group = model.detailGroup(named: name, in: item) {
@@ -86,6 +144,7 @@ struct SkillDetail: View {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
                         content(group, scrollTo: { id in proxy.scrollTo(id, anchor: .top) })
+                            .onPreferenceChange(ExplainSubjectKey.self) { explainSubject = $0 }
                             .padding(EdgeInsets(top: 44, leading: 40, bottom: 0, trailing: 40))
                             .opacity(appeared ? 1 : 0)
                             .offset(y: appeared ? 0 : 6)
@@ -104,6 +163,12 @@ struct SkillDetail: View {
                 TopFade(visible: scrolled)
                 topButtons(group)
                     .padding(.top, 14).padding(.trailing, 16)
+            }
+            // Checked again after every scan, so a file added or changed meanwhile shows up.
+            .task(id: "\(model.shownCopy(of: group)?.entryPath ?? "")|\(model.shownCopy(of: group)?.contentHash ?? "")|\(model.lastScan?.timeIntervalSince1970 ?? 0)") {
+                guard let copy = model.shownCopy(of: group) else { health = []; return }
+                let result = await Task.detached(priority: .utility) { SkillHealth.check(copy) }.value
+                if !Task.isCancelled { health = result }
             }
             .task(id: group.issues.contains(.drifted)) {
                 guard group.issues.contains(.drifted) else { driftWhitespaceOnly = nil; return }
@@ -127,61 +192,81 @@ struct SkillDetail: View {
     // MARK: Top buttons
 
     private func topButtons(_ group: SkillGroup) -> some View {
-        HStack(spacing: 8) {
-            IconCircleButton(systemImage: "folder", help: L("在 Finder 顯示")) {
-                if let copy = group.distinctCopies.first {
+        PaneToolbar {
+            PaneToolbarButton(systemImage: "folder", help: L("在 Finder 顯示")) {
+                if let copy = model.shownCopy(of: group) {
                     NSWorkspace.shared.selectFile(copy.skillFile ?? copy.entryPath, inFileViewerRootedAtPath: "")
                 }
             }
-            Menu {
-                moreMenu(group)
-            } label: {
-                Image(systemName: "ellipsis").font(.system(size: 13))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.visible)
-            .frame(width: 46, height: 32)
-            .background(Capsule().fill(Theme.card).shadow(color: .black.opacity(0.06), radius: 4, y: 1)
-                .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 0.5)))
-            .hoverWash(Capsule())
-            .controlHint(L("更多動作"))
+            PaneToolbarDivider()
+            PaneToolbarMenu(help: L("更多動作")) { moreMenu(group) }
         }
     }
 
+    /// Grouped by what the action is for: look, organize, then manage.
     @ViewBuilder
     private func moreMenu(_ group: SkillGroup) -> some View {
-        Button(model.isPinned(group.name) ? L("取消釘選") : L("釘選")) {
-            withAnimation(Theme.spring) { model.setPinned(group.name, !model.isPinned(group.name)) }
+        Section {
+            Button { model.previewedSkill = (group.name, item) } label: {
+                Label(L("快速查看"), systemImage: "eye")
+            }
+            if let url = sourceURL(group.managementEntry) {
+                Button { NSWorkspace.shared.open(url) } label: { Label(L("開啟來源網頁"), systemImage: "safari") }
+            }
+            if differingPair(group) != nil {
+                Button { compare(group) } label: { Label(L("比較兩份副本"), systemImage: "rectangle.split.2x1") }
+            }
+            if let subject = explainSubject {
+                if let waiting = model.explanation(for: subject, status: .waiting) {
+                    Button { model.cancelExplanation(waiting) } label: { Label(L("取消等待 agent 回覆"), systemImage: "xmark.circle") }
+                } else {
+                    Button { model.askForExplanation(subject) } label: { Label(L("取得 agent 說明"), systemImage: "text.bubble") }
+                }
+            }
+            Button {
+                model.activitySearch = ""
+                model.activitySkill = group.name
+                model.selection = .activity
+            } label: { Label(L("查看紀錄"), systemImage: "clock.arrow.circlepath") }
         }
-        Button("快速查看（空白鍵）") { model.previewURL = model.previewFile(for: group.name, in: item) }
-        if let url = sourceURL(group.managementEntry) { Button("開啟來源網頁") { NSWorkspace.shared.open(url) } }
-        if differingPair(group) != nil { Button("比較兩份副本") { compare(group) } }
-        Menu("標籤") { TagMenuItems(names: [group.name]) }
-        if group.managementEntry?.source.hasPrefix("github:") == true {
-            Button("匯出清單給朋友…") { model.exportSet([group], suggestedName: group.name) }
-        }
-        Button("查看這個 skill 的紀錄") {
-            model.activitySearch = ""
-            model.activitySkill = group.name
-            model.selection = .activity
-        }
-        let project = group.projectOwner?.project
-        if let entry = group.managementEntry, entry.remoteURL != nil, entry.linkedPath == nil,
-           project == nil || model.projects.contains(where: { $0.id == project?.id }) {
-            let n = group.name
-            Button(entry.pinned ? L("取消固定版本（恢復檢查更新）") : L("固定目前版本（不再檢查更新）")) {
-                model.propose { $0.planPin(n, pinned: !entry.pinned, project: project) }
+        Divider()
+        Section {
+            let pinned = model.isPinned(group.name)
+            Button {
+                withAnimation(Theme.spring) { model.setPinned(group.name, !pinned) }
+            } label: { Label(pinned ? L("取消釘選") : L("釘選"), systemImage: pinned ? "pin.slash" : "pin") }
+            Menu { TagMenuItems(names: [group.name]) } label: { Label(L("標籤"), systemImage: "tag") }
+            let project = group.projectOwner?.project
+            if let entry = group.managementEntry, entry.remoteURL != nil, entry.linkedPath == nil,
+               project == nil || model.projects.contains(where: { $0.id == project?.id }) {
+                let n = group.name
+                Button {
+                    model.propose { $0.planPin(n, pinned: !entry.pinned, project: project) }
+                } label: {
+                    Label(entry.pinned ? L("恢復檢查更新") : L("固定目前版本"), systemImage: entry.pinned ? "lock.open" : "lock")
+                }
+            }
+            if group.managementEntry?.source.hasPrefix("github:") == true {
+                Button { model.exportSet([group], suggestedName: group.name) } label: {
+                    Label(L("匯出分享清單…"), systemImage: "square.and.arrow.up")
+                }
             }
         }
         Divider()
         if !item.isProject, model.isManaged(group.name) {
-            Button("移除…", role: .destructive) { let n = group.name; model.propose { $0.planRemove(n) } }
+            Button(role: .destructive) { let n = group.name; model.propose { $0.planRemove(n) } } label: {
+                Label(L("移除…"), systemImage: "trash")
+            }
         } else if model.adoptBlock(group, in: item) == nil {
-            Button("納入 Tackroom 管理…") { let g = group; model.propose { $0.planAdopt(g) } }
+            Button { let g = group; model.propose { $0.planAdopt(g) } } label: {
+                Label(L("納入 Tackroom 管理…"), systemImage: "tray.and.arrow.down")
+            }
         }
         if case .project(let pid) = item, let current = model.project(pid), let project = group.projectOwner?.project,
            Paths.realpath(current.path) == Paths.realpath(project.path) {
-            Button("從此專案移除…", role: .destructive) { let n = group.name; model.propose { $0.planProjectRemove(n, project: project) } }
+            Button(role: .destructive) { let n = group.name; model.propose { $0.planProjectRemove(n, project: project) } } label: {
+                Label(L("從此專案移除…"), systemImage: "trash")
+            }
         }
     }
 
@@ -189,21 +274,15 @@ struct SkillDetail: View {
 
     @ViewBuilder
     private func content(_ group: SkillGroup, scrollTo: @escaping (String) -> Void) -> some View {
-        let style = model.tagStyle(for: group.name)
         let entry = group.managementEntry
         let copy = model.shownCopy(of: group)
 
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                // The tags themselves sit under the description; here only the kind.
-                HStack(spacing: 5) {
-                    PathIcon(d: style.icon, size: 10, lineWidth: 2.2)
-                    Text(L("Skill")).font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(style.color)
-                .padding(.horizontal, 7).frame(height: 20)
-                .background(RoundedRectangle(cornerRadius: 6).fill(style.color.opacity(0.12)))
-                Text(scopeText(group, entry: entry)).font(.system(size: 12)).foregroundStyle(Theme.ink2)
+            // One plain line, no badges: management state first, with the list's check mark.
+            HStack(spacing: 0) {
+                if !group.isHarnessOwned { ManageBadge(managed: entry != nil) }
+                Text((group.isHarnessOwned ? "" : " · ") + scopeText(group, entry: entry))
+                    .font(.system(size: 12)).foregroundStyle(Theme.ink2)
             }
 
             Text(group.name)
@@ -221,25 +300,23 @@ struct SkillDetail: View {
                 .textSelection(.enabled)
                 .padding(.top, 10)
 
-            SkillExplanation(group: group)
-                .padding(.top, 14)
-
-            SkillTagRow(name: group.name)
-                .padding(.top, 14)
+            SkillExplanation(group: group) {
+                SkillTagRow(name: group.name)
+            }
+            .padding(.top, 14)
 
             notices(group)
+            healthNotice
             driftComparison(group)
             comparison(group)
 
-            label(L("使用的 agent"), icon: "rectangle.on.rectangle", tint: TagStyle.accent("blue"),
-                  trailing: L("\(group.activeHarnessIDs.count) 個使用中"))
+            label(L("使用的 agent"), icon: "rectangle.on.rectangle", tint: TagStyle.accent("blue")).id("agents")
             agentCard(group)
 
-            HealthSection(copy: copy)
-
             label(L("內容"), icon: "doc.text", tint: TagStyle.accent("orange")).id("content")
-            SkillDocument(folder: copy?.isFlatFile == true ? nil : copy?.resolvedPath, entryFile: copy?.skillFile,
-                          scrollTo: scrollTo)
+            SkillDocument(copyPath: copy?.entryPath, folder: copy?.isFlatFile == true ? nil : copy?.resolvedPath,
+                          entryFile: copy?.skillFile, scrollTo: scrollTo)
+                .id(copy?.entryPath)
 
             label(L("資訊"), icon: "doc.plaintext", tint: TagStyle.accent("teal"))
             skillCard(group, entry: entry, copy: copy)
@@ -324,7 +401,7 @@ struct SkillDetail: View {
                 Button("忽略", action: dismiss)
                     .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
                     .font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
-                    .controlHint(L("不再提醒；情況有變化時會重新出現"))
+                    .controlHint(L("不再提醒；狀況變更時會重新顯示"), wash: false)
             }
             if let second = n.secondary {
                 Button(second.title, action: second.run)
@@ -359,11 +436,11 @@ struct SkillDetail: View {
             let text: String
             switch update.local {
             case .none: text = high ? L("新版有高風險的改動。") : L("\(update.fromCommit ?? L("本機版")) → \(update.toCommit)")
-            case .edited: text = L("上游有新版本，你也改過這個 skill。")
-            case .unknown: text = L("上游的版本與你的不同。")
+            case .edited: text = L("上游有新版本，且此 skill 已在本機修改。")
+            case .unknown: text = L("上游版本與本機版本不同。")
             }
             out.append(Notice(head: L("有新版本"), text: text, red: high, action: (L("查看更新"), { model.selection = .updates; model.selectUpdate(update) }),
-                              why: update.local == .unknown ? L("Tackroom 找不到你的版本對應上游的哪一版，所以無法分辨差異是你改的還是作者改的。") : nil))
+                              why: update.local == .unknown ? L("無法判定本機版本對應的上游版本，因此無法區分差異來自本機修改或作者更新。") : nil))
         }
         for issue in model.openIssues(group) {
             let quiet = { withAnimation(Theme.ease) { model.setDismissed(group, issue, true) } }
@@ -380,7 +457,7 @@ struct SkillDetail: View {
                                   text: driftWhitespaceOnly == true ? L("只有空格或換行不同。") : L("檔案與上次記錄的內容不同。"),
                                   action: (L("保留修改…"), { model.propose { $0.planAcceptDrift(n) } }),
                                   secondary: (showingDrift ? L("收起修改") : L("查看修改"), { toggleDrift(group) }),
-                                  why: L("檔案內容與 Tackroom 上次記錄的不同，可能由你或某個 agent 修改。保留：記為你的版本，之後上游更新時會分開顯示你的修改和作者的修改。不想要：在比較下方選「還原」。")))
+                                  why: L("檔案內容與 Tackroom 上次記錄的不同，可能由使用者或 agent 修改。選擇「保留」會記為本機版本，日後上游更新時將分別列出本機修改與作者修改；若要捨棄，請在比較下方選擇「還原」。")))
             case .duplicate(let id):
                 let loaded = group.placements.filter { $0.harnessID == id && $0.state.isActive }
                 let sameContent = Set(loaded.map { $0.copy.contentHash ?? $0.copy.entryPath }).count < loaded.count
@@ -397,11 +474,11 @@ struct SkillDetail: View {
             case .unused:
                 let entry = model.lock.skills[group.name]
                 let changes = (entry?.harnesses ?? []).map { ToggleChange(name: group.name, harness: $0, on: false) }
-                let advice = entry == nil ? L("納入管理後可以一鍵關掉，之後隨時再打開。") : L("可以先對所有 agent 關掉，隨時再打開。")
-                out.append(Notice(head: L("最近 30 天沒用過"),
+                let advice = entry == nil ? L("納入管理後可一次關閉，日後隨時重新開啟。") : L("可對所有 agent 關閉，日後隨時重新開啟。")
+                out.append(Notice(head: L("最近 30 天未使用"),
                                   neutral: true,
-                                  action: changes.isEmpty ? nil : (L("先全部關掉…"), { let c = changes; model.propose { $0.planToggleMany(c, title: L("關閉沒在用的 \(group.name)")) } }),
-                                  why: advice + "\n\n" + L("Tackroom 只能從 Claude Code 和 Codex 的對話紀錄判斷有沒有用過（只數名字）；其他 agent 看不到紀錄，所以不會這樣標示。開著的 skill 每次對話都會佔用一點空間。"),
+                                  action: changes.isEmpty ? nil : (L("全部關閉…"), { let c = changes; model.propose { $0.planToggleMany(c, title: L("關閉未使用的 \(group.name)")) } }),
+                                  why: advice + "\n\n" + L("Tackroom 僅能從 Claude Code 與 Codex 的對話紀錄判斷是否使用（僅統計名稱）；其他 agent 無法取得紀錄，因此不會顯示此標示。開啟中的 skill 每次對話都會佔用部分上下文空間。"),
                                   dismiss: quiet))
             case .problem(let text):
                 out.append(Notice(head: L("格式有誤"), text: text,
@@ -414,14 +491,42 @@ struct SkillDetail: View {
             } else {
                 out.append(Notice(head: L("尚未納入 Tackroom 管理"), neutral: true,
                                   action: (L("納入管理…"), { let g = group; model.propose { $0.planAdopt(g) } }),
-                                  why: L("納入管理後，可為各 agent 開關，也會檢查更新。")))
+                                  why: L("納入管理後，可為各 agent 開關並檢查更新。")))
             }
         }
         if group.isOffEverywhere, out.isEmpty {
             out.append(Notice(head: L("目前沒有 agent 使用"), text: L("檔案仍保存在 Tackroom。"), neutral: true,
-                              why: L("在下方打開任一個 agent 即可恢復。")))
+                              why: L("於下方開啟任一 agent 即可恢復。")))
         }
         return out
+    }
+
+    /// Health findings join the other notices at the top; nothing shows when all is well.
+    @ViewBuilder
+    private var healthNotice: some View {
+        if let health, !health.isEmpty {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "stethoscope")
+                    .font(.system(size: 13)).foregroundStyle(Theme.amber)
+                    .frame(width: 28, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.amber.opacity(0.13)))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("健檢有 \(health.count) 項建議")).font(.system(size: 12.5, weight: .semibold))
+                        .hint(L("檢查可能導致 agent 略過或誤用此 skill 的問題，以及分享前需留意的檔案。僅讀取，不會修改。"))
+                    ForEach(health) { f in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Circle().fill(Theme.amber).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                            Text(f.text).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
+            .card()
+            .padding(.top, 8)
+        }
     }
 
     // MARK: Agents card
@@ -431,81 +536,112 @@ struct SkillDetail: View {
         let managed = group.managementEntry != nil
         let adapters = model.installedAdapters
         return VStack(alignment: .leading, spacing: 0) {
-        VStack(spacing: 0) {
-            ForEach(Array(adapters.enumerated()), id: \.element.id) { index, adapter in
-                let placements = group.placements.filter { $0.harnessID == adapter.id }
-                let active = placements.first { $0.state.isActive }
-                let readOnly = projectScope || group.projectOwner != nil || adapter.writeDir == nil
-                let usesGlobalSwitch = managed && !readOnly
-                let globalSwitch: GlobalSkillSwitch? = usesGlobalSwitch ? GlobalSkillSwitch(
-                    configured: group.managementEntry?.harnesses.contains(adapter.id) == true,
-                    stored: model.storedCopies[group.name] != nil,
-                    foundInGlobalScan: model.globalResults.first { $0.adapter.id == adapter.id }?.placements
-                        .contains { $0.copy.name == group.name }
-                ) : nil
-                let isOn = usesGlobalSwitch ? globalSwitch == .on
-                    : active != nil || placements.contains { $0.state == .runtimeCandidate }
-                // Switched off here, yet loaded through a folder another agent's switch fills.
-                let via = managed && !isOn ? active.flatMap { p in
-                    model.adapters.first { other in
-                        other.id != adapter.id && other.writeDir.map { dir in
-                            let d = Paths.expand(dir)
-                            return (Paths.realpath(d) ?? d) == (Paths.realpath(p.rootPath) ?? p.rootPath)
-                        } == true
-                    }
-                } : nil
-                let key = group.name + adapter.id
-                HStack(spacing: 12) {
-                    AgentLogo(adapter: adapter, size: 22)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(adapter.name).font(.system(size: 13, weight: .medium))
-                        let configOff = isOn && active == nil && placements.contains { $0.state == .disabledInConfig }
-                        Text(globalSwitch == .missingEntrance ? L("未掃描到全域入口，開啟可重新建立")
-                             : configOff ? L("已在 \(adapter.name) 自己的設定中關閉，Tackroom 不會改動設定檔") : via.map { L("經由 \($0.name) 的資料夾使用中") }
-                             ?? active.map { (projectScope ? model.copyStatus($0) + " · " : "") + Paths.abbreviate($0.copy.entryPath) } ?? placements.first.map { Words.shortState($0) } ?? (managed ? L("未開啟") : L("未安裝")))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(Theme.ink3)
-                            .lineLimit(1).truncationMode(.head)
-                    }
-                    Spacer(minLength: 6)
-                    if readOnly || !managed {
-                        HStack(spacing: 4) {
-                            Image(systemName: "lock").font(.system(size: 9))
-                            Text(shaking == key ? (readOnly ? L("唯讀") : L("請先納入管理")) : (readOnly ? L("唯讀") : L("未管理")))
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(shaking == key ? Theme.amber : Theme.ink3)
-                        .padding(.trailing, 10)
-                    }
-                    BrandSwitch(isOn: isOn, readOnly: readOnly || !managed, label: adapter.name) {
-                        if readOnly || !managed {
-                            shaking = key
-                            withAnimation(.easeInOut(duration: 0.36)) { shakeCount += 1 }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { if shaking == key { shaking = nil } }
-                        } else {
-                            model.toggle(group.name, harness: adapter.id, on: !isOn, in: item)
-                        }
-                    }
-                    .modifier(Shake(amount: shaking == key ? shakeCount : 0))
-                    .disabled(model.isWriting)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 8)], spacing: 8) {
+                ForEach(adapters, id: \.id) { adapter in
+                    agentTile(group, adapter: adapter, managed: managed, projectScope: projectScope)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 46)
-                .overlay(alignment: .top) { if index > 0 { Theme.line.frame(height: 0.5) } }
+            }
+            readOnlyNote(adapters)
+        }
+    }
+
+    /// One agent as a tile: lit when the skill is on for it, quiet when off.
+    /// The path and the reason for a lock live in the hover hint, not on the tile.
+    @ViewBuilder
+    private func agentTile(_ group: SkillGroup, adapter: HarnessAdapter, managed: Bool, projectScope: Bool) -> some View {
+        let placements = group.placements.filter { $0.harnessID == adapter.id }
+        let active = placements.first { $0.state.isActive }
+        let readOnly = projectScope || group.projectOwner != nil || adapter.writeDir == nil
+        let usesGlobalSwitch = managed && !readOnly
+        let globalSwitch: GlobalSkillSwitch? = usesGlobalSwitch ? GlobalSkillSwitch(
+            configured: group.managementEntry?.harnesses.contains(adapter.id) == true,
+            stored: model.storedCopies[group.name] != nil,
+            foundInGlobalScan: model.globalResults.first { $0.adapter.id == adapter.id }?.placements
+                .contains { $0.copy.name == group.name }
+        ) : nil
+        let isOn = usesGlobalSwitch ? globalSwitch == .on
+            : active != nil || placements.contains { $0.state == .runtimeCandidate }
+        let via = managed && !isOn ? active.flatMap { p in
+            model.adapters.first { other in
+                other.id != adapter.id && other.writeDir.map { dir in
+                    let d = Paths.expand(dir)
+                    return (Paths.realpath(d) ?? d) == (Paths.realpath(p.rootPath) ?? p.rootPath)
+                } == true
+            }
+        } : nil
+        let configOff = isOn && active == nil && placements.contains { $0.state == .disabledInConfig }
+        let locked = readOnly || !managed
+        let key = group.name + adapter.id
+        // Only states worth a second line get one; plain on and off do not.
+        let note: String? = globalSwitch == .missingEntrance ? L("入口遺失")
+            : configOff ? L("在 \(adapter.name) 設定中關閉")
+            : via.map { L("經由 \($0.name)") }
+            ?? (shaking == key ? (readOnly ? L("唯讀") : L("請先納入管理")) : nil)
+        let path = active.map { (projectScope ? model.copyStatus($0) + " · " : "") + Paths.abbreviate($0.copy.entryPath) }
+        let detail = [path ?? (placements.first.map { Words.shortState($0) } ?? (managed ? L("未開啟") : L("未安裝"))),
+                      globalSwitch == .missingEntrance ? L("未掃描到全域入口，開啟可重新建立") : nil,
+                      configOff ? L("已在 \(adapter.name) 自己的設定中關閉，Tackroom 不會改動設定檔") : nil,
+                      via.map { L("經由 \($0.name) 的資料夾使用中") },
+                      readOnly ? L("唯讀") : (!managed ? L("納入管理後才能在這裡開關") : nil)]
+            .compactMap { $0 }.joined(separator: "\n")
+        let lit = isOn || via != nil
+        HStack(spacing: 10) {
+            AgentLogo(adapter: adapter, size: 22)
+                .saturation(lit ? 1 : 0)
+                .opacity(lit ? 1 : 0.55)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(adapter.name).font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(lit ? Theme.ink : Theme.ink2)
+                    .lineLimit(1)
+                if let note {
+                    Text(note).font(.system(size: 10.5))
+                        .foregroundStyle(shaking == key ? Theme.amber : Theme.ink3)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if locked {
+                Image(systemName: "lock.fill").font(.system(size: 10))
+                    .foregroundStyle(shaking == key ? Theme.amber : Theme.ink3)
+                    .modifier(Shake(amount: shaking == key ? shakeCount : 0))
+                    .accessibilityLabel(readOnly ? L("唯讀") : L("未管理"))
+            } else {
+                // The whole tile is the button; the switch only shows the state.
+                BrandSwitch(isOn: isOn, label: adapter.name) {}
+                    .allowsHitTesting(false)
+                    .opacity(model.isWriting ? 0.5 : 1)
             }
         }
-        .card()
-        readOnlyNote(adapters)
+        .padding(.leading, 12).padding(.trailing, 12)
+        .frame(height: 50)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            shape.fill(lit ? Theme.card : Color.clear)
+                .shadow(color: .black.opacity(lit ? 0.04 : 0), radius: 3, y: 1)
+                .overlay(shape.strokeBorder(lit ? Theme.brand.opacity(0.28) : Theme.hair,
+                                            style: StrokeStyle(lineWidth: lit ? 1 : 0.8, dash: via != nil ? [3, 3] : [])))
         }
+        .contentShape(Rectangle())
+        .hint(detail, wash: false)
+        .onTapGesture {
+            if locked {
+                shaking = key
+                withAnimation(.easeInOut(duration: 0.36)) { shakeCount += 1 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { if shaking == key { shaking = nil } }
+            } else if !model.isWriting {
+                model.toggle(group.name, harness: adapter.id, on: !isOn, in: item)
+            }
+        }
+        .animation(Theme.ease, value: lit)
     }
 
     @ViewBuilder
     private func readOnlyNote(_ adapters: [HarnessAdapter]) -> some View {
         let names = adapters.filter { $0.writeDir == nil }.map(\.name)
         if !names.isEmpty {
-            Text(L("Tackroom 目前只能查看 \(names.joined(separator: L("、")))"))
+            Text(L("Tackroom 目前僅能檢視 \(names.joined(separator: L("、")))"))
                 .font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
-                .hint(L("Tackroom 只會寫入已經實際測試過的 agent 資料夾。這些 agent 的資料夾還沒有在 Mac 上測試過，所以只顯示、不修改。"))
+                .hint(L("Tackroom 僅寫入已實際驗證的 agent 資料夾。這些 agent 的資料夾尚未在 Mac 上驗證，因此僅顯示、不修改。"))
                 .padding(.top, 6).padding(.horizontal, 4)
         }
     }
@@ -530,9 +666,13 @@ struct SkillDetail: View {
                 if group.projectOwner == nil, let line = model.upstreamLine(group.name) {
                     ruled(L("更新"), line.text, color: line.tone)
                 }
-                ruled(L("對話空間"), model.contextCharacters(of: group).map {
-                    $0 == 0 ? L("僅限指定，不佔空間") : L("每次對話大約 \($0.formatted()) 字元")
-                } ?? L("沒有開啟，不佔空間"))
+                ruled(L("上下文用量"), model.contextCharacters(of: group).map {
+                    $0 == 0 ? L("僅限指定，不佔用") : L("每次對話大約 \($0.formatted()) 字元")
+                } ?? L("未開啟，不佔用"))
+                if let health {
+                    ruled(L("健檢"), health.isEmpty ? L("沒有發現問題") : L("\(health.count) 項建議"),
+                          color: health.isEmpty ? Theme.green : Theme.amber)
+                }
                 ruled(L("最後更新"), model.updatedDate(of: group).map { $0.formatted(date: .long, time: .omitted) } ?? "—")
                 if let entry, let date = ISO8601DateFormatter().date(from: entry.installedAt) {
                     ruled(L("納入管理"), date.formatted(date: .long, time: .omitted))
@@ -569,14 +709,11 @@ struct SkillDetail: View {
     private func scopeText(_ group: SkillGroup, entry: LockEntry?) -> String {
         var parts: [String] = []
         if let entry {
-            parts.append(L("由 Tackroom 管理"))
             parts.append(entry.source.hasPrefix("github:") ? "GitHub" : entry.linkedPath != nil ? L("自訂資料夾")
                          : entry.remoteURL != nil ? "git" : L("本機建立"))
-            if entry.hasLocalEdits == true { parts.append(L("含你的修改")) }
+            if entry.hasLocalEdits == true { parts.append(L("含本機修改")) }
         } else if group.isHarnessOwned {
             parts.append(L("隨 agent 附帶"))
-        } else {
-            parts.append(L("未管理"))
         }
         parts.append(group.projectOwner?.project.name ?? (group.hasProjectCopy ? L("專案") : L("全域")))
         if group.distinctCopies.count > 1 { parts.append(L("\(group.distinctCopies.count) 份副本")) }
@@ -696,8 +833,8 @@ struct SkillDetail: View {
                         HStack(spacing: 8) {
                             Spacer()
                             let g = group
-                            PillButton(title: L("都改用 \(users(of: pair.a, in: group))那份…")) { model.propose { $0.planUseOneCopy(g, keepPath: a) } }
-                            PillButton(title: L("都改用 \(users(of: pair.b, in: group))那份…")) { model.propose { $0.planUseOneCopy(g, keepPath: b) } }
+                            PillButton(title: L("統一使用 \(users(of: pair.a, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(g, keepPath: a) } }
+                            PillButton(title: L("統一使用 \(users(of: pair.b, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(g, keepPath: b) } }
                         }
                         .padding(.top, 4)
                     }
@@ -708,5 +845,23 @@ struct SkillDetail: View {
             }
             .transition(.opacity.combined(with: .offset(y: -8)))
         }
+    }
+}
+
+
+/// 「已管理」 or 「未管理」 with the same check mark as the list, as plain text.
+struct ManageBadge: View {
+    let managed: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if managed { ManagedMark(size: 11) } else {
+                Circle().strokeBorder(Theme.ink3, style: StrokeStyle(lineWidth: 1, dash: [2, 1.6])).frame(width: 10.5, height: 10.5)
+            }
+            Text(managed ? L("已管理") : L("未管理")).font(.system(size: 12, weight: .semibold))
+        }
+        .foregroundStyle(managed ? Theme.green : Theme.ink2)
+        .hint(managed ? L("由 Tackroom 保管：可為各 agent 開關、檢查上游更新，並偵測與還原外部修改。")
+              : L("Tackroom 僅顯示，不會修改，也不檢查更新。"), wash: false)
     }
 }

@@ -1,13 +1,25 @@
 import Foundation
 
 public enum Paths {
+    /// Scope file services to a model's home without modifying process environment.
+    @TaskLocal public static var scopedHome: URL?
+
     /// The home folder. `TACKROOM_HOME` points everything at a stand-in home,
     /// so the whole app can be tried without touching real skills.
     public static var home: URL {
-        if let override = ProcessInfo.processInfo.environment["TACKROOM_HOME"], !override.isEmpty {
-            return URL(fileURLWithPath: override, isDirectory: true)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
+        scopedHome ?? standInHome() ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    static func standInHome(in environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        guard let override = environment["TACKROOM_HOME"], !override.isEmpty else { return nil }
+        return URL(fileURLWithPath: override, isDirectory: true)
+    }
+
+    static func isStandInHome(_ directory: URL) -> Bool {
+        if standInHome() != nil { return true }
+        let configured = FileManager.default.homeDirectoryForCurrentUser
+        return (realpath(directory.path) ?? directory.standardizedFileURL.path)
+            != (realpath(configured.path) ?? configured.standardizedFileURL.path)
     }
 
     /// Expands a leading `~`.
@@ -30,6 +42,13 @@ public enum Paths {
         guard let resolved = Darwin.realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
+    }
+
+    static func resolveAllowingMissing(_ url: URL) -> URL {
+        if let path = realpath(url.path) { return URL(fileURLWithPath: path) }
+        let parent = url.deletingLastPathComponent()
+        guard parent.path != url.path else { return url.standardizedFileURL }
+        return resolveAllowingMissing(parent).appendingPathComponent(url.lastPathComponent)
     }
 
     /// Expands `*` path segments (one folder level each); other paths come back as is.

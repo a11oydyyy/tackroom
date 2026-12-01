@@ -87,6 +87,7 @@ extension AppModel {
     }
 
     func showSkill(_ name: String) {
+        recordInteraction()
         searchText = ""
         listFilter = .all
         manageFilter = .all

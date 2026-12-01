@@ -13,13 +13,13 @@ public enum NewSkill {
         if !allowed || name.hasPrefix("-") || name.hasSuffix("-") || name.contains("--") {
             return L("名稱只能用小寫英文字母、數字和單一的連字號（-），例如 meeting-notes。")
         }
-        if taken.contains(name) { return L("已經有叫「\(name)」的 skill。") }
+        if taken.contains(name) { return L("已有名為「\(name)」的 skill。") }
         return nil
     }
 
     public static func descriptionProblem(_ text: String) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty { return L("請寫一句用途：做什麼、什麼時候用。") }
+        if t.isEmpty { return L("請填寫用途：說明功能與使用時機。") }
         if t.count > 1024 { return L("用途最多 1,024 個字元。") }
         return nil
     }
@@ -119,7 +119,7 @@ extension SkillSet {
                 found.append(skill)
                 origins[skill.path] = SkillOrigin(source: fetched.source, commit: fetched.commit)
                 if let theirs = item.commit, !fetched.commit.hasPrefix(theirs), !theirs.hasPrefix(fetched.commit) {
-                    notes.append(L("\(item.name)：對方用的是 \(theirs) 版，這裡會裝最新的 \(fetched.commit) 版"))
+                    notes.append(L("\(item.name)：對方使用 \(theirs) 版，此處將安裝最新的 \(fetched.commit) 版"))
                 }
             }
         }
@@ -283,7 +283,7 @@ extension Operations {
     /// is its own History entry, undone on its own (a file made here is
     /// taken away again).
     public func planSyncDocs(_ sync: DocSync, home: URL = Paths.home) -> Plan {
-        let title = L("讓指令文件跟上 \((sync.primary as NSString).lastPathComponent)")
+        let title = L("依 \((sync.primary as NSString).lastPathComponent) 同步指令文件")
         func blocked(_ why: String) -> Plan {
             Plan(title: title, op: .setting(name: ""), actor: actor, preview: [], steps: [], blocker: why)
         }
@@ -332,6 +332,6 @@ extension Operations {
                                        text: old == nil ? L("建立 \(short(full))") : L("以主要文件取代 \(name) 目前的 \(lines) 行（可在紀錄裡恢復）")))
         }
         return Plan(title: title, op: .setting(name: ""), actor: actor, preview: preview, steps: checks + steps,
-                    blocker: steps.isEmpty ? L("其他文件已經和主要文件相同。") : nil)
+                    blocker: steps.isEmpty ? L("其他文件已與主要文件一致。") : nil)
     }
 }

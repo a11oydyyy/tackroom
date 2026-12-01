@@ -178,6 +178,13 @@ public struct Git: Sendable {
         process.arguments = ["-C", directory.path, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
                              "-c", "protocol.ext.allow=never"] + args
         var env = ProcessInfo.processInfo.environment
+        for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+                    "GIT_QUARANTINE_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE",
+                    "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE"] {
+            env.removeValue(forKey: key)
+        }
+        // Callers can supply a fresh temporary index for export or hashing.
         env["GIT_LFS_SKIP_SMUDGE"] = "1"
         for (k, v) in extra { env[k] = v }
         if processTimeout != nil && !offline {

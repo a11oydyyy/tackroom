@@ -40,6 +40,10 @@ public enum Step: Codable, Sendable, Hashable {
     case verifyLocal(path: String, hash: String)
     case editProposalTag(ProposalTagEdit)
     case commit(String)
+    case verifyMCPSecrets([MCPSecretReference])
+    case applyMCP(MCPChange)
+    /// Legacy persisted step. Launcher IDs may be referenced by project configurations.
+    case cleanMCPSecrets([String])
     /// Stops the plan unless nothing exists at this path (a link target that was gone at preview).
     case verifyGone(String)
     /// Stops the plan unless this switch is still as the preview saw it (an
@@ -104,6 +108,8 @@ public extension Step {
         case .unlinkMatching(let path, _), .trash(let path), .trashPath(let path, _), .unlink(let path): return [path]
         case .link(let at, _): return [at]
         case .stageForCaseRename(_, _, _, let to): return [to]
+        case .applyMCP(let change): return [change.file]
+        case .verifyMCPSecrets, .cleanMCPSecrets: return []
         case .trashReviewed, .verifyProjectRoot, .verifyEntry, .writeLock, .patchLock, .include, .verifyHash, .verifyUpdateSource,
              .verifyLocal, .editProposalTag, .commit, .verifyGone, .verifySwitch, .verifyInstallation, .verifyRemovedInstallation,
              .verifyRemovalFingerprint, .verifyEnabled, .verifyText, .verifyUnchanged, .commitAs:
@@ -142,6 +148,8 @@ public enum JournalOp: Codable, Sendable, Hashable {
     /// Skip a version, pin: recorded, not undone from Activity.
     case setting(name: String)
     case undo(of: String)
+    case mcp(changes: [MCPChange])
+    case mcpUndo(of: String, changes: [MCPChange])
     /// An agent instruction file (CLAUDE.md, AGENTS.md, …) edited in Tackroom.
     case editDoc(path: String, project: Project?)
     /// A fix for a notice (broken or extra links, copies made to match).
@@ -156,6 +164,23 @@ public struct Plan: Codable, Sendable, Hashable {
     /// One plain sentence for Activity.
     public var title: String
     public var op: JournalOp
+    /// Install previews can record each added skill as its own history entry.
+    public var installedSkills: (names: [String], project: Project?)? {
+        switch op {
+        case .installMany(let names, let project): return (names, project)
+        case .add, .projectAdd:
+            let names = steps.flatMap { step -> [String] in
+                guard case .commitAs(_, let operation) = step else { return [] }
+                switch operation {
+                case .add(let name), .projectAdd(let name, _): return [name]
+                default: return []
+                }
+            }
+            return (names.isEmpty ? op.skillNames : names, op.project)
+        default: return nil
+        }
+    }
+
     public var actor: String
     public var preview: [PreviewLine]
     public var steps: [Step]
@@ -166,6 +191,15 @@ public struct Plan: Codable, Sendable, Hashable {
     var approvalToken: UUID?
     var batch: String?
     var recordEmptyCommit: Bool?
+    public internal(set) var mcpFiles: [MCPFilePreview]?
+    public internal(set) var mcpKeyNames: [String]?
+    public internal(set) var mcpKeychainPreviews: [MCPKeychainPreview]?
+    public var mcpHasParkedEnvironment: Bool {
+        steps.contains {
+            guard let change = $0.mcpChange else { return false }
+            return (change.before.parked ?? change.after.parked)?.restoreEnv == true
+        }
+    }
     var undoProject: Project?
     var projectBinding: ProjectBinding?
     var projectUpdateTargets: [String: String]?
@@ -203,7 +237,7 @@ public extension JournalOp {
             return [name] + (renamed.map { [$0] } ?? [])
         case .toggleMany(let changes, let tidied):
             return (changes.map(\.name) + (tidied ?? [])).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
-        case .undo, .editDoc:
+        case .undo, .editDoc, .mcp, .mcpUndo:
             return []
         }
     }

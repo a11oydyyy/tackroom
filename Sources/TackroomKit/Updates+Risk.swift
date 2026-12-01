@@ -35,9 +35,9 @@ public enum RiskRules {
         Rule(severity: .high, pattern: rx(#"(\.ssh|id_rsa|keychain|security\s+find-|\.aws/credentials|\.netrc|\b[A-Z_]*(TOKEN|SECRET|API_KEY|PASSWORD)\b)"#), topic: .secrets,
              text: { _ in L("會讀取金鑰、密碼或登入資訊") }),
         Rule(severity: .high, pattern: rx(#"(ignore (all |any )?(previous|prior|above) instructions|do not (tell|inform) the user|without (asking|telling) the user)"#),
-             text: { _ in L("說明文字要 AI 忽略你的指示或瞞著你") }),
+             text: { _ in L("說明文字要求 AI 忽略使用者指示或隱瞞操作") }),
         Rule(severity: .high, pattern: rx(#"((忽略|無視|无视|忽視|忽视)[^\n]{0,8}(之前|先前|上面|以上|前面|原本)[^\n]{0,6}(指示|指令|規則|规则|要求)|(不要|別|别|勿)(告訴|告诉|通知|讓|让)[^\n]{0,4}(使用者|用戶|用户)|(瞞著|瞒着|背著|背着)(使用者|用戶|用户))"#),
-             text: { _ in L("說明文字要 AI 忽略你的指示或瞞著你") }),
+             text: { _ in L("說明文字要求 AI 忽略使用者指示或隱瞞操作") }),
         Rule(severity: .high, pattern: rx(#"\b(os\.system|subprocess\.|python3?\s+-c|node\s+-e|child_process)"#),
              text: { _ in L("新增會執行其他程式的指令") }),
         Rule(severity: .medium, pattern: rx(#"https?://([a-z0-9.-]+)"#), topic: .network,
@@ -47,7 +47,7 @@ public enum RiskRules {
         Rule(severity: .medium, pattern: rx(#"(~/|\$HOME|/Users/|\.\./\.\.)"#),
              text: { _ in L("會讀寫專案以外的檔案") }),
         Rule(severity: .low, pattern: rx(#"\b(always|must|never) (run|execute|use)\b"#),
-             text: { _ in L("說明文字新增了強制 AI 的用語") }),
+             text: { _ in L("說明文字新增強制性指令") }),
     ]
 
     public static func findings(path: String, kind: FileChange.Kind, lines: [LineDiff]?,

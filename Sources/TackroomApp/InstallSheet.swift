@@ -46,7 +46,7 @@ struct InstallSheet: View {
                 }
                 dropZone
                 HStack(spacing: 4) {
-                    Text("想自己寫一個？").font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                    Text("自行建立 skill").font(.system(size: 12)).foregroundStyle(Theme.ink2)
                     Button("建立新 skill…") { close(); DispatchQueue.main.async { model.showingCreate = true } }
                         .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.brand)
                 }
@@ -77,7 +77,7 @@ struct InstallSheet: View {
                                             Text(skill.description).font(.system(size: 11.5)).foregroundStyle(Theme.ink2).lineLimit(1)
                                         }
                                         Spacer(minLength: 6)
-                                        Text(risk == .high ? L("有高風險") : risk == .medium ? L("要注意") : L("沒有發現風險"))
+                                        Text(risk == .high ? L("有高風險") : risk == .medium ? L("需留意") : L("沒有發現風險"))
                                             .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(risk == .high ? Theme.red : risk == .medium ? Theme.amber : Theme.green)
                                             .padding(.horizontal, 8).frame(height: 20)
@@ -108,7 +108,7 @@ struct InstallSheet: View {
                         }
 
                         HStack(spacing: 10) {
-                            Text("裝到").font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                            Text("安裝至").font(.system(size: 12)).foregroundStyle(Theme.ink2)
                             Picker("", selection: $target) {
                                 // A list from a friend installs globally.
                                 Text("全域").tag(UUID?.none)
@@ -118,7 +118,7 @@ struct InstallSheet: View {
                             }
                             .labelsHidden().fixedSize()
                             .disabled(!origins.isEmpty)
-                            Text("給").font(.system(size: 12)).foregroundStyle(Theme.ink2).padding(.leading, 6)
+                            Text("套用於").font(.system(size: 12)).foregroundStyle(Theme.ink2).padding(.leading, 6)
                             ForEach(choosableAgents) { adapter in
                                 Button {
                                     if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }

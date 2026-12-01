@@ -120,7 +120,7 @@ extension Operations {
         }
         let readers = sharedReaders(of: agent).joined(separator: L("、"))
         if !steps.isEmpty && !readers.isEmpty {
-            preview.append(PreviewLine(kind: .warning, text: on ? L("\(readers) 也會讀到這一份") : L("\(readers) 也會讀不到這一份")))
+            preview.append(PreviewLine(kind: .warning, text: on ? L("\(readers) 也會讀取此份") : L("\(readers) 也將無法讀取此份")))
         }
         lock.skills[name] = entry
         steps += [.patchLock(base: original, new: lock), .commit(title)]

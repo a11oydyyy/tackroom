@@ -5,6 +5,13 @@ import TackroomKit
 
 nonisolated(unsafe) var args = Array(CommandLine.arguments.dropFirst())
 
+// The launcher accepts no common flags or executable arguments.
+if args.starts(with: ["mcp", "run"]) {
+    guard args.count == 3 else { fail(L("用法：tackroom mcp run <id>")) }
+    do { try MCPLauncher.run(args[2]) }
+    catch { fail(MCPLauncher.errorMessage(error)) }
+}
+
 // Text language: TACKROOM_LANG (zh-Hant, zh-Hans, en), else the language chosen
 // in the app, else macOS's. Set before any text is looked up.
 do {
@@ -351,7 +358,7 @@ case "usage":
     let counts = UsageCounter.count(names: names, cache: UsageCounter.defaultCacheURL)
     if json { printJSON(counts) } else {
         for (name, n) in counts.sorted(by: { $0.value > $1.value }) { print("\(n)  \(name)") }
-        if counts.isEmpty { print(L("最近 30 天沒有找到使用紀錄")) }
+        if counts.isEmpty { print(L("最近 30 天沒有使用紀錄")) }
     }
 
 case "roots":

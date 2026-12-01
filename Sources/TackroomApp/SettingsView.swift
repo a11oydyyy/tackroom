@@ -28,7 +28,7 @@ struct SettingsView: View {
                 }
             } header: {
                 Text(L("Agent 資料夾"))
-                    .hint(L("只有把 agent 裝在非預設位置時才需要更改。更改後 Tackroom 改從新資料夾讀取與寫入；舊資料夾裡的檔案不會被搬動或刪除。"))
+                    .hint(L("僅在 agent 安裝於非預設位置時才需更改。更改後 Tackroom 將從新資料夾讀取與寫入；舊資料夾中的檔案不會被搬移或刪除。"))
             }
             Section {
                 CLIInstallRow()
@@ -65,7 +65,7 @@ struct CLIInstallRow: View {
             }
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
             if bundled == nil {
-                Text("從 build/Tackroom.app 打開時才能安裝。").font(.caption).foregroundStyle(.secondary)
+                Text("須從 build/Tackroom.app 開啟才能安裝。").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -80,7 +80,7 @@ struct CLIInstallRow: View {
                 try fm.removeItem(atPath: linkPath)
             }
             guard !fm.fileExists(atPath: linkPath) else {
-                message = L("~/.local/bin/tackroom 已經是別的檔案，沒有覆蓋。")
+                message = L("~/.local/bin/tackroom 已存在其他檔案，未覆寫。")
                 return
             }
             try fm.createSymbolicLink(atPath: linkPath, withDestinationPath: bundled)

@@ -73,7 +73,7 @@ extension Operations {
         }
         let readers = Set(writable.filter { harnesses.contains($0.id) }.flatMap { sharedReaders(of: $0, besides: harnesses) })
         if !found.isEmpty && !readers.isEmpty {
-            preview.append(PreviewLine(kind: .warning, text: L("\(readers.sorted().joined(separator: L("、"))) 也會讀到這一份")))
+            preview.append(PreviewLine(kind: .warning, text: L("\(readers.sorted().joined(separator: L("、"))) 也會讀取此份")))
         }
         let names = found.map(\.name).joined(separator: L("、"))
         let title = L("安裝 \(names)")

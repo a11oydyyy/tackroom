@@ -25,7 +25,7 @@ Tackroom is a native macOS app for [Agent Skills](https://agentskills.io) (folde
 - **Undo.** Every change is a git commit and can be put back from History.
 - **Agent requests.** Agents can look skills up and *propose* changes with the `tackroom` command line or the local MCP server, one at a time or several on one card; nothing changes until you agree in the app. An agent can also explain a skill or an update in plain words, shown next to Tackroom's own risk check.
 - **Create and share.** Write a new skill in the app, export a skill list for a friend to install with a preview, and optionally keep `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` alike.
-- **Also:** a read-only overview of MCP servers (recognizable secret values are hidden), your instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) with in-app editing, tags, and frequently used skills counted from conversation logs (names only; can be turned off).
+- **Also:** an MCP overview with user-scope switches and batch adding for Claude Code and Codex, your instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) with in-app editing, tags, and frequently used skills counted from conversation logs (names only; can be turned off).
 - **Languages:** 繁體中文, 简体中文 and English.
 
 ## Supported agents
@@ -67,7 +67,7 @@ Optional: in **Settings › Agent command line tool**, install `tackroom` into `
 
 Set the local MCP server command to the absolute path of `Tackroom.app/Contents/Resources/tackroom`, with arguments `["mcp", "serve"]` (stdio). The tools are `list_skills`, `skill_status`, `read_skill`, `check_updates`, `list_activity`, `propose_change`, `propose_changes`, `list_proposals`, `list_explain_requests`, `get_explain_material`, and `submit_explanation`. `check_updates` compares cached versions that the app downloads every six hours. Agents can request an update when the managed skill has no local edits, request pinning or unpinning, and request adding or removing a tag. Use `propose_changes` for 2–20 related changes with a shared reason. It returns a batch ID and each proposal ID. The user reviews them on one card and chooses which items to approve. The agent can check each outcome by ID in `list_proposals`.
 
-Use **Ask agent to explain** in a skill's details or an update review, then paste the copied prompt into your connected agent. The agent reads the local material with `get_explain_material` and posts its answer with `submit_explanation`. Waiting requests are listed by `list_explain_requests` and expire after 24 hours. Explanations are for reference. Use Tackroom's risk check to decide whether to apply an update.
+Choose **Get Agent Explanation** in a skill's “⋯” menu or an update review, then paste the copied prompt into your connected agent. The agent reads the local material with `get_explain_material` and posts its answer with `submit_explanation`. Waiting requests are listed by `list_explain_requests` and expire after 24 hours. Explanations are for reference. Use Tackroom's risk check to decide whether to apply an update.
 
 The sender shown on a request is the name the agent's MCP client reports when it connects (shown as "claims to be…", since it cannot be verified). To set it yourself, add the environment variable `TACKROOM_AGENT=<agent id>` (for example `codex` or `claude-code`) to the server entry; it wins over the reported name. Without a `project`, `list_skills`, `skill_status`, and `read_skill` also look at the folder the agent started the server in.
 
@@ -75,7 +75,8 @@ The sender shown on a request is the name the agent's MCP client reports when it
 
 - Nothing is changed until you confirm a preview that lists every file it will touch.
 - Removed folders go to the Trash; managed copies live in a git repository, so History can undo any change.
-- Tackroom only adds or removes **links** in agent folders. It never edits an agent's settings files.
+- For skills, Tackroom adds or removes **links** in agent folders. It changes user-scope MCP settings in Claude Code and Codex only after you review and confirm the plan. Recognized MCP secrets added through Tackroom go to the macOS Keychain. Other agents, project MCP settings and plugin MCP settings are read-only.
+- macOS may request Keychain access again after an app update. If an MCP server using the Tackroom launcher fails to start, unlock the login Keychain and use Keychain Access to review the Tackroom MCP item’s access for the updated launcher at `~/.tackroom/bin/tackroom`.
 - Agents can only propose changes; you approve them in the app.
 - Network access is limited to fetching skills you install and checking their upstream for updates.
 
@@ -115,10 +116,12 @@ Tackroom 是 macOS 原生 app，管理 [Agent Skills](https://agentskills.io)（
 
 > **早期預覽版（0.2）。** 作者每天在用，但仍可能有不完善的地方。重要資料請先備份，確認任何變更前請看過 Tackroom 列出的預覽。
 
-**功能**：總覽各 agent 載入的 skill 與問題（副本不同、重複載入、捷徑失效）；納入管理後為各 agent 開關；從 GitHub、資料夾或 .zip 安裝（全域或單一專案），安裝前檢查風險；每 6 小時檢查上游更新，分開顯示作者的變更與你的修改，可合併；發現 Tackroom 以外的修改；每次變更都記在「紀錄」，可以恢復；agent 可透過命令列或本機 MCP 送出請求（可一次送多項），你同意才執行，也可請 agent 用白話解釋 skill 或更新；可在 app 內寫新 skill、匯出 skill 清單給朋友、讓 CLAUDE.md／AGENTS.md／GEMINI.md 保持一致；另有 MCP 唯讀總覽（認得出的金鑰會隱藏）、指令文件編輯、標籤、常用 skill（只數名字，可關閉）；介面支援繁體中文、简体中文、English。
+**功能**：總覽各 agent 載入的 skill 與問題（副本不同、重複載入、捷徑失效）；納入管理後為各 agent 開關；從 GitHub、資料夾或 .zip 安裝（全域或單一專案），安裝前檢查風險；每 6 小時檢查上游更新，分開顯示作者的變更與你的修改，可合併；發現 Tackroom 以外的修改；每次變更都記在「紀錄」，可以恢復；agent 可透過命令列或本機 MCP 送出請求（可一次送多項），你同意才執行，也可請 agent 用白話解釋 skill 或更新；可在 app 內寫新 skill、匯出 skill 清單給朋友、讓 CLAUDE.md／AGENTS.md／GEMINI.md 保持一致；另有 MCP 總覽（可開關 Claude Code 和 Codex 的全域 MCP，也可一次加入兩者）、指令文件編輯、標籤、常用 skill（只數名字，可關閉）；介面支援繁體中文、简体中文、English。
 
 **建置**：需要 macOS 14 以上（Apple 晶片或 Intel）與 Xcode 16 以上。執行 `./scripts/build-app.sh` 後開啟 `build/Tackroom.app`。這個 app 目前還沒有經過 Apple 公證，第一次開啟時先試著打開一次，再到「系統設定 › 隱私權與安全性」按「強制打開」並確認（macOS 14 也可以在 app 上按右鍵選「打開」）。正式簽章與公證的步驟見 docs/RELEASING.md。MCP 請求顯示的送出者是 agent 連線時自己報的名字；也可以在 MCP 設定加環境變數 `TACKROOM_AGENT=<agent 代號>` 指定。
 
-**安全原則**：確認前不做任何變更；移除的檔案放進垃圾桶；保管區是 git repo，紀錄可以恢復；只在 agent 資料夾增刪捷徑，不改 agent 的設定檔；只有安裝 skill 和檢查更新時才會連網。
+**安全原則**：確認前不做任何變更；移除的檔案放進垃圾桶；保管區是 git repo，紀錄可以恢復；skill 透過增刪捷徑管理；Claude Code 和 Codex 的全域 MCP 設定只有在預覽並確認後才會寫入；透過 Tackroom 加入 MCP 時，偵測到的金鑰會存入 macOS 鑰匙圈；只有安裝 skill 和檢查更新時才會連網。
+
+更新 Tackroom 後，macOS 可能要求重新授權鑰匙圈。如果使用 Tackroom 啟動器的 MCP 無法啟動，請解鎖登入鑰匙圈，在「鑰匙圈存取」核對 Tackroom MCP 項目對更新後啟動器 `~/.tackroom/bin/tackroom` 的存取權。
 
 授權：MIT。

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1
+
+- Sort the skill list by name, date added, date modified or usage, in either direction, from the button next to search. Pinned skills stay on top.
+- After an install, the list scrolls to the new skills and lets them stand out for a moment while the rest steps back.
+- A fresh GitHub install can be compared with its upstream version right away, even offline. Update downloads check that a cached source still points at the address it was made for and only fetch the files needed.
+- Buttons in the floating bar and toolbars no longer show a second, square hover box.
+- MCP switches for Claude Code and Codex: turn a server on or off per agent, copy it to the other agent, or paste a new one and add it to both at once. One preview shows only the entry being changed; every change can be undone from History. Keys go to the macOS Keychain, and agents start keyed servers through `tackroom mcp run <id>`. Claude Code settings are changed only through its own command line.
+- Skill page: agents are shown as tiles that light up when the skill is on for them, with paths in the hover note; the health check joins the other notices and the Details card; 已管理 / 未管理 uses the same check mark as the list; more than five tags fold into “+N”.
+- One filter in the floating bar (全部 · 需留意 · 未管理 · 僅限指定) replaces the second row of filters above the list; the selection's color blends as it slides.
+- The folder and “⋯” actions sit in one small toolbar; the “⋯” menu is grouped with icons and includes 取得 agent 說明.
+- Interface text rewritten in a more formal tone throughout, in all three languages.
+- The sidebar list no longer scrolls under the window controls.
+- For contributors: AGENTS.md and an isolated test sandbox (`scripts/verify-tackroom.sh`, a verify-tackroom skill and step-by-step feature checks), contributed by KyoMio.
+
 ## 0.2.0 — second preview
 
 - Skills installed inside a project are checked for updates too, each project on its own in Updates.

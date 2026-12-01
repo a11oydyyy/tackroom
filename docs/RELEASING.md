@@ -35,7 +35,7 @@ Each release:
 ```bash
 TACKROOM_SIGN_ID="Developer ID Application: <Name> (<TEAMID>)" \
 TACKROOM_BUNDLE_ID=io.github.<user>.tackroom ./scripts/build-app.sh
-TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.0
+TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.1
 ```
 
 `notarize.sh` uploads the app, waits for Apple, staples the ticket, checks it

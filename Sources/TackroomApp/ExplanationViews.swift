@@ -61,7 +61,7 @@ extension AppModel {
                 try queue.cancel(id)
                 throw TackroomError.invalid(L("無法複製解釋提示。"))
             }
-            showToast(L("已複製，貼到你正在用的 agent（需已連上 Tackroom 的 MCP）"), plain: true)
+            showToast(L("已複製。請貼到正在使用的 agent（需已連接 Tackroom MCP）。"), plain: true)
         } catch { errorMessage = error.localizedDescription }
         refreshExplanations()
     }
@@ -84,9 +84,9 @@ extension ExplainRequest {
     var clipboardPrompt: String {
         switch kind {
         case .skill:
-            L("請用 Tackroom 的 MCP 回答 skill 解釋請求 \(id)。用白話說明它做什麼、會碰到哪些檔案或網路，以及有什麼要注意的。")
+            L("請使用 Tackroom 的 MCP 回覆 skill 說明請求 \(id)。以淺白文字說明其功能、會存取的檔案或網路，以及需注意的事項。")
         case .update:
-            L("請用 Tackroom 的 MCP 回答更新解釋請求 \(id)。用白話說明這次更新改了什麼、會碰到哪些檔案或網路，以及有什麼要注意的。")
+            L("請使用 Tackroom 的 MCP 回覆更新說明請求 \(id)。以淺白文字說明此次更新的變更、會存取的檔案或網路，以及需注意的事項。")
         }
     }
 }
@@ -94,11 +94,24 @@ extension ExplainRequest {
 struct ExplainControls: View {
     @Environment(AppModel.self) private var model
     let subject: ExplainRequest.Subject?
+    /// Only the pending state, for pages that ask from a menu.
+    var quiet = false
 
     var body: some View {
-        if let waiting = model.explanation(for: subject, status: .waiting) {
+        if quiet {
+            // Asked from the 「⋯」 menu; this line shows only while an answer is pending.
+            if let waiting = model.explanation(for: subject, status: .waiting) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 14, height: 14)
+                    Text(L("等待 agent 回覆…")).font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                    Button(L("取消")) { model.cancelExplanation(waiting) }
+                        .buttonStyle(HoverTint(radius: 8, hPad: 6, height: 22))
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink)
+                }
+            }
+        } else if let waiting = model.explanation(for: subject, status: .waiting) {
             HStack(spacing: 8) {
-                PillButton(title: L("等待 agent 回答…")) {}
+                PillButton(title: L("等待 agent 回覆…")) {}
                     .disabled(true)
                 Button(L("取消")) { model.cancelExplanation(waiting) }
                     .buttonStyle(.plain)
@@ -106,7 +119,7 @@ struct ExplainControls: View {
                     .foregroundStyle(Theme.ink2)
             }
         } else {
-            PillButton(title: L("請 agent 解釋")) {
+            PillButton(title: L("取得 agent 說明")) {
                 if let subject { model.askForExplanation(subject) }
             }
             .disabled(subject == nil)
@@ -120,9 +133,9 @@ struct AgentExplanationCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("Agent 的白話說明"))
+            Text(L("Agent 說明"))
                 .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2)
-                .hint(L("由 agent 撰寫，可能有錯，只供參考。實際內容以 Tackroom 的檢查與檔案為準。"))
+                .hint(L("由 agent 撰寫，僅供參考，內容可能有誤。請以 Tackroom 的檢查結果與實際檔案為準。"))
             if let answer = request.answer {
                 Text(verbatim: answer)
                     .font(.system(size: 13.5)).foregroundStyle(Theme.ink)
@@ -131,7 +144,7 @@ struct AgentExplanationCard: View {
             }
             if let agent = request.answeredBy, let date = request.answeredAt {
                 let time = date.formatted(date: .abbreviated, time: .shortened)
-                Text(L("自稱 \(model.adapter(agent)?.name ?? agent) · \(time)"))
+                Text(L("回報為 \(model.adapter(agent)?.name ?? agent) · \(time)"))
                     .font(.system(size: 11)).foregroundStyle(Theme.ink3)
             }
         }
@@ -142,9 +155,10 @@ struct AgentExplanationCard: View {
 }
 
 /// Refresh the binding when the shown copy changes or the watcher rescans it.
-struct SkillExplanation: View {
+struct SkillExplanation<Leading: View>: View {
     @Environment(AppModel.self) private var model
     let group: SkillGroup
+    @ViewBuilder var leading: Leading
     @State private var loaded: Binding?
     @State private var focusRevision = 0
 
@@ -165,11 +179,14 @@ struct SkillExplanation: View {
         let subject = loaded?.key == key ? loaded?.subject : nil
         let watchedPath = key.source?.path
         VStack(alignment: .leading, spacing: 10) {
-            ExplainControls(subject: subject)
+            leading
+            ExplainControls(subject: subject, quiet: true)
             if let request = model.explanation(for: subject, status: .answered) {
                 AgentExplanationCard(request: request)
             }
         }
+        // The 「⋯」 menu asks about this subject.
+        .preference(key: ExplainSubjectKey.self, value: subject)
         .onChange(of: watchedPath, initial: true) { _, path in
             model.explanationWatchedPath = path
             if model.hasScanned { model.startWatching(catchUp: false) }
@@ -193,5 +210,13 @@ struct SkillExplanation: View {
             guard !Task.isCancelled, let hash else { return }
             loaded = Binding(key: key, subject: .skill(name: name, source: source, hash: hash))
         }
+    }
+}
+
+
+struct ExplainSubjectKey: PreferenceKey {
+    static let defaultValue: ExplainRequest.Subject? = nil
+    static func reduce(value: inout ExplainRequest.Subject?, nextValue: () -> ExplainRequest.Subject?) {
+        value = value ?? nextValue()
     }
 }

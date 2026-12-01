@@ -60,7 +60,11 @@ extension Operations {
             upgradeDocSync(&pending)
             try pending.plan.withProjectAccess {
                 try upgradeProjectRemoval(&pending)
-                try run(pending, resuming: true)
+                do { try run(pending, resuming: true) }
+                catch {
+                    if pending.plan.mcpFiles != nil { throw TackroomError.conflict(mcpMessage(error)) }
+                    throw error
+                }
             }
             try? FileManager.default.removeItem(at: installInputs)
         }
@@ -111,7 +115,10 @@ extension Operations {
                     return
                 }
                 if archiveOnly { throw TackroomError.conflict(L("未完成的操作已變更，請重新查看。")) }
-                if let pending, case .projectUpdate(let name, let project, _, _, _) = pending.plan.op,
+                if let pending, pending.plan.mcpFiles != nil {
+                    do { try discardMCPPending(pending) }
+                    catch { throw TackroomError.conflict(mcpMessage(error)) }
+                } else if let pending, case .projectUpdate(let name, let project, _, _, _) = pending.plan.op,
                    let installation = pending.plan.projectUpdateInstallation,
                    pending.hasPublishedProjectSnapshot(store: store, project: project, name: name) {
                     _ = try saveProjectUpdateReceipt(pending.plan)

@@ -10,7 +10,12 @@ extension Operations {
         try execute(plan, validating: {})
     }
 
-    func execute(_ plan: Plan, validating: () throws -> Void) throws {
+    public func execute(_ plan: Plan, mcpLaunches: [String: MCPLaunch]) throws {
+        do { try execute(plan, mcpLaunches: mcpLaunches, validating: {}) }
+        catch { throw TackroomError.conflict(mcpMessage(error)) }
+    }
+
+    func execute(_ plan: Plan, mcpLaunches: [String: MCPLaunch] = [:], validating: () throws -> Void) throws {
         if let blocker = plan.blocker { throw TackroomError.invalid(blocker) }
         try withWriter {
             guard !FileManager.default.fileExists(atPath: pendingURL.path) else {
@@ -38,7 +43,20 @@ extension Operations {
                     if case .projectUpdate(_, let project, _, _, _) = plan.op,
                        try store.readAbandonedProjectUpdate(project, installation: plan.projectUpdateInstallation) != nil { throw FoundSkill.changed }
                     let bound = plan.isInstall || plan.steps.contains(where: \.publishesUpdate) ? try stageInstallInputs(plan) : plan
-                    try run(Pending(plan: bound, done: 0), resuming: false)
+                    let pending = Pending(plan: bound, done: 0)
+                    if !mcpLaunches.isEmpty {
+                        try preflight(pending, resuming: false, mcpLaunches: mcpLaunches)
+                        let references = pending.plan.steps.flatMap { step -> [MCPSecretReference] in
+                            if case .verifyMCPSecrets(let references) = step { return references }
+                            return []
+                        }
+                        for id in Set(references.map(\.id)).sorted() {
+                            if let launch = mcpLaunches[id] {
+                                try mcp.secrets.put(id, launch)
+                            }
+                        }
+                    }
+                    try run(pending, resuming: false)
                 }
             }
         }
@@ -92,7 +110,7 @@ extension Operations {
         verification: while pending.done < pending.plan.steps.count {
             switch pending.plan.steps[pending.done] {
             case .verifyLocal, .verifyHash, .verifyUpdateSource, .verifyEntry, .verifyProjectRoot, .verifyInstallation,
-                 .verifyRemovedInstallation, .verifyRemovalFingerprint, .verifyText:
+                 .verifyRemovedInstallation, .verifyRemovalFingerprint, .verifyText, .verifyMCPSecrets:
                 try perform(pending.plan.steps[pending.done], plan: pending.plan, at: pending.done, replay: false)
                 pending.done += 1
             default: break verification
@@ -116,7 +134,7 @@ extension Operations {
         try FileManager.default.removeItem(at: pendingURL)
     }
 
-    private func preflight(_ start: Pending, resuming: Bool) throws {
+    private func preflight(_ start: Pending, resuming: Bool, mcpLaunches: [String: MCPLaunch] = [:]) throws {
         // 批次中的後續步驟依賴前面預計寫入的版本，先在記憶體裡驗完整批。
         guard (0...start.plan.steps.count).contains(start.done) else {
             throw TackroomError.invalid(L("未完成的操作紀錄無法讀取。"))
@@ -127,6 +145,10 @@ extension Operations {
         }
         var projected = store.readLock()
         var projects: [Project: Lockfile] = [:]
+        if !resuming, case .mcpUndo(let original, let changes) = start.plan.op,
+           try !Activity.mcpUndoTransactions(of: original, store: store).isDisjoint(with: changes.map(\.transaction)) {
+            throw MCPWriteIssue.externalUndo
+        }
         var preparedTargets = Set<String>()
         var scheduledStaging = Set<String>()
         let installing = start.plan.isInstall
@@ -142,6 +164,9 @@ extension Operations {
                 }
             }
             switch step {
+            case .applyMCP(let change):
+                try mcp.check(change, replay: resuming && index == start.done)
+                try mcp.verifyDefinition(change, supplied: mcpLaunches)
             case .verifyRemovedInstallation, .verifyRemovalFingerprint:
                 try verifyRemovalProgress(step)
             case .patchLock(let base, let new, let project?):
@@ -194,6 +219,9 @@ extension Operations {
         if let notice = start.legacyUpdateNotice { throw TackroomError.conflict(notice) }
         for step in start.plan.steps.prefix(start.done) {
             switch step {
+            case .applyMCP(let change):
+                try mcp.check(change, replay: false, complete: true)
+                try mcp.verifyDefinition(change)
             case .publishUpdate(_, let target, _, let reviewed):
                 try checkReviewedFolder(target, expected: reviewed, mayAlreadyBeRemoved: false)
             case .verifyInstallation(let name, let id, let commit):
@@ -224,7 +252,7 @@ extension Operations {
     func applyPatch(base: Lockfile, new: Lockfile, to current: inout Lockfile, replay: Bool) throws {
         for name in Set(base.skills.keys).union(new.skills.keys) where base.skills[name] != new.skills[name] {
             guard current.skills[name] == base.skills[name] || (replay && current.skills[name] == new.skills[name]) else {
-                throw TackroomError.conflict(L("「\(name)」在你確認之前已被另一個操作改過。請重新操作一次。"))
+                throw TackroomError.conflict(L("「\(name)」在確認前已被另一項操作修改，請重新操作。"))
             }
             current.skills[name] = new.skills[name]
         }
@@ -302,9 +330,9 @@ extension Operations {
         try fm.copyItem(atPath: from, toPath: copy.path)
         if let reviewed, try Scanner.removalFingerprint(at: copy.path, forInstall: forInstall) != reviewed { throw FoundSkill.changed }
         if let previous { try checkReviewedFolder(to, expected: previous, mayAlreadyBeRemoved: false) }
-        let mode = previous == nil ? RENAME_EXCL : RENAME_SWAP
-        guard renamex_np(copy.path, to, UInt32(mode)) == 0 else {
-            let code = errno
+        let mode: AtomicRename = previous == nil ? .exclusive : .swap
+        let code = mode.move(copy.path, to: to)
+        guard code == 0 else {
             if code == EEXIST { throw TackroomError.conflict(L("安裝位置已存在：\(short(to))。請重新檢視。")) }
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
@@ -338,6 +366,13 @@ extension Operations {
         }
         try verifyPlanProjectLocation(plan)
         switch step {
+        case .verifyMCPSecrets(let references):
+            for reference in references { _ = try mcp.verify(reference) }
+        case .applyMCP(let change):
+            try mcp.apply(change, replay: replay)
+        case .cleanMCPSecrets:
+            // Earlier pending plans can still contain this step.
+            break
         case .ensureFlatDocument(let folder, let target):
             let parent = URL(fileURLWithPath: folder, isDirectory: true)
             let file = parent.appendingPathComponent("SKILL.md").path
@@ -464,7 +499,7 @@ extension Operations {
             try verifyRemovalProgress(step)
         case .verifyGone(let path):
             if FileManager.default.fileExists(atPath: path) {
-                throw TackroomError.conflict(L("預覽之後 \(short(path)) 又出現了，請重新檢視。"))
+                throw TackroomError.conflict(L("預覽後 \(short(path)) 再次出現，請重新檢視。"))
             }
         case .verifyUnchanged(let path, let hash):
             guard Scanner.hashFolder(path).0 == hash else {
@@ -529,7 +564,7 @@ extension Operations {
         store.relativePath(of: path)
     }
 
-    private func commit(_ title: String, op: JournalOp, actor: String, paths: [String],
+    func commit(_ title: String, op: JournalOp, actor: String, paths: [String],
                         batch: String?, tagEdit: Bool = false, allowEmpty: Bool = false) throws {
         let message = ActivityEntry.message(title: title, actor: actor, op: op, batch: batch)
         func commitWithoutFiles() throws {

@@ -3,7 +3,6 @@ import TackroomKit
 
 /// Shows exactly what a plan will change; nothing is written until 確認.
 struct PlanSheet: View {
-    @Environment(AppModel.self) private var model
     let plan: Plan
 
     var body: some View {
@@ -29,22 +28,38 @@ struct PlanSheet: View {
                         .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                 }
             }
-            HStack(spacing: 8) {
-                Spacer()
-                PillButton(title: L("取消")) { model.cancelProposal(plan) }
-                    .keyboardShortcut(.cancelAction)
-                if plan.blocker == nil {
-                    PillButton(title: L("確認"), primary: true) { model.confirmProposal(plan) }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(model.isWriting)
-                }
-            }
+            PlanConfirmationButtons(plan: plan)
         }
         .padding(22)
         .frame(width: 520)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card)
+        .planSheetSurface()
+    }
+}
+
+struct PlanConfirmationButtons: View {
+    @Environment(AppModel.self) private var model
+    let plan: Plan
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Spacer()
+            PillButton(title: L("取消")) { model.cancelProposal(plan) }
+                .keyboardShortcut(.cancelAction)
+            if plan.blocker == nil {
+                PillButton(title: L("確認"), primary: true) { model.confirmProposal(plan) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.isWriting)
+            }
+        }
+    }
+}
+
+extension View {
+    func planSheetSurface(_ fill: Color = Theme.card) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return background(shape.fill(fill)
             .shadow(color: .black.opacity(0.18), radius: 24, y: 12)
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hair, lineWidth: 0.5)))
+            .overlay(shape.strokeBorder(Theme.hair, lineWidth: 0.5)))
     }
 }
 

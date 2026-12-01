@@ -86,7 +86,7 @@ import Testing
         func pendingUndo() -> [ActivityEntry] { Activity.load(store: ops.store).filter { $0.batch == batch && $0.canUndo } }
         let installed = ops.store.skillDir("tk-up").appendingPathComponent("SKILL.md")
         let updated = try fixture.installedText()
-        let warning = PreviewLine(kind: .warning, text: L("更新之後又被改過的檔案會一起移到垃圾桶"))
+        let warning = PreviewLine(kind: .warning, text: L("更新後再次修改的檔案將一併移至垃圾桶"))
         if editedBeforeReview {
             try (updated + "First edit").write(to: installed, atomically: true, encoding: .utf8)
         }
@@ -120,7 +120,7 @@ import Testing
         }
         #expect(refusal("stale")?.contains("這個更新已經不在了") == true)
         try (before + Data("local edit".utf8)).write(to: installed)
-        #expect(refusal(candidate.newHash) == L("這個 skill 在本機有修改，要保留哪些需要你在「更新」頁自己決定。"))
+        #expect(refusal(candidate.newHash) == L("此 skill 有本機修改，需在「更新」頁決定保留內容。"))
         try before.write(to: installed)
         try ops.execute(ops.planPin("tk-up", pinned: true))
         #expect(refusal(candidate.newHash) == L("這個 skill 的版本已固定。"))

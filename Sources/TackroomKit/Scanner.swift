@@ -59,7 +59,7 @@ public enum SkillName {
         return "invalid-name-" + hex
     }
 
-    public static let problem = L("名稱含有不允許的字元（例如 / 或開頭的 .），為了安全不能安裝或納入管理。")
+    public static let problem = L("名稱含有不允許的字元（例如 / 或開頭的 .），基於安全考量無法安裝或納入管理。")
 }
 
 public enum Scanner {
@@ -184,7 +184,7 @@ public enum Scanner {
                              isFlatFile: flat, contentHash: nil, fileCount: 0, modelInvocable: true,
                              userInvocable: true, problem: nil)
         guard let text = header else {
-            copy.problem = L("SKILL.md 讀不到或不是文字檔")
+            copy.problem = L("無法讀取 SKILL.md，或其並非文字檔")
             return copy
         }
         guard let fm = Frontmatter.parse(text) else {
@@ -285,7 +285,7 @@ public enum Scanner {
                     guard !relative.isEmpty, !Differ.pointsOutside(target, from: relative),
                           let rootPath = Paths.realpath(path), let destination = Paths.realpath(url.path),
                           destination == rootPath || destination.hasPrefix(rootPath + "/") else {
-                        throw TackroomError.invalid(L("「\(url.lastPathComponent)」內有指向 skill 以外的捷徑（\(target)），為了安全不安裝。"))
+                        throw TackroomError.invalid(L("「\(url.lastPathComponent)」內有指向 skill 以外的捷徑（\(target)），基於安全考量不予安裝。"))
                     }
                 }
                 field(target)

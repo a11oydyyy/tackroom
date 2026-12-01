@@ -42,7 +42,7 @@ struct ProjectUpdateReview: Sendable, Hashable {
         snapshot = store.projectSnapshot(project, name).path
         try SkillReader.validateDirectory(at: snapshot, storeRoot: store.root)
         guard let snapshotHash = try Scanner.removalFingerprint(at: snapshot) else {
-            throw TackroomError.conflict(L("本機的檔案不見了"))
+            throw TackroomError.conflict(L("本機檔案已不存在"))
         }
         self.snapshotHash = snapshotHash
         copies = try paths.sorted().map { path in

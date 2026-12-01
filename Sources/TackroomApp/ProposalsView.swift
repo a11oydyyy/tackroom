@@ -26,8 +26,8 @@ struct ProposalsView: View {
             ?? visible.first
         HStack(spacing: 0) {
             ListColumn(strong: L("Agent 請求"), rest: pending.isEmpty ? L("目前沒有。") : L("\(model.pendingProposals.count) 個待處理。"),
-                       hint: L("Agent 要變更 skill 時會先送出請求，經你同意才執行。") + "\n\n"
-                           + L("例如你跟 Codex 說「幫我裝一個整理 PDF 的 skill」，它不會自己動手，而是送一張請求到這裡，你同意了才會改。要讓 agent 會送請求，到設定安裝「給 agent 用的命令列」。")) {
+                       hint: L("Agent 變更 skill 前會先送出請求，經同意後才執行。") + "\n\n"
+                           + L("例如要求 Codex 安裝某個 skill 時，Codex 不會直接修改，而是在此送出請求，經同意後才執行。若要讓 agent 能送出請求，請在「設定」安裝「Agent 命令列工具」。")) {
                 if !pending.isEmpty { GroupHeader(title: L("待處理"), n: model.pendingProposals.count) }
                 ForEach(pending) { row($0, selected: $0.id == current?.id) }
                 if !decided.isEmpty { GroupHeader(title: L("已處理"), n: decided.reduce(0) { $0 + $1.items.count }) }
@@ -41,7 +41,7 @@ struct ProposalsView: View {
                         ProposalReview(proposal: current.first).id(current.id + current.first.status.rawValue)
                     }
                 } else {
-                    EmptyDetail(title: L("沒有 agent 的請求"), hint: L("Agent 要變更 skill 時會先送出請求，經你同意才執行。"))
+                    EmptyDetail(title: L("沒有 agent 的請求"), hint: L("Agent 變更 skill 前會先送出請求，經同意後才執行。"))
                 }
             }
         }
@@ -84,7 +84,10 @@ struct ProposalsView: View {
                 .frame(height: 16).padding(.top, 3)
         }
         .opacity(group.pending ? 1 : 0.7)
-        .onTapGesture { withAnimation(Theme.spring) { selected = group.id } }
+        .onTapGesture {
+            model.recordInteraction()
+            withAnimation(Theme.spring) { selected = group.id }
+        }
     }
 
     private func batchStatus(_ items: [Proposal]) -> String {
@@ -195,12 +198,12 @@ struct ProposalReviewHeader: View {
 
     var body: some View {
         let name = proposalAgentName(proposal, model: model)
-        let agentName = proposal.agent == "agent" ? name : L("自稱 \(name)")
+        let agentName = proposal.agent == "agent" ? name : L("回報為 \(name)")
         HStack(spacing: 8) {
             if let adapter = model.adapter(proposal.agent) { AgentLogo(adapter: adapter, size: 20) }
             Text(L("\(agentName) 的請求 · ") + proposal.createdAt.formatted(date: .abbreviated, time: .shortened))
                 .font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                .hint(L("名稱是 agent 連線時自己報的，Tackroom 無法驗證。請以下方實際變更為準。"))
+                .hint(L("名稱由 agent 連線時自行提供，Tackroom 無法驗證。請以下方實際變更為準。"))
         }
     }
 }

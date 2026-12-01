@@ -5,6 +5,174 @@ import Testing
 
 @MainActor
 struct UpdateAndTagReviewTests {
+    @Test func navigatingWhileAnInstallWaitsForTheWriterKeepsTheNewPage() async throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let model = AppModel(home: sandbox.root, defaults: nil)
+        defer { model.changeTask?.cancel(); model.watcher = nil; model.usageTimer?.cancel() }
+        let legacyUsage = sandbox.url(".tackroom/cache/usage-v1.json")
+        try FileManager.default.createDirectory(at: legacyUsage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: legacyUsage)
+        model.updateTimerStarted = true
+        let name = "new-skill"
+        let source = sandbox.url(name)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try "---\nname: \(name)\ndescription: New skill\n---\nInstructions.\n"
+            .write(to: source.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let ops = model.operations
+        let plan = ops.planAdd(SkillFinder.find(in: source.path), harnesses: [], source: "local:")
+
+        try ops.withWriter {
+            model.run(plan)
+            #expect(model.isWriting)
+            model.selection = .activity
+            model.searchText = "keep this"
+            #expect(ops.store.readLock().skills[name] == nil)
+        }
+
+        let deadline = ContinuousClock.now + .seconds(10)
+        while (model.lastScan == nil || model.usageCompletedAt == nil) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(model.lastScan != nil)
+        try #require(model.usageCompletedAt != nil)
+        #expect(!FileManager.default.fileExists(atPath: legacyUsage.path))
+        #expect(model.lock.skills[name] != nil)
+        #expect(model.selection == .activity)
+        #expect(model.searchText == "keep this")
+        #expect(model.spotlight.isEmpty)
+    }
+
+    @Test func spotlightOpensTheGlobalCopyWhenAProjectHasTheSameName() async throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let agent = DefaultAdapters.claudeCode
+        let model = AppModel(home: sandbox.root, adapters: [agent], defaults: nil)
+        model.welcomeShown = false
+        let name = "same-name"
+        let project = Project(name: "sample", path: sandbox.url("sample").path)
+        let projectRoot = try #require(agent.projectRoots.first)
+        let projectCopy = sandbox.url("sample/skills/\(name)")
+        let storedCopy = model.operations.store.skillDir(name)
+        for (folder, description) in [(projectCopy, "Project copy"), (storedCopy, "Global copy")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "---\nname: \(name)\ndescription: \(description)\n---\nInstructions.\n"
+                .write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        }
+        let copy = try #require(Scanner.readEntry(projectCopy.path, name: name, acceptFlatMarkdown: false))
+        let placement = Placement(harnessID: agent.id, copy: copy, root: projectRoot,
+                                  rootPath: projectCopy.deletingLastPathComponent().path, state: .loaded, projectID: project.id)
+        model.projects = [project]
+        model.projectScans[project.id] = ProjectScan(access: .ok, results: [HarnessResult(adapter: agent, placements: [placement], roots: [])])
+        model.lock.skills[name] = LockEntry(source: "local:", contentHash: "test", harnesses: [])
+        model.storedCopies[name] = try #require(Scanner.readEntry(storedCopy.path, name: name, acceptFlatMarkdown: false))
+        model.selection = .project(project.id)
+        #expect(model.detailGroup(named: name, in: .project(project.id))?.description == "Project copy")
+
+        model.spotlightInstalled([name], projectNames: [], project: nil)
+
+        #expect(model.selection == .overview)
+        #expect(model.spotlight == [name])
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(model.selectedSkill == name)
+        #expect(model.detailGroup(named: name, in: .overview)?.description == "Global copy")
+    }
+
+    @Test func spotlightUsesTheInstalledCopyForDetailsPreviewAndExport() async throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let claude = DefaultAdapters.claudeCode
+        let codex = DefaultAdapters.codex
+        let model = AppModel(home: sandbox.root, adapters: [claude, codex], defaults: nil)
+        model.welcomeShown = false
+        let name = "lint"
+        let unmanaged = sandbox.url("claude/lint")
+        let installed = model.operations.store.skillDir(name)
+        for (folder, description) in [(unmanaged, "Claude original"), (installed, "Codex installed")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "---\nname: lint\ndescription: \(description)\n---\n\(description) instructions.\n"
+                .write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        }
+        let codexLink = sandbox.url("codex/lint")
+        try FileManager.default.createDirectory(at: codexLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: codexLink, withDestinationURL: installed)
+        model.globalResults = try [(claude, unmanaged), (codex, codexLink)].map { agent, folder in
+            let copy = try #require(Scanner.readEntry(folder.path, name: name, acceptFlatMarkdown: false))
+            let root = try #require(agent.globalRoots.first)
+            let placement = Placement(harnessID: agent.id, copy: copy, root: root,
+                                      rootPath: folder.deletingLastPathComponent().path, state: .loaded)
+            return HarnessResult(adapter: agent, placements: [placement], roots: [])
+        }
+        var entry = LockEntry(source: "local:", contentHash: "test", harnesses: [codex.id])
+        entry.installationID = UUID().uuidString
+        model.lock.skills[name] = entry
+        model.storedCopies[name] = try #require(model.operations.store.storedCopy(of: name, entry: entry))
+        let before = try #require(model.detailGroup(named: name, in: .overview))
+        let oldCopy = try #require(model.shownCopy(of: before))
+        #expect(oldCopy.description == "Claude original")
+        let guide = unmanaged.appendingPathComponent("guide.md")
+        try "Claude guide".write(to: guide, atomically: true, encoding: .utf8)
+        let opened = SkillDocument.OpenFile(copyPath: oldCopy.entryPath, path: guide.path)
+        let oldDocument = SkillDocument(copyPath: oldCopy.entryPath, folder: oldCopy.resolvedPath, entryFile: oldCopy.skillFile)
+        #expect(oldDocument.documentPath(openFile: opened) == guide.path)
+        model.previewedSkill = (name, .overview)
+        #expect(model.previewURL?.path == oldCopy.skillFile)
+
+        model.spotlightInstalled([name], projectNames: [], project: nil)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(model.selectedSkill == name)
+        let detail = try #require(model.detailGroup(named: name, in: .overview))
+        #expect(detail.description == "Codex installed")
+        let newCopy = try #require(model.shownCopy(of: detail))
+        #expect(newCopy.entryPath == installed.path)
+        let newDocument = SkillDocument(copyPath: newCopy.entryPath, folder: newCopy.resolvedPath, entryFile: newCopy.skillFile)
+        let documentPath = try #require(newDocument.documentPath(openFile: opened))
+        #expect((documentPath as NSString).lastPathComponent == "SKILL.md")
+        #expect(try String(contentsOfFile: documentPath, encoding: .utf8).contains("Codex installed instructions."))
+        let preview = try #require(model.previewURL)
+        #expect(try String(contentsOf: preview, encoding: .utf8).contains("Codex installed instructions."))
+
+        let source = try #require(model.exportSource(for: name, in: .overview))
+        let archive = try SkillExport.zip(source.path, name: name, recordedFile: source.recorded)
+        defer { try? FileManager.default.removeItem(at: archive.url.deletingLastPathComponent()) }
+        let unpacked = try SkillFinder.unzip(archive.url)
+        defer { try? FileManager.default.removeItem(at: unpacked) }
+        #expect(SkillFinder.find(in: unpacked.path).first?.description == "Codex installed")
+    }
+
+    @Test func usageRequiresACompletedReadableCountAndRetainsTheSavedSort() throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let agent = DefaultAdapters.codex
+        let model = AppModel(home: sandbox.root, adapters: [agent], defaults: nil)
+        let root = try #require(agent.globalRoots.first)
+        let folder = sandbox.url("metered")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "---\nname: metered\ndescription: Counted skill\n---\nInstructions.\n"
+            .write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let copy = try #require(Scanner.readEntry(folder.path, name: "metered", acceptFlatMarkdown: false))
+        let placement = Placement(harnessID: agent.id, copy: copy, root: root,
+                                  rootPath: sandbox.root.path, state: .loaded)
+        let group = SkillGroup(name: copy.name, description: copy.description, placements: [placement], issues: [])
+        model.skillSort = .usage
+        #expect(model.knownUsage(of: group) == nil)
+        model.usageCounted = [group.name]
+        #expect(model.knownUsage(of: group) == nil)
+        model.usageReadable = [agent.id]
+        #expect(model.knownUsage(of: group) == 0)
+        model.usage = [group.name: 2]
+        #expect(model.knownUsage(of: group) == 2)
+
+        model.usageCounting = false
+        #expect(model.knownUsage(of: group) == nil)
+        #expect(model.displayedSort == .smart)
+        #expect(model.skillSort == .usage)
+    }
+
     @Test func updateDetailHeaderNamesTheProjectAndAgentCount() {
         #expect(UpdateReview.ticketSummary(name: "sync-clean", project: "my-blog", agentCount: 1)
                 == "sync-clean · 專案 my-blog · 影響 1 個 agent")

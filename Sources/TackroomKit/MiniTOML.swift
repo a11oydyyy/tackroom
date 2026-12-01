@@ -23,10 +23,16 @@ public struct TOMLTable: Sendable {
     public var name: String
     public var isArrayItem: Bool
     public var values: [String: TOMLValue]
+    var sourceName: String? = nil
+    var sourceValues: [String: TOMLValue] = [:]
 }
 
 public enum MiniTOML {
     public static func parse(_ text: String) -> [TOMLTable] {
+        parse(text, preservingKeys: false)
+    }
+
+    static func parse(_ text: String, preservingKeys: Bool) -> [TOMLTable] {
         var tables: [TOMLTable] = [TOMLTable(name: "", isArrayItem: false, values: [:])]
         var lines = text.components(separatedBy: "\n")[...]
         while let rawLine = lines.popFirst() {
@@ -34,16 +40,17 @@ public enum MiniTOML {
             if line.isEmpty { continue }
             if line.hasPrefix("[[") && line.hasSuffix("]]") {
                 let name = String(line.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
-                tables.append(TOMLTable(name: unquoteKey(name), isArrayItem: true, values: [:]))
+                tables.append(TOMLTable(name: unquoteKey(name), isArrayItem: true, values: [:], sourceName: preservingKeys ? name : nil))
                 continue
             }
             if line.hasPrefix("[") && line.hasSuffix("]") {
                 let name = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-                tables.append(TOMLTable(name: unquoteKey(name), isArrayItem: false, values: [:]))
+                tables.append(TOMLTable(name: unquoteKey(name), isArrayItem: false, values: [:], sourceName: preservingKeys ? name : nil))
                 continue
             }
             guard let eq = line.firstIndex(of: "=") else { continue }
-            let key = unquoteKey(String(line[..<eq]).trimmingCharacters(in: .whitespaces))
+            let sourceKey = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+            let key = unquoteKey(sourceKey)
             var valueText = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
 
             // Multi-line strings and arrays: gather lines until they close.
@@ -61,6 +68,7 @@ public enum MiniTOML {
             }
             if let value = parseValue(valueText) {
                 tables[tables.count - 1].values[key] = value
+                if preservingKeys { tables[tables.count - 1].sourceValues[sourceKey] = value }
             }
         }
         return tables
@@ -141,7 +149,7 @@ public enum MiniTOML {
         return nil
     }
 
-    static func parseString(_ text: String) -> String? {
+    static func parseString(_ text: String, requireKnownEscapes: Bool = false) -> String? {
         if text.count >= 2, text.hasPrefix("\""), text.hasSuffix("\""), closingQuote(text) == text.index(before: text.endIndex) {
             var out = ""
             var escaped = false
@@ -153,12 +161,18 @@ public enum MiniTOML {
                     case "n": out.append("\n")
                     case "t": out.append("\t")
                     case "r": out.append("\r")
+                    case "\\", "\"": out.append(ch)
                     case "u", "U":
                         let n = ch == "u" ? 4 : 8
                         let hex = String(chars.prefix(n))
                         chars = chars.dropFirst(n)
-                        if let v = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(v) { out.unicodeScalars.append(scalar) }
-                    default: out.append(ch)   // \" and \\ and anything else: the character itself
+                        if let v = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(v),
+                           !requireKnownEscapes || hex.count == n {
+                            out.unicodeScalars.append(scalar)
+                        } else if requireKnownEscapes { return nil }
+                    default:
+                        if requireKnownEscapes { return nil }
+                        out.append(ch)
                     }
                 } else if ch == "\\" {
                     escaped = true
@@ -168,7 +182,8 @@ public enum MiniTOML {
             }
             return out
         }
-        if text.count >= 2, text.hasPrefix("'"), text.hasSuffix("'") {
+        if text.count >= 2, text.hasPrefix("'"), text.hasSuffix("'"),
+           !requireKnownEscapes || closingQuote(text) == text.index(before: text.endIndex) {
             return String(text.dropFirst().dropLast())
         }
         return nil

@@ -16,14 +16,15 @@ struct ContextBudgetCard: View {
             let widest = CGFloat(top.first?.characters ?? 1)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 2) {
-                    Text(L("對話空間")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink)
-                        .hint(L("每次對話開始時，agent 會把開著的 skill 名稱和說明交給 AI，這會佔用一點空間。這裡以字元數估算，實際用量依各 agent 的計算方式而不同；僅限指定的 skill、Plugin 與內建的不計入。"))
+                    Text(L("上下文用量")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink)
+                        .hint(L("每次對話開始時，agent 會將開啟中 skill 的名稱與說明提供給 AI，因而佔用上下文空間。此處以字元數估算，實際用量依各 agent 的計算方式而異；僅限指定的 skill、Plugin 與內建項目不計入。"))
                     Spacer()
                     Text("大約 \(budget.total.formatted()) 字元").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Theme.ink2)
                 }
                 VStack(spacing: 5) {
                     ForEach(Array(top.enumerated()), id: \.offset) { _, s in
                         Button {
+                            model.recordInteraction()
                             withAnimation(Theme.spring) {
                                 model.selectedSkills = []; model.selectedDoc = nil; model.selectedSkill = s.name
                             }
@@ -85,7 +86,7 @@ struct TagSwitchCard: View {
         let full = agents.filter { model.tagState(tag, agent: $0.id).on == total }
         return FoldHeader(icon: "switch.2", tint: TagStyle.accent("blue"), title: L("整組開關"),
                           subtitle: total < all ? L("只含已管理的 \(total) 個") : nil,
-                          info: L("對一個 agent 一次開啟或關閉這個標籤裡的所有 skill。會先顯示預覽；完成後在紀錄裡是一筆，可以一次恢復。還沒納入管理的 skill 會略過。"),
+                          info: L("對單一 agent 一次開啟或關閉此標籤中的所有 skill。執行前會先顯示預覽；完成後在紀錄中合併為一筆，可一次恢復。尚未納入管理的 skill 將略過。"),
                           open: $open) {
             if !open {
                 // Folded: which agents have the whole set on, at a glance.
@@ -95,7 +96,7 @@ struct TagSwitchCard: View {
                             .overlay(RoundedRectangle(cornerRadius: 16 * 0.28, style: .continuous).strokeBorder(Theme.card, lineWidth: 1.5))
                     }
                 }
-                .hint(full.isEmpty ? L("還沒有 agent 開著整組") : L("開著整組的 agent：") + full.map(\.name).joined(separator: L("、")))
+                .hint(full.isEmpty ? L("尚無 agent 開啟整組") : L("開著整組的 agent：") + full.map(\.name).joined(separator: L("、")))
             }
         }
     }
@@ -182,7 +183,7 @@ struct OnOffSegments: View {
                 .hoverWash(Capsule(), color: selected ? .clear : Theme.hover)
         }
         .buttonStyle(.plain)
-        .controlHint(selected ? nil : help)
+        .controlHint(selected ? nil : help, wash: false)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -245,7 +246,7 @@ struct HealthSection: View {
             HStack(spacing: 6) {
                 Image(systemName: "stethoscope").font(.system(size: 10)).foregroundStyle(Theme.green)
                 Text(L("健檢")).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2)
-                    .hint(L("檢查會讓 agent 略過或用錯這個 skill 的情況，以及分享前要留意的檔案。只讀取，不會修改。"))
+                    .hint(L("檢查可能導致 agent 略過或誤用此 skill 的問題，以及分享前需留意的檔案。僅讀取，不會修改。"))
                 Spacer()
                 if let findings {
                     Text(findings.isEmpty ? L("沒有發現問題") : L("\(findings.count) 項建議"))

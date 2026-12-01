@@ -121,6 +121,8 @@ struct MCPBox {
     }
 }
 
+private final class MCPTestBundleMarker: NSObject {}
+
 @Suite struct MCPTests {
     private typealias RPC = [String: Any]
 
@@ -133,11 +135,9 @@ struct MCPBox {
             .deletingLastPathComponent().deletingLastPathComponent()
         let process = Process()
         // The tackroom built alongside this test bundle (any configuration or scratch path).
-        let products = Bundle.allBundles.first { $0.bundlePath.hasSuffix(".xctest") }
-            .map { URL(fileURLWithPath: $0.bundlePath).deletingLastPathComponent() }
-        let built = products?.appendingPathComponent("tackroom")
-        process.executableURL = built.flatMap { FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil }
-            ?? root.appendingPathComponent(".build/debug/tackroom")
+        let built = Bundle(for: MCPTestBundleMarker.self).bundleURL.deletingLastPathComponent().appendingPathComponent("tackroom")
+        process.executableURL = FileManager.default.isExecutableFile(atPath: built.path)
+            ? built : root.appendingPathComponent(".build/debug/tackroom")
         process.arguments = arguments
         process.currentDirectoryURL = box.root
         process.environment = ProcessInfo.processInfo.environment.merging([
@@ -147,6 +147,147 @@ struct MCPBox {
         ]) { _, value in value }
         process.standardError = FileHandle.nullDevice
         return process
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func rewrittenURLIsRefusedBeforeFetch(warmCache: Bool, conditional: Bool) throws {
+        let t = try OpsBox()
+        let mirror = try Upstream(in: t.box)
+        let remote = "https://upstream.invalid/skills.git"
+        let plan = t.ops.planAdd(SkillFinder.find(in: mirror.dir.path), harnesses: [], source: "git:" + remote)
+        try t.ops.execute(plan)
+        let checker = UpdateChecker(store: t.ops.store, home: t.box.root)
+        let cache = checker.cacheDir(for: remote, ref: nil)
+        if warmCache {
+            try FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Git(directory: t.box.root).run(["clone", "-q", "--", mirror.url, cache.path])
+            try Git(directory: cache).run(["remote", "set-url", "origin", remote])
+        }
+
+        let config = t.box.path("gitconfig")
+        let trace = t.box.path("git-trace.log")
+        let git = Git(directory: t.box.root)
+        let rewrite = conditional ? t.box.path("rewrite.gitconfig") : config
+        try git.run(["config", "--file", rewrite, "url.\(mirror.url).insteadOf", remote])
+        if conditional {
+            let realRoot = try #require(Paths.realpath(t.box.root.path))
+            let cachePath = cache.path.replacingOccurrences(of: t.box.root.path, with: realRoot)
+            try git.run(["config", "--file", config, "includeIf.gitdir:\(cachePath)/.git.path", rewrite])
+        }
+        let process = command(["updates", "--json"], in: t.box)
+        process.environment?["GIT_CONFIG_GLOBAL"] = config
+        process.environment?["GIT_TRACE"] = trace
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        let rows = try #require(JSONSerialization.jsonObject(with: data) as? [RPC])
+        try #require(rows.count == 1)
+        #expect(rows.first?["status"] as? String == "failed")
+        let log = try String(contentsOfFile: trace, encoding: .utf8)
+        #expect(log.contains("git remote get-url origin"))
+        #expect(!log.contains("git fetch"))
+        #expect(!log.contains("git clone"))
+        #expect(!log.contains("git-upload-pack"))
+        #expect(FileManager.default.fileExists(atPath: cache.path) == warmCache)
+    }
+
+    @Test func cacheUsesOriginWithACustomCloneDefault() throws {
+        let t = try OpsBox()
+        let up = try Upstream(in: t.box)
+        try t.ops.execute(t.ops.planAdd(SkillFinder.find(in: up.dir.path), harnesses: [], source: "git:" + up.url))
+        let config = t.box.path("gitconfig")
+        try Git(directory: t.box.root).run(["config", "--file", config, "clone.defaultRemoteName", "upstream"])
+        for args in [["updates", "--json"], ["updates", "--no-fetch", "--json"]] {
+            let process = command(args, in: t.box)
+            process.environment?["GIT_CONFIG_GLOBAL"] = config
+            let output = Pipe()
+            process.standardOutput = output
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+            let rows = try #require(JSONSerialization.jsonObject(with: data) as? [RPC])
+            #expect(rows.first?["status"] as? String == "current")
+        }
+        let checker = UpdateChecker(store: t.ops.store, home: t.box.root)
+        let git = Git(directory: checker.cacheDir(for: up.url, ref: nil))
+        #expect(try git.run(["remote"]) == "origin\n")
+    }
+
+    @Test func cacheFetchAndStoreReadsIgnoreInheritedGitRepositoryPaths() throws {
+        let t = try OpsBox()
+        let up = try Upstream(in: t.box)
+        try t.ops.execute(t.ops.planAdd(SkillFinder.find(in: up.dir.path), harnesses: [], source: "git:" + up.url))
+        let checker = UpdateChecker(store: t.ops.store, home: t.box.root)
+        #expect(checker.run().scopedStatus[UpdateScopeKey(name: "tk-up", project: nil)] == .current)
+        let dev = t.box.root.appendingPathComponent("developer")
+        try Git(directory: t.box.root).run(["clone", "-q", "--", up.url, dev.path])
+        let developerGit = Git(directory: dev)
+        let gitDir = dev.appendingPathComponent(".git")
+        let before = try developerGit.run(["rev-parse", "HEAD"])
+        let branch = try developerGit.run(["symbolic-ref", "HEAD"])
+        let index = gitDir.appendingPathComponent("index")
+        let originalIndex = try Data(contentsOf: index)
+        try up.write("skills/tk-up/SKILL.md", "---\nname: tk-up\ndescription: v2\n---\nNew instructions.\n")
+        try up.commit("update skill")
+
+        for commandAndStatus in [("updates", "update"), ("activity", "")] {
+            let process = command([commandAndStatus.0, "--json"], in: t.box)
+            process.environment?.merge([
+                "GIT_DIR": gitDir.path, "GIT_WORK_TREE": dev.path, "GIT_COMMON_DIR": gitDir.path,
+                "GIT_INDEX_FILE": index.path, "GIT_OBJECT_DIRECTORY": gitDir.appendingPathComponent("objects").path,
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": gitDir.appendingPathComponent("objects").path,
+                "GIT_NAMESPACE": "unrelated", "GIT_CEILING_DIRECTORIES": t.box.root.path,
+            ]) { _, replacement in replacement }
+            let output = Pipe()
+            process.standardOutput = output
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+            let rows = try #require(JSONSerialization.jsonObject(with: data) as? [RPC])
+            if commandAndStatus.0 == "updates" {
+                #expect(rows.first?["status"] as? String == commandAndStatus.1)
+            } else {
+                #expect(rows.first?["title"] as? String == L("安裝 \("tk-up")"))
+            }
+        }
+        #expect(try developerGit.run(["rev-parse", "HEAD"]) == before)
+        #expect(try developerGit.run(["symbolic-ref", "HEAD"]) == branch)
+        #expect(try Data(contentsOf: index) == originalIndex)
+    }
+
+    @Test(arguments: [3, 160])
+    func partialCacheHydrationUsesOneFetchRegardlessOfFileCount(_ count: Int) throws {
+        let t = try OpsBox()
+        let up = try Upstream(in: t.box)
+        let git = Git(directory: up.dir)
+        try git.run(["config", "uploadpack.allowFilter", "true"])
+        try git.run(["config", "uploadpack.allowAnySHA1InWant", "true"])
+        for i in 0..<count {
+            try up.write("skills/tk-up/references/doc-\(i).md", "Unique document \(i)\n")
+        }
+        try up.commit("add docs")
+        try t.ops.execute(t.ops.planAdd(SkillFinder.find(in: up.dir.path), harnesses: [], source: "git:" + up.url))
+        let trace = t.box.path("git-trace.log")
+        let process = command(["updates", "--json"], in: t.box)
+        process.environment?["GIT_TRACE"] = trace
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        let rows = try #require(JSONSerialization.jsonObject(with: data) as? [RPC])
+        #expect(rows.first?["status"] as? String == "current")
+
+        let log = try String(contentsOfFile: trace, encoding: .utf8)
+        let fetches = log.split(separator: "\n").filter { $0.contains("built-in: git fetch ") }
+        #expect(fetches.count == 2)
+        #expect(fetches.filter { $0.contains("--stdin") }.count == 1)
     }
 
     @Test func cliAndMCPReportProjectUpdateRows() throws {

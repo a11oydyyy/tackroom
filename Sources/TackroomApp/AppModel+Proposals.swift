@@ -91,6 +91,7 @@ extension AppModel {
 
     func approveBatch(_ requests: [Proposal], selected: [String: Plan]) async {
         guard !selected.isEmpty, beginWrite(Array(selected.values)) else { return }
+        let interaction = interactionStamp
         let queue = proposalQueue
         let ops = operations
         let (current, error) = await Task.detached {
@@ -107,7 +108,8 @@ extension AppModel {
         }.value
         proposals = current
         isWriting = false
-        await refresh()
+        let approved = Set(current.filter { $0.status == .approved }.map(\.id))
+        await refreshAfterInstalling(requests.compactMap { approved.contains($0.id) ? selected[$0.id] : nil }, interaction: interaction)
         if let error { errorMessage = error }
         else { showToast(L("已同意所選請求")) }
     }
@@ -204,6 +206,7 @@ extension AppModel {
     }
 
     func selectUpdate(_ candidate: UpdateCandidate) {
+        recordInteraction()
         if case .found(let requested)? = updateRequest?.state, requested.id == candidate.id { return }
         updateRequest = nil
         updateSelection = candidate.key
@@ -219,14 +222,18 @@ extension AppModel {
     }
 
     func resumeInterrupted() {
+        let interaction = interactionStamp
+        let plan = interrupted
         interrupted = nil
         let ops = operations
         Task {
-            let result: Result<Void, Error> = await Task.detached {
+            let result: Result<Void, Error> = await detachedInHome {
                 do { try ops.resumePending(); return .success(()) } catch { return .failure(error) }
             }.value
-            if case .failure(let error) = result { errorMessage = error.localizedDescription }
-            await refresh()
+            switch result {
+            case .success: await refreshAfterInstalling([plan].compactMap { $0 }, interaction: interaction)
+            case .failure(let error): errorMessage = error.localizedDescription; await refresh()
+            }
         }
     }
 
@@ -234,8 +241,10 @@ extension AppModel {
         do {
             try operations.discardPending(archiveOnly: archiveOnly).get()
             let wasProjectUpdate = if case .projectUpdate = interrupted?.op { true } else { false }
+            let wasMCP = interrupted?.mcpFiles != nil
             interrupted = nil
             if wasProjectUpdate { checkUpdates(fetch: false) }
+            if wasMCP { Task { await refresh() } }
         } catch {
             errorMessage = error.localizedDescription
             recoveryDeferred = true
@@ -246,7 +255,8 @@ extension AppModel {
     /// The copy the detail pane shows (a project's own first), which Quick
     /// Look and dragging out use too, so what you read is what you share.
     func shownCopy(of group: SkillGroup) -> SkillCopy? {
-        group.placements.first(where: { $0.scope == .project && $0.state.isActive })?.copy
+        if let installed = spotlightInstallations[group.name], installed.matches(group) { return installed.copy }
+        return group.placements.first(where: { $0.scope == .project && $0.state.isActive })?.copy
             ?? group.placements.first(where: { $0.state.isActive })?.copy ?? group.distinctCopies.first
     }
 
@@ -262,7 +272,7 @@ extension AppModel {
     func exportSource(for name: String, in item: SidebarItem) -> (path: String, recorded: Bool)? {
         // The same group the detail pane reads, so the same copy is picked.
         guard let group = detailGroup(named: name, in: item), let copy = shownCopy(of: group) else { return nil }
-        let store = Store()
+        let store = operations.store
         var keptFile: String?
         // Only a plain file Tackroom keeps in its own store (not a link, not
         // a file of yours that it points to).
@@ -304,7 +314,9 @@ extension AppModel {
         }
     }
 
-    func project(_ id: UUID) -> Project? { projects.first { $0.id == id } }
+    func project(_ id: UUID) -> Project? {
+        projects.first { $0.id == id } ?? (installSpotlightProject?.id == id ? installSpotlightProject : nil)
+    }
 
     /// Agents that exist on this Mac (an app is installed or a folder exists).
     var installedAdapters: [HarnessAdapter] {

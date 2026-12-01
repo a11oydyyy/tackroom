@@ -10,18 +10,18 @@ enum Words {
             (L("下載或解碼後直接執行"), L("從網路下載後直接執行，內容無法事先檢視。")),
             (L("要求系統權限"), L("使用管理員權限，或一次刪改大量檔案。")),
             (L("會讀取金鑰"), L("涉及密碼或金鑰，可能被傳送出去。")),
-            (L("要 AI 忽略你的指示"), L("要求 AI 忽略你的指示或隱瞞操作，為常見的惡意手法。")),
+            (L("要求 AI 忽略使用者指示"), L("要求 AI 忽略使用者指示或隱瞞操作，屬常見的惡意手法。")),
             (L("新增連到"), L("AI 可能連線到此網址，或將資料傳送過去。")),
             (L("新增會連網的程式"), L("程式會連線到網路。")),
             (L("會讀寫專案以外的檔案"), L("會存取專案以外的位置。")),
-            (L("強制 AI 的用語"), L("通常無害，請確認其要求內容。")),
+            (L("強制性指令"), L("通常無害，請確認其要求內容。")),
             (L("二進位檔"), L("無法檢視內容，無法確認其用途。")),
         ]
         return table.first { text.contains($0.0) }?.1 ?? ""
     }
 
     /// How risk checking works, in plain words.
-    static let riskMethod = L("Tackroom 用固定規則找特定寫法：會執行的程式、會連網、會讀金鑰、會大量刪檔、叫 AI 瞞著你。只看這次改了什麼，不看作者是誰（帳號也可能被盜）。抓到不代表有惡意，沒抓到也不保證安全。")
+    static let riskMethod = L("Tackroom 以固定規則比對特定寫法：可執行程式、網路連線、讀取金鑰、大量刪除檔案、要求 AI 隱瞞操作。僅檢查本次變更內容，不以作者身分判斷（帳號亦可能遭盜用）。符合規則不代表具惡意，未符合亦不代表安全。")
 
     /// Short name of an issue, as in the list row.
     static func issueName(_ issue: SkillIssue) -> String {
@@ -31,7 +31,7 @@ enum Words {
         case .versionsDiffer: return L("副本不同")
         case .duplicate: return L("重複載入")
         case .problem: return L("檔案有問題")
-        case .unused: return L("30 天沒用過")
+        case .unused: return L("30 天未使用")
         }
     }
 
@@ -81,7 +81,7 @@ enum Words {
         case .drifted:
             return L("檔案在 Tackroom 外部被修改，來源未知")
         case .unused:
-            return L("開著，但最近 30 天沒用過")
+            return L("已開啟，但最近 30 天未使用")
         }
     }
 
@@ -92,7 +92,7 @@ enum Words {
         case .versionsDiffer: return L("版本不同")
         case .problem: return L("檔案有問題")
         case .drifted: return L("外部修改")
-        case .unused: return L("30 天沒用過")
+        case .unused: return L("30 天未使用")
         }
     }
 

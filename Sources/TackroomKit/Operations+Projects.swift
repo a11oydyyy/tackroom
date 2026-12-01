@@ -85,7 +85,7 @@ extension Operations {
                 preview.append(PreviewLine(kind: .add, text: L("新增 \(rel)（\(names.joined(separator: L("、")))）")))
                 let others = alsoReads((target.dir as NSString).deletingLastPathComponent, project: project, besides: harnesses)
                 if !others.isEmpty {
-                    preview.append(PreviewLine(kind: .warning, text: L("\(others.joined(separator: L("、"))) 也會讀到這一份")))
+                    preview.append(PreviewLine(kind: .warning, text: L("\(others.joined(separator: L("、"))) 也會讀取此份")))
                 }
                 agents += target.agents
                 for id in target.agents {

@@ -105,11 +105,14 @@ struct ContentView: View {
             TagPromptSheet(action: prompt.action).environment(model)
         }
         // Space (or 快速查看) shows the SKILL.md in Quick Look.
-        .quickLookPreview(Binding(get: { model.previewURL }, set: { model.previewURL = $0 }))
+        .quickLookPreview(Binding(get: { model.previewURL }, set: { if $0 == nil { model.previewedSkill = nil } }))
         // Confirmations rise from the bottom right, inside the window: no pop-up.
         .overlay(alignment: .bottomTrailing) {
             if let plan = model.proposal {
-                PlanSheet(plan: plan)
+                Group {
+                    if plan.mcpFiles != nil { MCPPreviewSheet(plan: plan) }
+                    else { PlanSheet(plan: plan) }
+                }
                     .padding(20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .id(IdentifiedPlan(plan: plan).id)
@@ -127,7 +130,7 @@ struct ContentView: View {
                 Button("封存操作紀錄") { model.discardInterrupted(archiveOnly: true) }
                 Button("稍後處理", role: .cancel) { model.deferRecovery() }
             } else {
-                Button("繼續完成") { model.resumeInterrupted() }
+                Button("繼續執行") { model.resumeInterrupted() }
                 Button("放棄", role: .destructive) { model.discardInterrupted() }
             }
         } message: {
@@ -136,7 +139,7 @@ struct ContentView: View {
             }
         }
         .alert("無法完成", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            Button("好") { model.errorMessage = nil }
+            Button("確定") { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
         }
@@ -180,7 +183,7 @@ struct ToastView: View {
                         Text("復原…").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
                     }
                     .buttonStyle(.plain)
-                    .controlHint(L("先顯示恢復的內容，確認後才會執行"))
+                    .controlHint(L("先顯示恢復內容，確認後才執行"))
                 } else if !model.toastPlain {
                     Text("可在「紀錄」中恢復").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
                 }

@@ -54,7 +54,7 @@ public enum SkillFinder {
         try SkillArchive.extract(zip)
     }
 
-    /// Downloads a GitHub repo (`owner/repo` or a github.com URL) into a temporary folder.
+    /// Downloads a GitHub repo into the update cache and exports the install preview.
     public static func fetchGitHub(_ spec: String) throws -> (folder: URL, source: String, commit: String) {
         var repo = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         for prefix in ["https://github.com/", "http://github.com/", "github.com/", "github:"] where repo.hasPrefix(prefix) {
@@ -64,15 +64,8 @@ public enum SkillFinder {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
         guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && $0.unicodeScalars.allSatisfy(allowed.contains) }) else { throw TackroomError.invalid(L("無法辨識此網址：\(spec)")) }
         let ownerRepo = parts.joined(separator: "/")
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("tackroom-gh-\(UUID().uuidString)")
-        try Git(directory: FileManager.default.temporaryDirectory)
-            .run(["clone", "--depth", "1", "-q", "--", "https://github.com/\(ownerRepo).git", out.path])
-        defer { try? FileManager.default.removeItem(at: out) }
-        let git = Git(directory: out)
-        let commit = try git.run(["rev-parse", "--short", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let files = FileManager.default.temporaryDirectory.appendingPathComponent("tackroom-source-" + UUID().uuidString)
-        do { try git.export(tree: commit, to: files) }
-        catch { try? FileManager.default.removeItem(at: files); throw error }
-        return (files, "github:" + ownerRepo, commit)
+        let source = "github:" + ownerRepo
+        let (folder, commit) = try UpdateChecker().downloadForInstall("https://github.com/\(ownerRepo).git")
+        return (folder, source, commit)
     }
 }

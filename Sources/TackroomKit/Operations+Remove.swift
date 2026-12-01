@@ -32,7 +32,7 @@ extension Operations {
             steps.append(.trash(target))
             preview.append(PreviewLine(kind: .remove, text: L("Tackroom 裡的檔案移到垃圾桶（紀錄裡可以恢復）")))
         } else {
-            preview.append(PreviewLine(kind: .keep, text: L("你資料夾裡的檔案不動：\(short(target))")))
+            preview.append(PreviewLine(kind: .keep, text: L("自訂資料夾中的檔案保持不變：\(short(target))")))
         }
         lock.skills[name] = nil
         steps += [.patchLock(base: original, new: lock), .commit(title)]

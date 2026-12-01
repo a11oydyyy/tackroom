@@ -10,7 +10,7 @@ enum SkillArchive {
                         byteLimit: Int = SkillArchive.byteLimit, entryLimit: Int = SkillArchive.entryLimit) throws -> URL {
         let fm = FileManager.default
         let invalid = TackroomError.invalid(L("無法解開 \(zip.lastPathComponent)"))
-        let tooLarge = TackroomError.invalid(L("\(zip.lastPathComponent) 解開後超過 200 MB，不像是 skill。"))
+        let tooLarge = TackroomError.invalid(L("\(zip.lastPathComponent) 解壓縮後超過 200 MB，超出 skill 的合理範圍。"))
         let file = try FileHandle(forReadingFrom: zip)
         defer { try? file.close() }
         var info = stat()
@@ -41,11 +41,11 @@ enum SkillArchive {
                   let name = String(validatingCString: raw), archive_entry_hardlink(entry) == nil else { throw invalid }
             count += 1
             guard count <= entryLimit else {
-                throw TackroomError.invalid(L("\(zip.lastPathComponent) 內的檔案太多（超過 5000 個），不像是 skill。"))
+                throw TackroomError.invalid(L("\(zip.lastPathComponent) 內的檔案超過 5000 個，超出 skill 的合理範圍。"))
             }
             let parts = name.split(separator: "/").filter { $0 != "." }
             guard !name.hasPrefix("/"), !parts.contains("..") else {
-                throw TackroomError.invalid(L("\(zip.lastPathComponent) 內有檔案會被解到資料夾以外，為了安全不解開。"))
+                throw TackroomError.invalid(L("\(zip.lastPathComponent) 內有檔案會解壓縮至資料夾以外，基於安全考量不予解開。"))
             }
             let relative = parts.joined(separator: "/")
             let path = output.appendingPathComponent(relative)
@@ -60,7 +60,7 @@ enum SkillArchive {
             case S_IFLNK:
                 guard let raw = archive_entry_symlink(entry), let target = String(validatingCString: raw) else { throw invalid }
                 guard !Differ.pointsOutside(target, from: relative) else {
-                    throw TackroomError.invalid(L("\(zip.lastPathComponent) 內有指向外部的捷徑（\(relative) → \(target)），為了安全不安裝。"))
+                    throw TackroomError.invalid(L("\(zip.lastPathComponent) 內有指向外部的捷徑（\(relative) → \(target)），基於安全考量不予安裝。"))
                 }
                 guard target.utf8.count <= remaining else { throw tooLarge }
                 remaining -= target.utf8.count

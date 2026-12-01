@@ -6,6 +6,7 @@ public struct Operations: Sendable {
     public var adapters: [HarnessAdapter]
     public var actor: String
     let home: URL
+    let mcp: MCPEditor
     var projectList: ProjectList {
         ProjectList(url: home.appendingPathComponent("Library/Application Support/Tackroom/projects.json"))
     }
@@ -14,18 +15,26 @@ public struct Operations: Sendable {
 
     public init(store: Store = Store(), adapters: [HarnessAdapter] = AdapterConfig.load(), actor: String = "gui", home: URL = Paths.home,
                 trash: @escaping @Sendable (URL) throws -> Void = Operations.defaultTrash) {
+        self.init(store: store, adapters: adapters, actor: actor, home: home, trash: trash, mcpSecrets: nil)
+    }
+
+    init(store: Store, adapters: [HarnessAdapter], actor: String = "gui", home: URL,
+         trash: @escaping @Sendable (URL) throws -> Void = Operations.defaultTrash,
+         mcpSecrets: (any SecretStore)?, claudeMCP: (any ClaudeMCPCLI)? = nil,
+         makeSecretStore: (URL, Bool) -> any SecretStore = { KeychainSecretStore(home: $0, isolated: $1) }) {
         self.store = store
         self.adapters = adapters
         self.actor = actor
         self.home = home
         self.trash = trash
+        mcp = MCPEditor(home: home, secrets: mcpSecrets ?? makeSecretStore(home, Paths.isStandInHome(home)), claude: claudeMCP ?? LocalClaudeMCPCLI(home: home))
     }
 
     /// The system Trash; with a stand-in home (`TACKROOM_HOME`), that home's `.Trash`
     /// instead, so trying things out never fills the real Trash.
     public static let defaultTrash: @Sendable (URL) throws -> Void = { url in
-        if let fake = ProcessInfo.processInfo.environment["TACKROOM_HOME"], !fake.isEmpty {
-            let dir = URL(fileURLWithPath: fake).appendingPathComponent(".Trash")
+        if let home = Paths.standInHome() {
+            let dir = home.appendingPathComponent(".Trash")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try FileManager.default.moveItem(at: url, to: dir.appendingPathComponent(url.lastPathComponent + "-" + UUID().uuidString.prefix(6)))
         } else {
@@ -154,8 +163,8 @@ public struct Operations: Sendable {
                 return PreviewLine(kind: .warning, text: L("同名副本由 OpenCode 啟動時擇一載入") + " · " + at)
             }
             switch (adapter.sameName, on) {
-            case (.listsAll, false): return PreviewLine(kind: .warning, text: L("關閉後 \(adapter.shortName) 仍會讀到 \(at)"))
-            case (.listsAll, true): return PreviewLine(kind: .warning, text: L("\(adapter.shortName) 也會讀到 \(at)，兩份同時出現"))
+            case (.listsAll, false): return PreviewLine(kind: .warning, text: L("關閉後 \(adapter.shortName) 仍會讀取 \(at)"))
+            case (.listsAll, true): return PreviewLine(kind: .warning, text: L("\(adapter.shortName) 也會讀取 \(at)，兩份將同時載入"))
             case (.lowestRankWins, false): return PreviewLine(kind: .warning, text: L("關閉後 \(adapter.shortName) 會改用 \(at)"))
             case (.lowestRankWins, true):
                 return other.rank < ownRank

@@ -51,14 +51,14 @@ public enum SkillHealth {
         var out: [HealthFinding] = []
         let description = copy.description.trimmingCharacters(in: .whitespacesAndNewlines)
         if description.isEmpty {
-            out.append(.init(kind: .noDescription, text: L("沒有說明：AI 不知道什麼時候該用它，多半不會主動使用。")))
+            out.append(.init(kind: .noDescription, text: L("缺少說明：AI 無法判斷使用時機，通常不會主動使用。")))
         } else if description.count < 12 {
             out.append(.init(kind: .shortDescription, text: L("說明很短（\(description.count) 個字元）：寫清楚用途和使用時機，AI 才會在對的時候用它。")))
         } else if description.count > 1024 {
-            out.append(.init(kind: .longDescription, text: L("說明超過 1,024 個字元：有些 agent 會截斷或拒絕載入，而且每次對話都會佔用空間。")))
+            out.append(.init(kind: .longDescription, text: L("說明超過 1,024 個字元；部分 agent 會截斷或拒絕載入，且每次對話都會佔用上下文空間。")))
         }
         if let folder = copy.folderName, !copy.isFlatFile, folder != copy.name {
-            out.append(.init(kind: .nameMismatch, text: L("名稱「\(copy.name)」和資料夾「\(folder)」不同：有些 agent 以資料夾名稱為準。")))
+            out.append(.init(kind: .nameMismatch, text: L("名稱「\(copy.name)」與資料夾「\(folder)」不同；部分 agent 以資料夾名稱為準。")))
         }
         guard let root = copy.isFlatFile ? nil : copy.resolvedPath else {
             return out + instructionLength(copy)
@@ -78,11 +78,11 @@ public enum SkillHealth {
             }
         }
         if !privates.isEmpty {
-            out.append(.init(kind: .privateFiles, text: L("含有可能放著密碼或個人資料的檔案：\(privates.prefix(3).joined(separator: L("、")))。分享這個 skill 前請先確認。")))
+            out.append(.init(kind: .privateFiles, text: L("含有可能存放密碼或個人資料的檔案：\(privates.prefix(3).joined(separator: L("、")))。分享此 skill 前請先確認。")))
         }
         if total > 20 * 1024 * 1024, let largest {
             let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
-            out.append(.init(kind: .largeFiles, text: L("檔案合計 \(size)，最大的是 \(largest.0)：一般 skill 只有幾十 KB，請確認是否放錯檔案。")))
+            out.append(.init(kind: .largeFiles, text: L("檔案合計 \(size)，最大為 \(largest.0)；一般 skill 約數十 KB，請確認是否誤放檔案。")))
         }
         return out + instructionLength(copy)
     }
