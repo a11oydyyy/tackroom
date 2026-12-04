@@ -1,5 +1,15 @@
 import Foundation
 
+public struct TagBatchReceipt: Equatable, Sendable {
+    public struct Assignment: Equatable, Sendable {
+        public let skill: String
+        public let tag: String
+    }
+
+    public fileprivate(set) var assignments: [Assignment] = []
+    public fileprivate(set) var createdTags: [String] = []
+}
+
 /// The user's tags, in `~/.tackroom/tags.json`, outside the store's git history.
 /// Any skill can carry any number of tags, managed by Tackroom or not: tagging
 /// only organises the list and never touches a skill's files.
@@ -171,6 +181,37 @@ public struct TagBook: Sendable, Equatable {
         try edit { book in
             guard !on || book.tag(named: tagName) != nil else { return }
             book.changeAssignment(tagName, on: on, for: names)
+        }
+    }
+
+    /// Reloads under the tag lock. A skill classified since the preview is left alone.
+    public mutating func apply(_ suggestions: [AutoTagger.Suggestion]) throws -> TagBatchReceipt {
+        var receipt = TagBatchReceipt()
+        try edit { book in
+            for suggestion in suggestions where book.tags(of: suggestion.skill).isEmpty {
+                if book.tag(named: suggestion.tag) == nil {
+                    // A preview for an existing tag did not authorize recreating it.
+                    guard suggestion.createsTag else { continue }
+                    let preferred = suggestion.preferredColor.flatMap { color in
+                        Self.palette.contains(color) && !book.tags.contains(where: { $0.color == color }) ? color : nil
+                    }
+                    book.addTag(suggestion.tag, color: preferred)
+                    receipt.createdTags.append(suggestion.tag)
+                }
+                book.changeAssignment(suggestion.tag, on: true, for: [suggestion.skill])
+                receipt.assignments.append(.init(skill: suggestion.skill, tag: suggestion.tag))
+            }
+        }
+        return receipt
+    }
+
+    public mutating func undo(_ receipt: TagBatchReceipt) throws {
+        try edit { book in
+            for assignment in receipt.assignments where book.tags(of: assignment.skill).contains(assignment.tag) {
+                book.changeAssignment(assignment.tag, on: false, for: [assignment.skill])
+            }
+            let unused = Set(receipt.createdTags).subtracting(book.skills.values.flatMap { $0 })
+            book.tags.removeAll { unused.contains($0.name) }
         }
     }
 

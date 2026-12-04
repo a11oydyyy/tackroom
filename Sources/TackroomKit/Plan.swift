@@ -59,6 +59,9 @@ public enum Step: Codable, Sendable, Hashable {
     case verifyEnabled(name: String, harness: String)
     /// Stops the plan if a folder's contents changed since the preview.
     case verifyUnchanged(path: String, hash: String)
+    /// Stops the plan unless the entry is still a real folder or file, not a
+    /// link (a link to the same content passes `verifyUnchanged`).
+    case verifyNotLink(String)
     /// A commit recorded under its own Activity entry (one plan doing several things).
     case commitAs(title: String, op: JournalOp)
 }
@@ -112,7 +115,7 @@ public extension Step {
         case .verifyMCPSecrets, .cleanMCPSecrets: return []
         case .trashReviewed, .verifyProjectRoot, .verifyEntry, .writeLock, .patchLock, .include, .verifyHash, .verifyUpdateSource,
              .verifyLocal, .editProposalTag, .commit, .verifyGone, .verifySwitch, .verifyInstallation, .verifyRemovedInstallation,
-             .verifyRemovalFingerprint, .verifyEnabled, .verifyText, .verifyUnchanged, .commitAs:
+             .verifyRemovalFingerprint, .verifyEnabled, .verifyText, .verifyUnchanged, .verifyNotLink, .commitAs:
             return []
         }
     }
@@ -208,6 +211,8 @@ public struct Plan: Codable, Sendable, Hashable {
     /// The folder settings the plan was worked out with (`made(with:)`).
     /// The app refuses to run it once those have changed.
     public var adaptersKey: Int?
+    /// The confirm button's label when 「確認」 undersells it (moving files to the Trash).
+    public internal(set) var confirmTitle: String?
 
     public init(title: String, op: JournalOp, actor: String, preview: [PreviewLine], steps: [Step], blocker: String?) {
         self.title = title

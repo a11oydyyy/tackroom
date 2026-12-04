@@ -39,7 +39,39 @@ import Testing
         gone.markers = ["~/.tackroom-test-not-here-\(UUID().uuidString)", "cmd:tackroom-test-not-here"]
         #expect(!gone.isPresent)
         #expect(DefaultAdapters.codex.isPresent)  // no markers: always listed
-        #expect(DefaultAdapters.all.map(\.id) == ["claude-code", "codex", "antigravity", "deepseek", "cursor", "opencode", "gemini-cli", "copilot", "devin"])
+        #expect(DefaultAdapters.all.map(\.id) == [
+            "claude-code", "codex", "antigravity", "deepseek", "cursor", "opencode", "gemini-cli", "copilot", "devin",
+            "openclaw", "hermes", "cline", "kiro", "droid", "amp", "roo", "kilo", "qwen-code", "trae", "goose", "augment",
+            "junie", "continue", "crush", "zed", "warp", "kimi", "openhands", "qoder", "mistral-vibe",
+        ])
+    }
+
+    /// Agents known only from their documentation are shown, never written to,
+    /// and listed only when something of theirs is on this Mac.
+    @Test func documentedAgentsAreReadOnlyAndListedOnlyWhenThere() {
+        let tested: Set = ["claude-code", "codex", "antigravity", "deepseek", "cursor", "opencode", "gemini-cli"]
+        #expect(Set(DefaultAdapters.all.map(\.id)).count == DefaultAdapters.all.count)
+        for a in DefaultAdapters.all where !tested.contains(a.id) {
+            #expect(a.writeDir == nil && a.projectWriteDir == nil, "\(a.id) is read only")
+            #expect(!a.markers.isEmpty, "\(a.id) is listed only when there")
+            #expect(!a.globalRoots.isEmpty, "\(a.id) reads a global folder")
+            if let own = a.ownDir { #expect(a.globalRoots.contains { $0.path == own }, "\(a.id) reads its own folder") }
+            if let app = a.appPath { #expect(a.markers.contains(app), "\(a.id) is listed when its app is there") }
+        }
+        // Cline: a global skill beats a project's; elsewhere a project's wins.
+        #expect(DefaultAdapters.cline.globalRoots.map(\.rank).max()! < DefaultAdapters.cline.projectRoots.map(\.rank).min()!)
+        #expect(DefaultAdapters.kiro.projectRoots.map(\.rank).max()! < DefaultAdapters.kiro.globalRoots.map(\.rank).min()!)
+        #expect(DefaultAdapters.hermes.projectRoot == .nearestGitRoot)
+    }
+
+    /// Every agent has an icon of its own in the app, so none falls back to letters.
+    @Test func everyAgentHasAnIcon() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Resources/AgentIcons").standardizedFileURL
+        let files = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".png") })
+        #expect(files == Set(DefaultAdapters.all.map { "\($0.id).png" }))
+        let sources = try String(contentsOf: folder.appendingPathComponent("SOURCES.md"), encoding: .utf8)
+        for file in files { #expect(sources.contains("| \(file) |"), "\(file) has its source noted") }
     }
 }
 

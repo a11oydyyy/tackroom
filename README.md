@@ -39,8 +39,10 @@ Tackroom is a native macOS app for [Agent Skills](https://agentskills.io) (folde
 | Cursor | `~/.cursor/skills` | read and write |
 | OpenCode | `~/.config/opencode/skills` | read and write |
 | Gemini CLI | `~/.gemini/skills` | read and write |
-| GitHub Copilot | — | read only, shown when installed |
-| Devin CLI | — | read only, shown when installed |
+| GitHub Copilot, Devin CLI | — | read only, shown when installed |
+| OpenClaw, Hermes Agent, Cline, Kiro, Factory Droid, Amp, Roo Code, Kilo Code, Qwen Code, Trae, Goose, Augment, Junie, Continue, Crush, Zed, Warp, Kimi Code, OpenHands, Qoder, Mistral Vibe | — | read only, shown when installed |
+
+Every agent is shown with its own icon: the icon of its app when the app is installed, otherwise the official mark that ships with Tackroom (sources in [`Resources/AgentIcons/SOURCES.md`](Resources/AgentIcons/SOURCES.md); names and logos are trademarks of their owners).
 
 Several agents also read each other's folders (Cursor and OpenCode read `~/.claude/skills`, for example). Tackroom models this, and the preview says which other agents a change reaches. The folders and precedence rules for each agent are in [`Sources/TackroomKit/Adapters.swift`](Sources/TackroomKit/Adapters.swift) and can be overridden in `~/.tackroom/adapters.toml`.
 
@@ -96,7 +98,7 @@ swift test                        # unit tests (they only use temporary folders)
 ## Known limitations
 
 - Early preview: no automatic app updates, no notarized build yet.
-- GitHub Copilot and Devin support follows their documentation and has not been tested on a real install.
+- Support for the read-only agents above follows each agent's documentation (and the agent table of the `skills` command line) and has not been tested on a real install.
 
 ## License
 
@@ -117,6 +119,8 @@ Tackroom 是 macOS 原生 app，管理 [Agent Skills](https://agentskills.io)（
 > **早期預覽版（0.2）。** 作者每天在用，但仍可能有不完善的地方。重要資料請先備份，確認任何變更前請看過 Tackroom 列出的預覽。
 
 **功能**：總覽各 agent 載入的 skill 與問題（副本不同、重複載入、捷徑失效）；納入管理後為各 agent 開關；從 GitHub、資料夾或 .zip 安裝（全域或單一專案），安裝前檢查風險；每 6 小時檢查上游更新，分開顯示作者的變更與你的修改，可合併；發現 Tackroom 以外的修改；每次變更都記在「紀錄」，可以恢復；agent 可透過命令列或本機 MCP 送出請求（可一次送多項），你同意才執行，也可請 agent 用白話解釋 skill 或更新；可在 app 內寫新 skill、匯出 skill 清單給朋友、讓 CLAUDE.md／AGENTS.md／GEMINI.md 保持一致；另有 MCP 總覽（可開關 Claude Code 和 Codex 的全域 MCP，也可一次加入兩者）、指令文件編輯、標籤、常用 skill（只數名字，可關閉）；介面支援繁體中文、简体中文、English。
+
+**支援的 agent**：可讀寫 Claude Code、Codex、Antigravity、DeepSeek Harness、Cursor、OpenCode、Gemini CLI；僅能檢視（依各家官方文件，未經實機測試，安裝後才會列出）GitHub Copilot、Devin CLI、OpenClaw、Hermes Agent、Cline、Kiro、Factory Droid、Amp、Roo Code、Kilo Code、Qwen Code、Trae、Goose、Augment、Junie、Continue、Crush、Zed、Warp、Kimi Code、OpenHands、Qoder、Mistral Vibe。每個 agent 都以自己的圖示顯示：已安裝其 app 時使用 app 圖示，否則使用 Tackroom 內附的官方標誌（來源見 `Resources/AgentIcons/SOURCES.md`；名稱與標誌為各自所有者的商標）。
 
 **建置**：需要 macOS 14 以上（Apple 晶片或 Intel）與 Xcode 16 以上。執行 `./scripts/build-app.sh` 後開啟 `build/Tackroom.app`。這個 app 目前還沒有經過 Apple 公證，第一次開啟時先試著打開一次，再到「系統設定 › 隱私權與安全性」按「強制打開」並確認（macOS 14 也可以在 app 上按右鍵選「打開」）。正式簽章與公證的步驟見 docs/RELEASING.md。MCP 請求顯示的送出者是 agent 連線時自己報的名字；也可以在 MCP 設定加環境變數 `TACKROOM_AGENT=<agent 代號>` 指定。
 

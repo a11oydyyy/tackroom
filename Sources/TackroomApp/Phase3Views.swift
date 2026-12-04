@@ -107,7 +107,7 @@ struct TagSwitchCard: View {
         return HStack(spacing: 12) {
             AgentLogo(adapter: agent, size: 22)
             VStack(alignment: .leading, spacing: 4) {
-                Text(agent.name).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
+                Text(agent.name).font(.system(size: 12.5)).foregroundStyle(Theme.ink).lineLimit(1)
                 HStack(spacing: 6) {
                     SetMeter(on: state.on, total: state.total)
                     Text(all ? L("全部開著") : state.on == 0 ? L("全部關著") : L("\(state.on)/\(state.total) 開著"))
@@ -171,7 +171,7 @@ struct OnOffSegments: View {
     private func segment(_ title: String, selected: Bool, tint: Color?, help: String, action: @escaping () -> Void) -> some View {
         Button { if !selected { action() } } label: {
             Text(title)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 11.5))
                 .foregroundStyle(selected ? (tint == nil ? Theme.ink : Color.white) : Theme.ink3)
                 .frame(width: 44, height: 22)
                 .background {
@@ -233,54 +233,6 @@ struct FoldHeader<Accessory: View>: View {
     }
 }
 
-// MARK: - 健檢 (detail)
-
-/// Plain checks on a skill's files, in the detail pane. Quiet when all is well.
-struct HealthSection: View {
-    @Environment(AppModel.self) private var model
-    let copy: SkillCopy?
-    @State private var findings: [HealthFinding]?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "stethoscope").font(.system(size: 10)).foregroundStyle(Theme.green)
-                Text(L("健檢")).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2)
-                    .hint(L("檢查可能導致 agent 略過或誤用此 skill 的問題，以及分享前需留意的檔案。僅讀取，不會修改。"))
-                Spacer()
-                if let findings {
-                    Text(findings.isEmpty ? L("沒有發現問題") : L("\(findings.count) 項建議"))
-                        .font(.system(size: 11)).foregroundStyle(findings.isEmpty ? Theme.ink3 : Theme.amber)
-                }
-            }
-            .padding(.top, 30).padding(.bottom, 10)
-            if let findings, !findings.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(findings.enumerated()), id: \.element.id) { i, f in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Circle().fill(Theme.amber).frame(width: 6, height: 6).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-                            Text(f.text).font(.system(size: 12.5)).foregroundStyle(Theme.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, 10)
-                        .overlay(alignment: .bottom) { if i < findings.count - 1 { Theme.line.frame(height: 0.5) } }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .card()
-            }
-        }
-        // Checked again after every scan, so a file added or changed meanwhile shows up.
-        .task(id: "\(copy?.entryPath ?? "")|\(copy?.contentHash ?? "")|\(model.lastScan?.timeIntervalSince1970 ?? 0)") {
-            guard let copy else { findings = []; return }
-            let result = await Task.detached(priority: .utility) { SkillHealth.check(copy) }.value
-            if !Task.isCancelled { findings = result }
-        }
-    }
-}
-
 // MARK: - ⌘K
 
 struct PaletteItem: Identifiable {
@@ -315,7 +267,7 @@ struct CommandPalette: View {
                     .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
                     .onKeyPress(.escape) { close(); return .handled }
                     .onChange(of: query) { index = 0 }
-                Text("esc").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.ink3)
+                Text("esc").font(.system(size: 10.5)).foregroundStyle(Theme.ink3)
                     .padding(.horizontal, 6).frame(height: 18)
                     .background(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line, lineWidth: 1))
             }
@@ -347,7 +299,7 @@ struct CommandPalette: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.5))
         .onAppear {
             focused = true
-            if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil,
+            if Paths.standInHome() != nil,
                let q = UserDefaults.standard.string(forKey: "paletteQuery"), !q.isEmpty { query = q }
         }
     }
@@ -357,7 +309,7 @@ struct CommandPalette: View {
             Image(systemName: item.icon).font(.system(size: 12)).foregroundStyle(selected ? Theme.ink : Theme.ink3)
                 .frame(width: 22, height: 22)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Theme.pillBg))
-            Text(item.title).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
+            Text(item.title).font(.system(size: 13)).foregroundStyle(Theme.ink).lineLimit(1)
             Text(item.detail).font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
             if selected { Image(systemName: "return").font(.system(size: 10.5)).foregroundStyle(Theme.ink3) }

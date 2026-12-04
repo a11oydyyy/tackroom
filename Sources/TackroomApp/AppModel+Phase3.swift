@@ -13,7 +13,8 @@ extension AppModel {
 
     /// What one skill adds to each conversation, for each agent it is on for.
     func contextCharacters(of group: SkillGroup) -> Int? {
-        let active = group.placements.filter { ($0.state.isActive || $0.state == .runtimeCandidate) && !$0.isHarnessOwned }
+        // A skill that only comes with an agent or a plugin still takes room in each conversation.
+        let active = group.placements.filter { ($0.state.isActive || $0.state == .runtimeCandidate) && (group.isHarnessOwned || !$0.isHarnessOwned) }
         guard !active.isEmpty else { return nil }
         return active.map { ContextBudget.characters(of: $0.copy, harnessID: $0.harnessID) }.max() ?? 0
     }

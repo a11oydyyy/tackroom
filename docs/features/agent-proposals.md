@@ -30,5 +30,5 @@ Preconditions:
 ## Gotchas
 
 - `tackroom propose` fails unless `--reason` is non-empty.
-- `--for` must match an adapter ID from `DefaultAdapters.all` (`claude-code`, `codex`, `antigravity`, `deepseek`, `cursor`, `opencode`, `gemini-cli`, `copilot`, `devin`).
+- `--for` must match an adapter ID from `DefaultAdapters.all` (`claude-code`, `codex`, `antigravity`, `deepseek`, `cursor`, `opencode`, `gemini-cli`, `copilot`, `devin`, `openclaw`, `hermes`, `cline`, `kiro`, `droid`, `amp`, `roo`, `kilo`, `qwen-code`, `trae`, `goose`, `augment`, `junie`, `continue`, `crush`, `zed`, `warp`, `kimi`, `openhands`, `qoder`, `mistral-vibe`).
 - `tackroom` CLI prints human-readable messages in Traditional Chinese when `--json` is omitted; always pass `--json` in automated assertions.

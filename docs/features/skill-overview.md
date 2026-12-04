@@ -9,13 +9,26 @@ Skill overview lets a user inspect every skill loaded across agents, spot differ
 - `overview-project` includes project-local skills when passed a project path.
 - `overview-sort` changes the skill list order while keeping pinned skills first in their sections.
 - `overview-gui` renders the main Tackroom three-column window with counts and issue badges.
+- `overview-auto-tag` previews tag suggestions for untagged skills, applies the checked suggestions, and can undo the batch from its toast.
+- `overview-sidebar` collapses sidebar sections while keeping the active row visible and remembers the state on relaunch.
+- `overview-dock-drag` previews the filter under the pointer and commits it on release.
+- `overview-details` adds small touches: counts turn one notch like an odometer, skills installed from a web address carry a seal pressed into the paper (site and day round the rim in the data face, grooves blind or lined with bronze or graphite foil, by lot from the skill's name) where the receipt's double rule stops, resting on a row lights its siblings from the same repository or plugin, notes are written in the receipt's margin (`~/.tackroom/notes.json`, searchable), and a receipt ages with the skill without changing colour: a paper grain, a fold after a month, a second after half a year, and printed values that fade unevenly; a skill that changes gets a fresh receipt.
+- `overview-provenance` says where an unmanaged skill came from on its line of particulars and the receipt's 來源 row (skills.sh's install record, a Claude Code plugin, shipped with the agent, a git checkout, a link elsewhere, or 來源不明), lists the skills of Claude Code plugins that are on as `plugin:skill` (shown, not managed), and lets the user mark a source for a skill without a record (`~/.tackroom/origins.json`).
+- `overview-row-agents` spreads a row's agent icons once the pointer rests on the row, lights one icon after a longer rest, and opens that agent's page with the same skill selected and in view when the icon is clicked.
 
 ## How to get to it (user POV)
 
 - Open TackroomApp to the default `Skill 總覽` sidebar item.
-- Select a skill row to inspect its copies and issues in the detail pane.
+- Select a skill row to inspect it in the detail pane: name, description, one line of particulars, the agent icon row, then the skill's text on a receipt whose head lists source, version, dates, copies, health, context cost and where it is kept.
 - Open the sort menu to the right of the search field on a skill page.
 - Run `tackroom list [--project <folder>] [--json]` or `tackroom status <skill> [--json]` in a terminal.
+- Start automatic tagging with the button on `未分類`, the `標籤` header's context menu, or `前往 → 自動分類…` (⇧⌘T).
+- Click a sidebar section header to toggle it. Hold ⌥ to apply that header's new state to all four sections.
+- Click a filter in the bottom capsule or press any filter and drag horizontally. Press Esc while dragging to restore the original preview.
+- Write a note from a row's context menu, the detail pane's `⋯ → 寫備註`, or the faint pencil under the receipt's particulars; click a written note to change it, empty it to rub it out.
+- On an unmanaged skill without an install record, click `標記來源` on the line of particulars (or click a marked, git or link source) and save a link or a sentence; clear it from the same box.
+- Rest the pointer on a skill row for about half a second; other rows from the same repository or plugin take a faint warm wash.
+- Rest the pointer on a skill row in a list that is not an agent page. The agent icons at the row's lower right spread apart; rest on one to light it, then click it.
 
 ## Driving it with scripts/verify-tackroom.sh
 
@@ -35,7 +48,15 @@ Preconditions:
 
 - **Check usage availability.** With usage counting on, check that a known zero shows as unused and unknown counts have an empty usage slot and sort last in both directions. Turn counting off in Settings and verify that Usage Count is disabled and the list displays Default Order. Turn it back on to restore the saved choice.
 
+- **Preview and apply tags.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/auto-tag.png" -- -showAutoTag YES`. Check the grouped suggestions, tag counts, and checked rows. In the isolated app, clear one group's checkbox, apply the checked rows, and use the toast's Undo. Read `"$TACKROOM_VERIFY_DIR/home/.tackroom/tags.json"` to confirm each resulting assignment.
+- **Check collapsed sections.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/collapsed.png" -- -selectDocs YES -sidebarCollapsed browse,projects,agents,tags`. Check the section counts and that the selected Docs row stays visible. In the isolated app, ⌥-click a header to expand all sections, collapse Projects, then relaunch without the flag to check persistence.
+- **Check the drag and release.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/dock-drag.png" -- -welcomeSeen YES -dockDragDemo YES`. The resulting filter should be `僅限指定`. For a frame sequence, create a directory and pass `-dockFrames <dir>` together with `-dockDragDemo YES`. In the isolated app, drag through the filters and release outside the capsule, then repeat and press Esc before releasing. Confirm the list updates only after a completed drag.
+- **Check the row's agent icons.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/row-agents.png" -- -welcomeSeen YES -mockAgentHover shared-diff:claude-code`. The `shared-diff` row (a copy each in Claude Code and Codex) shows its two icons apart, with Claude Code lit. Off-screen snapshots ignore greyscale, so the other icons only look faded; check grey in the isolated app. There, sweep the pointer quickly down the list and confirm no row moves. Rest on a row, then on one icon, and click it. The window shows that agent's page with the same skill selected and centred in the list, the search field empty, and the filter on 全部. Repeat from 需留意, from 未管理, and from a search, and once with the skill under 「Plugin 與內建」. ⌘-click and ⇧-click on spread icons pick rows instead of opening the page.
+
+- **Check the small touches.** In the isolated app (launched with `open -g`), use `-motionTour dismiss,dismiss -tourFrames <dir> -tourScale 2 -tourCrop 290,600,340,72` to record the 需留意 count turning down and up; `-listSearch <text> -mockFamilyHover <skill> -motionTour rest,family,rest` to see a family lit; `-motionTour note -tourNote <text>` to watch a note being written; `-mockStripHover <agent id>` to see an icon in the detail pane's agent row under the pointer; `-sealFinish blind|bronze|oxblood|graphite` to compare seal finishes; `-receiptAge 0`, `-receiptAge 60` and `-receiptAge 400` to compare a new, a two-month and a year-old receipt. A skill whose lockfile source is `github:` or an `http(s)` git remote shows the seal; `file://` and local sources do not.
+
 ## Gotchas
 
 - `TackroomApp` snapshot delay is clamped to at least 6 seconds (`TackroomApp.swift:72`), so each `snapshot` call takes ~6-8 seconds.
+- A click on the row's icons selects the row until they have spread; click only after resting on the row.
 - Running `tackroom` directly without `scripts/verify-tackroom.sh cli` hits the real `$HOME` unless `TACKROOM_HOME` is explicitly exported.

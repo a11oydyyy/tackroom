@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.2
+
+- Every agent is shown with its own icon. When the agent's app is not installed, Tackroom uses the official mark that ships with it instead of a two-letter square.
+- 21 more agents are recognised, read only and listed only when installed: OpenClaw, Hermes Agent, Cline, Kiro, Factory Droid, Amp, Roo Code, Kilo Code, Qwen Code, Trae, Goose, Augment, Junie, Continue, Crush, Zed, Warp, Kimi Code, OpenHands, Qoder and Mistral Vibe. Their skill folders follow each agent's documentation.
+- Skill page redesigned as a receipt: source, dates, copies, health, context size and location on one card, with a seal for the source site, optional notes beside it, and quiet signs of age for skills left unchanged for a long time.
+- Every unmanaged skill states where it came from (skills.sh record, Claude Code plugin, shipped with the agent, git checkout, link or unknown), and 標記來源 records a source for one that has none. Clicking 未管理 brings a skill under management. Claude Code plugin skills are listed as `plugin:skill`.
+- Agent icons in the list spread out when the pointer rests on a row; clicking one opens that agent's page with the same skill selected. In the skill page, agents that do not fit fold into “+N”.
+- Delete skills from the toolbar, menus, multi-select or ⌫. Managed and unmanaged copies go to the Trash with one preview and can be restored together.
+- Auto-tag untagged skills from a button beside sort. Sidebar sections can be collapsed, and the filter in the floating bar can be dragged.
+- Calmer motion throughout: one set of restrained timings, plain fades with Reduce Motion, and faster switching between skills (no full rescan each time a skill is shown).
+- Columns keep to the width they are given, so multi-selection no longer pushes the window content sideways. The sidebar button works again on macOS 27.
+- Deleting refuses to move a folder that another agent reaches through a link or that holds another skill, and checks again before writing that each folder is still what the preview showed. `tackroom show` reads Claude Code plugin skills by their listed `plugin:skill` name, and turning a plugin off in Claude Code updates the list.
+
 ## 0.2.1
 
 - Sort the skill list by name, date added, date modified or usage, in either direction, from the button next to search. Pinned skills stay on top.

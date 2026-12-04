@@ -77,6 +77,10 @@ struct TackroomApp: App {
                 Button("紀錄") { model.selection = .activity }.keyboardShortcut("4")
                 Button("文件") { model.selection = .docs }.keyboardShortcut("5")
                 Button("MCP") { model.selection = .mcp }.keyboardShortcut("6")
+                Divider()
+                Button("自動分類…") { model.openAutoTag() }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                    .disabled(!model.hasScanned)
             }
             CommandGroup(replacing: .help) {
                 // Every shortcut in one place, as a menu (no extra window).
@@ -217,12 +221,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    static let offscreenSnapshotID = NSUserInterfaceItemIdentifier("tackroom.offscreen-snapshot")
+
     @MainActor
     static func captureOffscreen(to path: String) async -> Bool {
         applyLaunchAppearance(snapshot: true)
         let model = AppModel()
         let bounds = NSRect(origin: .zero, size: MainWindowContent.size)
         let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        window.identifier = offscreenSnapshotID
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.appearance = NSApp.appearance
@@ -291,7 +298,7 @@ enum KeyboardHelp {
     static var lines: [String] {
         [L("⌘K　快速指令：搜尋 skill、前往頁面、執行動作"),
          L("⌘1 – ⌘6　前往總覽、更新、Agent 請求、紀錄、文件、MCP"),
-         L("⌘F　搜尋"), L("↑ ↓　在清單中移動"), L("空白鍵　快速查看 SKILL.md"),
+         L("⇧⌘T　自動分類"), L("⌘F　搜尋"), L("↑ ↓　在清單中移動"), L("空白鍵　快速查看 SKILL.md"),
          L("⌘ 點按 / ⇧ 點按　選取多個 skill"), L("Esc　取消多選或清除搜尋"),
          L("Return　確認預覽（同意變更）"), L("⌘N　安裝 skill"), L("⇧⌘N　建立新 skill"), L("⌘R　重新掃描"), L("⇧⌘U　立即檢查更新"),
          L("⌘S　儲存正在編輯的文件")]

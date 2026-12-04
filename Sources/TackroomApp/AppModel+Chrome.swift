@@ -18,6 +18,15 @@ extension AppModel {
         return min(max(CGFloat(v), range.lowerBound), range.upperBound)
     }
 
+    func toggleSidebarSection(_ section: SidebarSection, all: Bool) {
+        let collapse = !sidebarCollapsed.contains(section)
+        let sections = Set(all ? SidebarSection.allCases : [section])
+        withAnimation(Theme.reduceMotion ? nil : Theme.settle) {
+            sidebarCollapsed = collapse ? sidebarCollapsed.union(sections) : sidebarCollapsed.subtracting(sections)
+        }
+        defaults?.set(sidebarCollapsed.map(\.rawValue).sorted(), forKey: "sidebarCollapsed")
+    }
+
     // MARK: Menu bar icon (off unless turned on in Settings)
 
 
@@ -27,7 +36,7 @@ extension AppModel {
     }
 
     static var menuBarTestFlags: Bool {
-        ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil
+        Paths.standInHome() != nil
             && (UserDefaults.standard.bool(forKey: "showMenuPanel") || UserDefaults.standard.string(forKey: "testReopen") != nil)
     }
 
@@ -51,28 +60,41 @@ extension AppModel {
     var mcpGroups: [MCPGroup] { MCPInventory.groups(mcpServers) }
 
     /// `plain`: a note only, with nothing to restore.
-    func showToast(_ text: String, plain: Bool = false) {
+    func showToast(_ text: String, plain: Bool = false, undo: (() -> Void)? = nil, undoReviews: Bool = false) {
         toastPlain = plain
+        toastUndo = undo
+        toastUndoReviews = undoReviews
         withAnimation(Theme.spring) { toast = text }
-        let current = text
-        Task {
-            // Long enough to notice a mistake and press 復原.
-            try? await Task.sleep(for: .seconds(6))
-            if toast == current { withAnimation(Theme.exit) { toast = nil } }
+        toastDismissal?.cancel()
+        toastDismissal = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            self?.dismissToast()
         }
     }
 
     /// The Activity entry the toast is about, when it can be undone.
     var toastEntry: ActivityEntry? {
-        guard let toast, let first = activity.first, first.title == toast, first.canUndo else { return nil }
+        guard toastUndo == nil, let toast, let first = activity.first, first.title == toast, first.canUndo else { return nil }
         return first
     }
 
-    /// Opens the undo preview for what the toast just reported.
     func undoToast() {
-        guard let entry = toastEntry else { return }
-        withAnimation(Theme.exit) { toast = nil }
-        propose { $0.planUndo(entry) }
+        if let action = toastUndo {
+            dismissToast()
+            action()
+        } else if let entry = toastEntry {
+            dismissToast()
+            propose { $0.planUndo(entry) }
+        }
+    }
+
+    private func dismissToast() {
+        toastDismissal?.cancel()
+        toastDismissal = nil
+        withAnimation(Theme.exit) {
+            toast = nil
+            toastUndo = nil
+        }
     }
 
     // MARK: Diagnostics

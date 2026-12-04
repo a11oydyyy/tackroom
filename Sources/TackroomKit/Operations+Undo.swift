@@ -140,7 +140,9 @@ extension Operations {
             plan = planToggleMany(changes.reversed().map { ToggleChange(name: $0.name, harness: $0.harness, on: !$0.on) },
                                   strict: true, base: lock)
         case .repair(let name, let entries, let shortcut):
-            if shortcut != nil || entry.batch != nil {
+            // A batched repair of a skill still in the record tidied its links; one whose
+            // skill is gone deleted unmanaged copies alongside it and is put back on its own.
+            if shortcut != nil || (entry.batch != nil && lock.skills[name] != nil) {
                 guard let current = lock.skills[name],
                       matchesInstallation(name, current: current, commit: entry.id, project: nil) else {
                     return blocked(L("這個名稱現在屬於另一次安裝，無法用這筆紀錄移除。"))

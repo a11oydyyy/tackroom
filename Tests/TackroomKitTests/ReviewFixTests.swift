@@ -283,3 +283,15 @@ import Testing
         #expect(found.contains { $0.severity == .high })
     }
 }
+
+extension Operations {
+    /// Writes a skill's legacy single tag in the lockfile, which tags kept
+    /// before they moved to the tag book; undo must carry it over.
+    fileprivate func planSetTag(_ tag: String, for name: String) -> Plan {
+        let original = store.readLock()
+        var lock = original
+        lock.skills[name]?.tags = [tag]
+        return Plan(title: tag, op: .setting(name: name), actor: actor, preview: [],
+                    steps: [.patchLock(base: original, new: lock), .commit(tag)], blocker: nil)
+    }
+}

@@ -8,9 +8,7 @@ extension View {
     func hint(_ text: String?, edge: VerticalEdge = .bottom, id: String? = nil,
               focused: Bool = false, suppressed: Bool = false, wash: Bool = true) -> some View {
         if let text, !text.isEmpty {
-            hoverWash(RoundedRectangle(cornerRadius: 5, style: .continuous), color: wash ? Theme.hover : .clear)
-                .background { HintAnchor(text: text, edge: edge, id: id, focused: focused, suppressed: suppressed) }
-                .accessibilityHint(Text(verbatim: text))
+            modifier(HintModifier(text: text, edge: edge, id: id, focused: focused, suppressed: suppressed, wash: wash))
         } else {
             self
         }
@@ -21,6 +19,56 @@ extension View {
     func controlHint(_ text: String?, edge: VerticalEdge = .bottom, id: String? = nil,
                      suppressed: Bool = false, wash: Bool = true) -> some View {
         modifier(ControlHint(text: text, edge: edge, id: id, suppressed: suppressed, wash: wash))
+    }
+}
+
+extension View {
+    /// A hint that is there only while `text` is set, shown once the pointer is
+    /// (or comes) over the view. Nothing follows the pointer until then, and
+    /// the view itself is never rebuilt as the text comes and goes.
+    func momentHint(_ text: String?, edge: VerticalEdge = .bottom) -> some View {
+        background {
+            if let text { HintAnchor(text: text, edge: edge, id: nil, focused: false, suppressed: false) }
+        }
+    }
+}
+
+/// The hover wash, and the hint's anchor only while the pointer is over the
+/// view (or it has keyboard focus): an AppKit view behind every hinted icon
+/// made each frame walk hundreds of them, so they come and go with the pointer.
+private struct HintModifier: ViewModifier {
+    let text: String
+    let edge: VerticalEdge
+    let id: String?
+    let focused: Bool
+    let suppressed: Bool
+    let wash: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        // Suppressed, it adds nothing that follows the pointer.
+        if suppressed && !focused {
+            content.accessibilityHint(Text(verbatim: text))
+        } else {
+            hinted(content)
+        }
+    }
+
+    private func hinted(_ content: Content) -> some View {
+        content
+            .overlay {
+                if wash {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(hovering ? Theme.hover : .clear).allowsHitTesting(false)
+                }
+            }
+            .background {
+                if hovering || focused || HoverHints.keepsAnchors && id != nil {
+                    HintAnchor(text: text, edge: edge, id: id, focused: focused, suppressed: suppressed)
+                }
+            }
+            .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
+            .accessibilityHint(Text(verbatim: text))
     }
 }
 
@@ -100,12 +148,22 @@ private final class HintAnchorView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         HoverHints.shared.focus(self)
+        // Added because the pointer just came over it: no entering event will
+        // follow, so start the wait here once SwiftUI has placed it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            let point = window.mouseLocationOutsideOfEventStream
+            if self.hoverRect.contains(self.convert(point, from: nil)) { HoverHints.shared.hover(self, at: point) }
+        }
     }
 }
 
 @MainActor
 final class HoverHints {
     static let shared = HoverHints()
+    /// Screen checks (`-showHint <id>`) draw a hint without a pointer, so its anchor stays.
+    static let keepsAnchors = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
+        && UserDefaults.standard.string(forKey: "showHint") != nil
     private weak var anchor: HintAnchorView?
     private var pending: Task<Void, Never>?
     private var start = NSPoint.zero

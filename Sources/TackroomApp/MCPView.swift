@@ -51,7 +51,7 @@ struct MCPView: View {
                 }
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.86),
                                              .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-                .overlay(alignment: .bottom) { filterDock(attention: attention.count).padding(.bottom, 18) }
+                .overlay(alignment: .bottom) { filterDock(attention: attention.count).fixedSize().padding(.bottom, 18) }
             }
             .listColumnFrame()
             .frame(maxHeight: .infinity, alignment: .top)
@@ -114,7 +114,7 @@ struct MCPView: View {
             withAnimation(Theme.spring) { filter = f; selected = nil }
         } label: {
             Text(label)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12))
                 .foregroundStyle(filter == f ? Theme.ink : Theme.ink2)
                 .frame(width: 82, height: 28)
                 .background { if filter == f { Capsule().fill(Theme.soft).matchedGeometryEffect(id: "thumb", in: thumb) } }
@@ -201,7 +201,7 @@ struct MCPDetail: View {
                         .background(RoundedRectangle(cornerRadius: 6).fill(Theme.pillBg))
                         Text(scopeText).font(.system(size: 12)).foregroundStyle(Theme.ink2)
                     }
-                    Text(group.name).font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                    Text(group.name).font(Typeface.name()).tracking(-0.45)
                         .textSelection(.enabled).padding(.top, 10)
                     Text(lead).font(.system(size: 13.5)).lineSpacing(5).foregroundStyle(Theme.ink2)
                         .frame(maxWidth: 540, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -220,10 +220,10 @@ struct MCPDetail: View {
                     Color.clear.frame(height: 48)
                 }
                 .padding(EdgeInsets(top: 44, leading: 40, bottom: 0, trailing: 40))
-                .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 6)
-                .scrollProbe()
+                .arrives(appeared)
+                .scrollProbe($scrolled)
             }
-            .tracksScroll($scrolled)
+            .tracksScroll()
             TopFade(visible: scrolled)
             if let file = group.servers.first?.file {
                 IconCircleButton(systemImage: "folder", help: L("在 Finder 顯示設定檔")) {

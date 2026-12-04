@@ -105,18 +105,13 @@ struct UpdateReview: View {
         return ZStack(alignment: .bottom) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ticket(entry: entry, level: high.isEmpty ? (medium.isEmpty ? L("低") : L("中")) : L("高"),
-                           levelColor: high.isEmpty ? (medium.isEmpty ? Theme.green : Theme.amber) : Theme.red)
-                    Text(headline(high: high, medium: medium))
-                        .font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
-                        .hint(unknownBase || !high.isEmpty ? nil : lead(high: high, medium: medium))
-                        .padding(.top, 26)
+                    slip(entry: entry, findings: findings, high: high, medium: medium)
                     if unknownBase || !high.isEmpty {
                         Text(lead(high: high, medium: medium))
                             .font(.system(size: 13.5)).lineSpacing(5).foregroundStyle(Theme.ink2)
                             .frame(maxWidth: 540, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 10)
+                            .padding(.top, 16)
                     }
 
                     if let renamed = update.renamedTo {
@@ -139,24 +134,24 @@ struct UpdateReview: View {
                     sectionLabel(unknownBase ? L("本機版本與新版的差異") : L("作者的變更"),
                                  hint: unknownBase ? L("這些差異可能來自本機修改或作者更新。SKILL.md 的說明文字同樣屬於給 AI 的指令。")
                                      : L("SKILL.md 的說明文字同樣是給 AI 的指令，也需檢視。"))
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 26) {
                         ForEach(changes) { change in
-                            DiffCard(change: change, left: unknownBase ? L("本機版本") : edited ? L("原本的版本") : L("目前"), right: L("新版"))
+                            ProseDiff(change: change, left: unknownBase ? L("本機版本") : edited ? L("原本的版本") : L("目前"), right: L("新版"))
                         }
                     }
                     if edited {
                         sectionLabel(update.local == .edited(whitespaceOnly: true) ? L("本機修改（僅空格或換行）") : L("本機修改"),
                                      hint: L("與安裝時的版本比較。"))
-                        LazyVStack(spacing: 10) {
+                        LazyVStack(alignment: .leading, spacing: 26) {
                             ForEach(isReady ? details?.mine ?? [] : []) { change in
-                                DiffCard(change: change, left: L("原本的版本"), right: L("本機版本"))
+                                ProseDiff(change: change, left: L("原本的版本"), right: L("本機版本"))
                             }
                         }
                     }
                     Color.clear.frame(height: 90)
                 }
-                .padding(EdgeInsets(top: 58, leading: 40, bottom: 0, trailing: 40))
-                .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 6)
+                .padding(EdgeInsets(top: 52, leading: 40, bottom: 0, trailing: 40))
+                .arrives(appeared)
             }
             .defaultScrollAnchor(.top)
 
@@ -166,7 +161,7 @@ struct UpdateReview: View {
                         .disabled(model.isWriting)
                 } else if let message = confirming {
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(high.isEmpty ? Theme.ink : Theme.red)
+                        .font(.system(size: 12)).foregroundStyle(high.isEmpty ? Theme.ink : Theme.red)
                         .padding(.leading, 12).padding(.trailing, 4)
                     PillButton(title: L("取消")) { withAnimation(Theme.ease) { confirming = nil } }
                     PillButton(title: edited || unknownBase ? L("確定改用新版") : L("仍要套用"), primary: true) { confirming = nil; apply() }
@@ -214,7 +209,7 @@ struct UpdateReview: View {
         let subject = isReady ? details?.explanationSubject : nil
         let risk = VStack(alignment: .leading, spacing: 10) {
             riskMethodTitle
-            riskCard(findings: findings, high: high, medium: medium)
+            riskCard(findings: findings)
         }
         let explanation = VStack(alignment: .leading, spacing: 10) {
             ExplainControls(subject: subject)
@@ -226,7 +221,7 @@ struct UpdateReview: View {
         let layout = wideRiskReview ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
                                     : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
         return layout {
-            risk.frame(maxWidth: .infinity, alignment: .leading)
+            if !findings.isEmpty { risk.frame(maxWidth: .infinity, alignment: .leading) }
             if update.project == nil {
                 explanation.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -236,28 +231,15 @@ struct UpdateReview: View {
         .padding(.top, 30)
     }
 
-    private func riskCard(findings: [RiskFinding], high: [RiskFinding], medium: [RiskFinding]) -> some View {
+    /// What the check found, most serious first. The counts are on the slip above.
+    private func riskCard(findings: [RiskFinding]) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                stat("\(changes.count)", unknownBase ? L("不同的檔案") : L("作者修改的檔案"), Theme.ink)
-                Theme.line.frame(width: 0.5)
-                stat("\(high.count)", L("高風險"), high.isEmpty ? Theme.ink : Theme.red)
-                Theme.line.frame(width: 0.5)
-                stat("\(medium.count)", L("需留意"), medium.isEmpty ? Theme.ink : Theme.amber)
-            }
-            .padding(.vertical, 12)
-            .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
-            if isReady && findings.isEmpty {
-                Text(L("沒有發現風險")).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).frame(height: 42)
-            }
             ForEach(Array(findings.enumerated()), id: \.offset) { i, f in
                 HStack(spacing: 12) {
                     Text(f.severity == .high ? L("高") : f.severity == .medium ? L("注意") : L("提醒"))
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .font(Typeface.data(11)).fontWeight(.semibold)
                         .foregroundStyle(color(f.severity))
-                        .frame(width: 36, height: 19)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(color(f.severity).opacity(0.12)))
+                        .frame(width: 36, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(f.text).font(.system(size: 12.5)).lineLimit(1)
                         let why = Words.riskWhy(f.text)
@@ -321,55 +303,66 @@ struct UpdateReview: View {
         return high.isEmpty ? L("有數項需要留意，請檢視後再決定。") : L("建議先檢視下方變更；套用前會再次確認。")
     }
 
-    /// Header: what is updating and how risky, then the two versions side by side.
-    private func ticket(entry: LockEntry?, level: String, levelColor: Color) -> some View {
+    /// The change slip: a stub with the two versions, old above new, and the
+    /// conclusion beside it with the counts on dotted rows.
+    private func slip(entry: LockEntry?, findings: [RiskFinding], high: [RiskFinding], medium: [RiskFinding]) -> some View {
         let installed = entry.flatMap { ISO8601DateFormatter().date(from: $0.installedAt) }
             .map { $0.formatted(.dateTime.month().day()) + L("安裝") }
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.down.circle").font(.system(size: 10, weight: .semibold))
-                    Text("更新").font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(Theme.ink2)
-                .padding(.horizontal, 7).frame(height: 20)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.pillBg))
-                Text(Self.ticketSummary(name: update.name, project: update.project?.name, agentCount: entry?.harnesses.count ?? 0))
-                    .font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                Spacer(minLength: 8)
-                HStack(spacing: 5) {
-                    Circle().fill(levelColor).frame(width: 6, height: 6)
-                    Text(L("\(level)風險")).font(.system(size: 11.5, weight: .semibold))
-                }
-                .foregroundStyle(levelColor)
-                .padding(.horizontal, 9).frame(height: 22)
-                .background(Capsule().fill(levelColor.opacity(0.12)))
+        let note = edited ? L("含本機修改") : unknownBase ? L("無法對應上游版本") : installed
+        let subject = Self.slipSubject(name: update.name, project: update.project?.name, agentCount: entry?.harnesses.count ?? 0)
+        let stub = VStack(spacing: 3) {
+            Text(L("目前")).font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
+            Text(update.fromCommit ?? L("本機版")).font(Typeface.data(15)).foregroundStyle(Theme.ink)
+            if let note {
+                Text(note).font(Typeface.data(10.5)).foregroundStyle(edited || unknownBase ? Theme.amber : Theme.ink3)
             }
-            HStack(alignment: .top, spacing: 0) {
-                version(L("目前版本"), update.fromCommit ?? L("本機版"),
-                        edited ? L("含本機修改") : unknownBase ? L("無法對應上游版本") : installed, color: Theme.ink2)
-                Image(systemName: "arrow.right").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink3)
-                    .frame(width: 44).padding(.top, 21)
-                version(L("新版本"), update.toCommit, nil, color: Theme.ink)
-                Spacer(minLength: 0)
-            }
-            .padding(EdgeInsets(top: 14, leading: 18, bottom: 14, trailing: 18))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .card()
+            Text("↓").font(Typeface.data(12)).foregroundStyle(Theme.ink3).padding(.vertical, 2).accessibilityHidden(true)
+            Text(L("新版本")).font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
+            Text(update.toCommit).font(Typeface.data(15)).foregroundStyle(Theme.ink)
         }
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .multilineTextAlignment(.center)
+        .frame(width: 120)
+        .padding(.vertical, 16)
+        let main = VStack(alignment: .leading, spacing: 8) {
+            Text(headline(high: high, medium: medium))
+                .font(Typeface.name(22)).tracking(-0.2)
+                .fixedSize(horizontal: false, vertical: true)
+                .hint(unknownBase || !high.isEmpty ? nil : lead(high: high, medium: medium))
+            VStack(spacing: 0) {
+                LeaderRow(item: LeaderItem(key: subject.key, value: subject.value))
+                LeaderRow(item: LeaderItem(key: unknownBase ? L("不同的檔案") : L("作者修改的檔案"), value: "\(changes.count)"))
+                LeaderRow(item: LeaderItem(key: L("高風險 / 需留意"), value: "\(high.count) / \(medium.count)",
+                                           tone: !high.isEmpty ? Theme.red : !medium.isEmpty ? Theme.amber : Theme.ink))
+            }
+            if isReady && findings.isEmpty {
+                HStack(spacing: 6) {
+                    ManagedMark(size: 13)
+                    Text(L("沒有發現風險")).font(.system(size: 12.5)).foregroundStyle(Theme.green)
+                    riskMethodTitle
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(EdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        return HStack(alignment: .center, spacing: 0) {
+            stub
+            RuleLine(vertical: true)
+                .stroke(Theme.selStroke, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .frame(width: 1)
+            main
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.paper)
+            .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Theme.hair, lineWidth: 0.5)))
     }
 
-    static func ticketSummary(name: String, project: String?, agentCount: Int) -> String {
-        if let project { return L("\(name) · 專案 \(project) · 影響 \(agentCount) 個 agent") }
-        return L("\(name) · 影響 \(agentCount) 個 agent")
-    }
-
-    private func version(_ cap: String, _ value: String, _ sub: String?, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(cap).font(.system(size: 11)).foregroundStyle(Theme.ink3)
-            Text(value).font(.system(size: 17, weight: .semibold, design: .monospaced)).foregroundStyle(color)
-            if let sub { Text(sub).font(.system(size: 11)).foregroundStyle(Theme.ink3) }
-        }
+    /// The slip's first row: 「sync-clean · 專案 my-blog · 影響 ……… 1 個 agent」.
+    static func slipSubject(name: String, project: String?, agentCount: Int) -> (key: String, value: String) {
+        let key = ([name] + (project.map { [L("專案 \($0)")] } ?? []) + [L("影響")]).joined(separator: " · ")
+        return (key, L("\(agentCount) 個 agent"))
     }
 
     private var riskMethodTitle: some View {
@@ -402,14 +395,6 @@ struct UpdateReview: View {
             .padding(.top, 30).padding(.bottom, 10)
     }
 
-    private func stat(_ v: String, _ k: String, _ c: Color) -> some View {
-        VStack(spacing: 3) {
-            Text(v).font(.system(size: 21, weight: .semibold, design: .rounded).monospacedDigit()).foregroundStyle(c)
-            Text(k).font(.system(size: 11)).foregroundStyle(Theme.ink3)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
     private func apply() {
         let ops = model.operations
         let u = update
@@ -431,15 +416,6 @@ struct UpdateReview: View {
                 model.run(plan)
             }
         }
-    }
-}
-
-struct Line: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-        return p
     }
 }
 
@@ -574,6 +550,212 @@ struct DiffCard: View {
             if last >= 0 && i > last + 1 { out.append(nil) }
             out.append(lines[i]); last = i
         }
+        return out
+    }
+}
+
+// MARK: - Changes marked on the text
+
+/// A changed file read as text: unchanged context in the third ink, and the
+/// change marked on the sentence itself, deletions struck through in red and
+/// insertions underlined on a green wash. Line numbers sit in the margin.
+/// 「逐行對照」 opens the side-by-side view for the file.
+struct ProseDiff: View {
+    let change: FileChange
+    var left = L("目前")
+    var right = L("新版")
+    @State private var sideBySide = false
+
+    /// One printed line: its number and its pieces.
+    struct ProseLine: Hashable {
+        enum Mark: Hashable { case same, deleted, inserted }
+        struct Piece: Hashable {
+            var text: String
+            var mark: Mark
+        }
+        var number: Int
+        var pieces: [Piece]
+        var context: Bool
+    }
+
+    var body: some View {
+        let reading = ["md", "markdown", "txt", ""].contains((change.path as NSString).pathExtension.lowercased())
+        let lines = change.lines.map(Self.prose) ?? []
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(change.path).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                if change.isUnanalysed {
+                    Text(L("未分析")).foregroundStyle(Theme.amber)
+                }
+                Spacer(minLength: 8)
+                Text(summary).foregroundStyle(change.severity == .high ? Theme.red : Theme.ink3)
+                if change.lines != nil {
+                    Button(sideBySide ? L("收起對照") : L("逐行對照")) { withAnimation(Theme.ease) { sideBySide.toggle() } }
+                        .buttonStyle(HoverTint(radius: 12, base: Theme.soft, hPad: 10, height: 24))
+                        .font(Typeface.aux).foregroundStyle(Theme.ink)
+                }
+            }
+            .font(Typeface.data())
+            .padding(.bottom, 6)
+            .overlay(alignment: .bottom) { Theme.selStroke.frame(height: 0.5) }
+            .padding(.bottom, 8)
+
+            if sideBySide {
+                DiffCard(change: change, left: left, right: right)
+                    .transition(Motion.rise(-4))
+            } else if change.kind == .modified, change.lines != nil, !change.isInIgnoredPath {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        if let line {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("\(line.number)").font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
+                                    .frame(width: 30, alignment: .trailing)
+                                Self.text(line, reading: reading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.vertical, 3)
+                        } else {
+                            Text("⋯").font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
+                                .frame(width: 30, alignment: .trailing).padding(.vertical, 1)
+                        }
+                    }
+                }
+                .textSelection(.enabled)
+                .transition(.opacity)
+            } else if change.lines == nil {
+                Text(L("二進位檔或檔案過大，無法顯示")).font(Typeface.aux).foregroundStyle(Theme.ink3)
+            }
+        }
+    }
+
+    /// 「改了 2 處」, 「新增檔案 · 12 行」, 「刪除檔案 · 8 行」.
+    private var summary: String {
+        let count = change.lines?.count ?? 0
+        switch change.kind {
+        case .added: return L("新增檔案 · \(count) 行")
+        case .removed: return L("刪除檔案 · \(count) 行")
+        case .modified: return change.lines.map { L("改了 \(Self.hunks($0)) 處") } ?? L("修改")
+        }
+    }
+
+    private static func text(_ line: ProseLine, reading: Bool) -> some View {
+        var out = AttributedString()
+        for piece in line.pieces {
+            var a = AttributedString(piece.text)
+            switch piece.mark {
+            case .same: a.foregroundColor = line.context ? Theme.ink3 : Theme.ink
+            case .deleted:
+                a.foregroundColor = Theme.red
+                a.strikethroughStyle = Text.LineStyle(pattern: .solid, color: Theme.red)
+            case .inserted:
+                a.foregroundColor = Theme.ink
+                a.backgroundColor = Theme.green.opacity(0.13)
+                a.underlineStyle = Text.LineStyle(pattern: .solid, color: Theme.green)
+            }
+            out += a
+        }
+        return Text(out).font(reading ? Typeface.reading(15) : Typeface.data(12)).lineSpacing(reading ? 6 : 3)
+    }
+
+    /// Places where the file changed: each run of removed and added lines.
+    static func hunks(_ lines: [LineDiff]) -> Int {
+        var n = 0, inRun = false
+        for l in lines {
+            if l.kind == .same { inRun = false } else if !inRun { n += 1; inRun = true }
+        }
+        return n
+    }
+
+    /// The changed lines with one line of context on each side; nil marks a gap.
+    /// A removed line followed by an added one is read as one line edited in
+    /// place: only the words that differ are marked.
+    static func prose(_ lines: [LineDiff]) -> [ProseLine?] {
+        func context(_ l: LineDiff) -> ProseLine? {
+            l.text.trimmingCharacters(in: .whitespaces).isEmpty ? nil
+                : ProseLine(number: l.newNumber ?? 0, pieces: [.init(text: l.text, mark: .same)], context: true)
+        }
+        var out: [ProseLine?] = []
+        /// The last source line printed (or skipped as blank context).
+        var printedThrough = -1
+        var i = 0
+        while i < lines.count {
+            guard lines[i].kind != .same else { i += 1; continue }
+            let start = i
+            var removed: [LineDiff] = [], added: [LineDiff] = []
+            while i < lines.count, lines[i].kind != .same {
+                if lines[i].kind == .removed { removed.append(lines[i]) } else { added.append(lines[i]) }
+                i += 1
+            }
+            let first = start > 0 ? start - 1 : start
+            if printedThrough >= 0, first > printedThrough + 1 { out.append(nil) }
+            if start > 0, start - 1 > printedThrough, let c = context(lines[start - 1]) { out.append(c) }
+            for k in 0..<max(removed.count, added.count) {
+                let old = k < removed.count ? removed[k] : nil, new = k < added.count ? added[k] : nil
+                let number = new?.newNumber ?? old?.oldNumber ?? 0
+                if let old, let new {
+                    out.append(ProseLine(number: number, pieces: words(old.text, new.text), context: false))
+                } else if let old {
+                    out.append(ProseLine(number: number, pieces: [.init(text: old.text, mark: .deleted)], context: false))
+                } else if let new {
+                    out.append(ProseLine(number: number, pieces: [.init(text: new.text, mark: .inserted)], context: false))
+                }
+            }
+            printedThrough = i - 1
+            // The line after, unless it is also the line before the next change.
+            if i < lines.count, lines[i].kind == .same {
+                if let c = context(lines[i]) { out.append(c) }
+                printedThrough = i
+            }
+        }
+        return out
+    }
+
+    /// The same start and end kept plain, the differing middle marked:
+    /// 「check ~~the answer.~~ __the answer against the source.__」.
+    static func words(_ old: String, _ new: String) -> [ProseLine.Piece] {
+        let a = tokens(old), b = tokens(new)
+        var prefix = 0
+        while prefix < min(a.count, b.count), a[prefix] == b[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < min(a.count, b.count) - prefix, a[a.count - 1 - suffix] == b[b.count - 1 - suffix] { suffix += 1 }
+        var out: [ProseLine.Piece] = []
+        var head = a[..<prefix].joined(), gone = a[prefix..<(a.count - suffix)].joined()
+        var came = b[prefix..<(b.count - suffix)].joined()
+        let tail = a[(a.count - suffix)...].joined()
+        // A pure addition or deletion keeps its leading space unmarked.
+        if gone.isEmpty, came.first?.isWhitespace == true {
+            head += came.prefix(while: \.isWhitespace); came = String(came.drop(while: \.isWhitespace))
+        } else if came.isEmpty, gone.first?.isWhitespace == true {
+            head += gone.prefix(while: \.isWhitespace); gone = String(gone.drop(while: \.isWhitespace))
+        }
+        if !head.isEmpty { out.append(.init(text: head, mark: .same)) }
+        if !gone.isEmpty { out.append(.init(text: gone, mark: .deleted)) }
+        // A space between the struck and the new words, except in Chinese.
+        if !gone.isEmpty && !came.isEmpty && !(gone + came).unicodeScalars.contains(where: { $0.value >= 0x2E80 }) {
+            out.append(.init(text: " ", mark: .same))
+        }
+        if !came.isEmpty { out.append(.init(text: came, mark: .inserted)) }
+        if !tail.isEmpty { out.append(.init(text: tail, mark: .same)) }
+        return out
+    }
+
+    /// Words, runs of spaces, and single characters of Chinese or punctuation.
+    static func tokens(_ s: String) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        var curIsWord = false, curIsSpace = false
+        for ch in s {
+            let word = ch.isLetter && !ch.unicodeScalars.contains { $0.value >= 0x2E80 } || ch.isNumber || ch == "_"
+            let space = ch.isWhitespace
+            if (word && curIsWord) || (space && curIsSpace) {
+                cur.append(ch)
+            } else {
+                if !cur.isEmpty { out.append(cur) }
+                cur = String(ch); curIsWord = word; curIsSpace = space
+            }
+        }
+        if !cur.isEmpty { out.append(cur) }
         return out
     }
 }

@@ -131,6 +131,7 @@ extension Operations {
                 preview.append(PreviewLine(kind: .change, text: L("捷徑改指向保留的那一份：\(short(copy.entryPath))")))
             } else {
                 let backup = "repairs/\(id)/\(entries.count)"
+                checks.append(.verifyNotLink(copy.entryPath))
                 if let hash = copy.contentHash { checks.append(.verifyUnchanged(path: copy.entryPath, hash: hash)) }
                 entries.append(RepairEntry(path: copy.entryPath, backup: backup, newLink: keepPath))
                 preview.append(PreviewLine(kind: .change, text: L("原資料夾移到垃圾桶，改成捷徑：\(short(copy.entryPath))（Tackroom 另存一份，可以恢復）")))
@@ -159,7 +160,9 @@ extension Operations {
                 preview.append(PreviewLine(kind: .add, text: L("放回捷徑 \(short(e.path))")))
             }
         }
-        steps.append(.writeFile(path: recordPath(), contents: record(entries, undo: true)))
+        // Named after the commit, so working out the same undo twice gives the same steps.
+        steps.append(.writeFile(path: store.root.appendingPathComponent("repairs/undo-\(commit.prefix(12)).json").path,
+                                contents: record(entries, undo: true)))
         steps.append(.commit(title))
         // The record names folders as they were then; an agent may have moved
         // to another folder since, and nothing is put back where none reads.
@@ -175,7 +178,7 @@ extension Operations {
 
     // MARK: Helpers
 
-    private func repairPlan(title: String, name: String, entries: [RepairEntry], preview: [PreviewLine],
+    func repairPlan(title: String, name: String, entries: [RepairEntry], preview: [PreviewLine],
                             checks: [Step] = [], empty: String) -> Plan {
         // Everything the preview relied on is checked again before the first write.
         var steps: [Step] = checks

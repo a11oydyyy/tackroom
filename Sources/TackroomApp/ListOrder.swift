@@ -221,7 +221,7 @@ struct SortButton: View {
             }
         } label: {
             Image(systemName: "arrow.up.arrow.down")
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 12.5))
                 .foregroundStyle(custom ? Theme.brand : Theme.ink2)
                 .frame(width: 32, height: 32)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(custom ? Theme.brand.opacity(0.10) : Theme.soft))

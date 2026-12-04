@@ -61,7 +61,7 @@ struct ActivityView: View {
                                    withAnimation(Theme.ease) { model.activitySkill = nil }
                                } label: {
                                    HStack(spacing: 6) {
-                                       Text("只看 \(skill)").font(.system(size: 12, weight: .medium))
+                                       Text("只看 \(skill)").font(.system(size: 12))
                                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
                                    }
                                    .foregroundStyle(Theme.ink)
@@ -241,7 +241,7 @@ struct ActivityDetail: View {
                     case .commit(let e):
                         Text(who(e.actor) + " · " + e.date.formatted(date: .long, time: .shortened))
                             .font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                        Text(e.title).font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                        Text(e.title).font(Typeface.name()).tracking(-0.45)
                             .fixedSize(horizontal: false, vertical: true)
                         if e.undone || !e.canUndo {
                             Text(e.undone ? L("此紀錄已恢復。") : L("此紀錄無法恢復。"))
@@ -251,14 +251,14 @@ struct ActivityDetail: View {
                             .padding(.top, 20)
                     case .external(let x):
                         Text(L("來源未知 · ") + x.date.formatted(date: .long, time: .shortened)).font(.system(size: 12)).foregroundStyle(Theme.amber)
-                        Text(L("\(x.name) 在 Tackroom 外部被修改")).font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                        Text(L("\(x.name) 在 Tackroom 外部被修改")).font(Typeface.name()).tracking(-0.45)
                             .hint(L("可在該 skill 頁面恢復，或保留目前內容。"))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(EdgeInsets(top: 58, leading: 40, bottom: 90, trailing: 40))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 6)
+                .arrives(appeared)
             }
             switch item {
             case .commit(let e) where e.canUndo:

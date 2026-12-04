@@ -149,7 +149,10 @@ public enum Inventory {
                         seenReal[real] = path
                     }
                     reports.append(report)
-                    for copy in scan.copies {
+                    // Claude Code names a plugin's skills `plugin:skill`, apart from the user's own.
+                    let prefix = ClaudePlugins.isPluginRoot(root) ? Self.pluginName(ofSkillsRoot: path).map { $0 + ":" } : nil
+                    for var copy in scan.copies {
+                        if let prefix { copy.name = prefix + copy.name }
                         placements.append(Placement(harnessID: adapter.id, copy: copy, root: root, rootPath: path,
                                                  state: root.scope == .project && !trusted ? .notLoadable(L("Gemini 尚未信任此專案")) : .loaded,
                                                  projectID: root.scope == .project ? project?.id : nil))
@@ -164,7 +167,11 @@ public enum Inventory {
     static func absolutePaths(for root: SkillRoot, adapter: HarnessAdapter, project: Project?) -> [String] {
         switch root.scope {
         case .global:
-            return Paths.glob(Paths.expand(root.path))
+            let paths = Paths.glob(Paths.expand(root.path))
+            guard ClaudePlugins.isPluginRoot(root) else { return paths }
+            // The cache keeps old versions and turned-off plugins too: only what Claude Code loads.
+            let on = Set(ClaudePlugins.load().skillRoots)
+            return paths.filter { on.contains(Paths.realpath($0) ?? $0) }
         case .project:
             guard let project else { return [] }
             var base = project.path
@@ -184,6 +191,12 @@ public enum Inventory {
             }
             return dirs
         }
+    }
+
+    /// `…/cache/<marketplace>/<plugin>/<version>/skills` → `plugin`.
+    static func pluginName(ofSkillsRoot path: String) -> String? {
+        let parts = path.split(separator: "/")
+        return parts.count >= 3 ? String(parts[parts.count - 3]) : nil
     }
 
     static func afterRemoving(_ paths: Set<String>, from placements: [Placement], adapter: HarnessAdapter) -> [Placement] {

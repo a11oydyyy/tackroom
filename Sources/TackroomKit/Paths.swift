@@ -10,8 +10,11 @@ public enum Paths {
         scopedHome ?? standInHome() ?? FileManager.default.homeDirectoryForCurrentUser
     }
 
-    static func standInHome(in environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
-        guard let override = environment["TACKROOM_HOME"], !override.isEmpty else { return nil }
+    /// Reads the variable straight from the process (no copy of the whole
+    /// environment), since every path the views show goes through `home`.
+    public static func standInHome(in environment: [String: String]? = nil) -> URL? {
+        let value = environment.map { $0["TACKROOM_HOME"] } ?? getenv("TACKROOM_HOME").map { String(cString: $0) }
+        guard let override = value, !override.isEmpty else { return nil }
         return URL(fileURLWithPath: override, isDirectory: true)
     }
 

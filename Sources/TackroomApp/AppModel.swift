@@ -1,4 +1,5 @@
 import Foundation
+import CoreServices
 import Observation
 import SwiftUI
 import TackroomKit
@@ -19,6 +20,14 @@ enum SidebarItem: Hashable {
     var isProject: Bool {
         if case .project = self { return true }
         return false
+    }
+
+    /// Pages that show the 自動分類 button while some skill has no tag.
+    var offersAutoTag: Bool {
+        switch self {
+        case .overview, .untagged, .tag: true
+        default: false
+        }
     }
 }
 
@@ -65,6 +74,12 @@ final class AppModel {
     var paletteShown = false
     /// A skill to show once the page ⌘K switched to is up.
     @ObservationIgnored var pendingOpen: String?
+    /// A skill to select and bring into view on the page being opened (an
+    /// agent icon in a list row). The page change selects it; the new list
+    /// column scrolls to it when it appears, then clears it.
+    @ObservationIgnored var reveal: (name: String, page: SidebarItem)?
+    /// The skill to reveal, while the page it was meant for is the one shown.
+    var revealName: String? { reveal.flatMap { $0.page == (selection ?? .overview) ? $0.name : nil } }
     /// A refresh asked for while a scan was running (for example after
     /// Settings moved a folder): run once more when that scan ends, so the
     /// new settings are always read.
@@ -84,6 +99,7 @@ final class AppModel {
         didSet {
             if selection != .updates { updateRequest = nil }
             if selection != oldValue {
+                autoTagDraft = nil
                 recordInteraction()
                 endSpotlight(immediately: true)
                 if let project = installSpotlightProject, oldValue == .project(project.id) {
@@ -102,6 +118,7 @@ final class AppModel {
     var selectedSkills: Set<String> = []
     var isMultiSelecting: Bool { selectedSkills.count > 1 }
     var tagPrompt: TagPrompt?
+    var autoTagDraft: AutoTagDraft?
 
     func clearMultiSelection() {
         recordInteraction()
@@ -129,6 +146,7 @@ final class AppModel {
             mcpInputs = [:]
             createDraft.keepPreview(for: proposal)
             if undoBatchReview?.confirmation != proposal { undoBatchReview = nil }
+            if deleteReview?.confirmation != proposal { deleteReview = nil }
         }
     }
     @ObservationIgnored var mcpInputs: [String: MCPLaunch] = [:]
@@ -145,6 +163,9 @@ final class AppModel {
     func revisitRecovery() { recoveryDeferred = false }
     var isWriting = false
     var undoBatchReview: BatchUndoReview?
+    var deleteReview: DeleteReview?
+    /// The next scan's list changes animate (set after a confirmed change).
+    @ObservationIgnored var animateNextScan = false
     /// Install sheet, optionally opened with something dropped on the window.
     var installSource: URL?
     var showingInstall = false
@@ -312,13 +333,20 @@ final class AppModel {
         projects = projectList.load()
         docSync = DocSync.load(from: state.appendingPathComponent("docsync.json"))
         pins = Pins(url: state.appendingPathComponent("pins.json"))
+        notes = SkillNotes(url: state.appendingPathComponent("notes.json"))
+        originMarks = SkillNotes(url: state.appendingPathComponent("origins.json"))
         dismissed = DismissedNotices(url: state.appendingPathComponent("dismissed.json"))
         lastUpdateCheck = defaults?.object(forKey: Self.lastCheckKey) as? Date
         sidebarWidth = Self.storedWidth("sidebarWidth", 216, Self.sidebarRange, defaults: defaults)
         listWidth = Self.storedWidth("listWidth", 392, Self.listRange, defaults: defaults)
         welcomeShown = defaults?.bool(forKey: "welcomeSeen") != true
         let screenCheck = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
-        let sortSettings = screenCheck ? defaults?.volatileDomain(forName: UserDefaults.argumentDomain) : nil
+        let arguments = defaults?.volatileDomain(forName: UserDefaults.argumentDomain)
+        let sortSettings = screenCheck ? arguments : nil
+        let savedSections = arguments?["sidebarCollapsed"] == nil ? defaults?.stringArray(forKey: "sidebarCollapsed")
+            : defaults?.persistentDomain(forName: Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)?["sidebarCollapsed"] as? [String]
+        let launchSections = screenCheck ? (arguments?["sidebarCollapsed"] as? String)?.components(separatedBy: ",") : nil
+        sidebarCollapsed = Set((launchSections ?? savedSections ?? []).compactMap(SidebarSection.init(rawValue:)))
         let savedSort = defaults?.persistentDomain(forName: Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)
         skillSort = SkillSort(rawValue: (sortSettings?["skillSort"] ?? savedSort?["skillSort"]) as? String ?? "") ?? .smart
         sortReversed = sortSettings?["sortReversed"] != nil
@@ -334,9 +362,12 @@ final class AppModel {
         if defaults.bool(forKey: "selectMCP") { selection = .mcp }
         if defaults.bool(forKey: "selectDocs") { selection = .docs }
         if let tag = defaults.string(forKey: "selectTag") { selection = .tag(tag) }
-        if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil, defaults.bool(forKey: "showCreate") { showingCreate = true }
+        if defaults.bool(forKey: "selectUntagged") { selection = .untagged }
+        // `-listSearch <text>` starts the list filtered (stand-in home only).
+        if Paths.standInHome() != nil, let q = defaults.string(forKey: "listSearch") { searchText = q }
+        if Paths.standInHome() != nil, defaults.bool(forKey: "showCreate") { showingCreate = true }
         // `-paletteQuery <text>` opens ⌘K with that text (stand-in home only).
-        if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil, defaults.string(forKey: "paletteQuery") != nil { paletteShown = true }
+        if Paths.standInHome() != nil, defaults.string(forKey: "paletteQuery") != nil { paletteShown = true }
         if let project = defaults.string(forKey: "selectProject"), let p = projects.first(where: { $0.name == project }) {
             selection = .project(p.id)
         }
@@ -348,24 +379,28 @@ final class AppModel {
             pendingSkill = name
         }
         if defaults.bool(forKey: "showAttention") { listFilter = .attention }
+        demoAutoTag = screenCheck && defaults.bool(forKey: "showAutoTag")
         if screenCheck, defaults.bool(forKey: "showManual") { listFilter = .manual }
         if defaults.bool(forKey: "showUnmanaged") { manageFilter = .unmanaged }
         if let query = defaults.string(forKey: "activitySearch") { activitySearch = query }
         activitySkill = defaults.string(forKey: "activitySkill")
         // Screen checks in a stand-in home only: `-proposeAdopt <name>` opens that
         // preview after the first scan; `-autoConfirm <seconds>` then confirms it.
-        if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil {
+        if Paths.standInHome() != nil {
             demoAdopt = defaults.string(forKey: "proposeAdopt")
             // `-multiSelect a,b` opens with several skills picked.
             if let list = defaults.string(forKey: "multiSelect") { selectedSkills = Set(list.split(separator: ",").map(String.init)) }
             demoConfirmAfter = defaults.double(forKey: "autoConfirm")
             demoInstall = defaults.string(forKey: "showInstall")
+            demoDelete = defaults.string(forKey: "proposeDelete")
         }
     }
 
+    private var demoAutoTag = false
     var demoAdopt: String?
     var demoConfirmAfter: Double = 0
     var demoInstall: String?
+    var demoDelete: String?
 
     /// Applied after the first scan, because selection changes clear it.
     var pendingSkill: String?
@@ -382,6 +417,7 @@ final class AppModel {
             return
         }
         isScanning = true
+        let eventID = FSEventsGetCurrentEventId()
         let store = operations.store
         let adapters = AdapterConfig.load(from: home.appendingPathComponent(".tackroom/adapters.toml"))
         let temporaryProject = installSpotlightProject.flatMap { candidate in
@@ -456,24 +492,36 @@ final class AppModel {
         let proposalOps = Operations(store: operations.store, adapters: adapters, home: home)
         self.proposals = await detachedInHome { (try? queue.refreshed(operations: proposalOps)) ?? queue.all() }.value
         refreshExplanations()
-        self.adapters = adapters
-        self.lock = lock
-        dateCache = [:]
-        installedDates = [:]
-        scriptCache = [:]
-        tagBook = TagBook(url: tagBook.url)
-        pins = Pins()
-        moveLegacyTags()
-        // Newly changed outside Tackroom: note it once (source unknown). On the
-        // first scan, skip names already noted earlier.
-        let alreadyNoted = hasScanned ? self.drifted : Set(ExternalLog().load().map(\.name))
-        externalLog = ExternalLog().record(newlyDrifted: drifted.subtracting(alreadyNoted).sorted())
-        self.drifted = drifted
-        self.activity = activity
-        self.undoableActivityBatches = undoableBatches
-        self.interrupted = interrupted
-        self.globalResults = global
-        self.projectScans = perProject
+        // Rows a confirmed change removed leave the list gently instead of vanishing.
+        let animated = animateNextScan && !Theme.reduceMotion
+        animateNextScan = false
+        withAnimation(animated ? Theme.settle : nil) {
+            self.adapters = adapters
+            self.lock = lock
+            dateCache = [:]
+            realpathCache = [:]
+            installedDates = [:]
+            scriptCache = [:]
+            tagBook = TagBook(url: tagBook.url)
+            pins = Pins()
+            notes = SkillNotes(url: notes.url)
+            familyKeys = [:]
+            skillsShLock = nil
+            originMarks = SkillNotes(url: originMarks.url)
+            provenanceRecords = nil
+            provenanceCache = [:]
+            moveLegacyTags()
+            // Newly changed outside Tackroom: note it once (source unknown). On the
+            // first scan, skip names already noted earlier.
+            let alreadyNoted = hasScanned ? self.drifted : Set(ExternalLog().load().map(\.name))
+            externalLog = ExternalLog().record(newlyDrifted: drifted.subtracting(alreadyNoted).sorted())
+            self.drifted = drifted
+            self.activity = activity
+            self.undoableActivityBatches = undoableBatches
+            self.interrupted = interrupted
+            self.globalResults = global
+            self.projectScans = perProject
+        }
         if let temporaryProject, installSpotlightProject?.id != temporaryProject.id {
             self.projectScans[temporaryProject.id] = nil
         }
@@ -486,6 +534,7 @@ final class AppModel {
             Task { await self.refresh(forceUsage: forceUsage) }
         }
         self.hasScanned = true
+        scanEventID = eventID
         self.lastScan = Date()
         // Updates that were just applied, skipped or pinned drop out at once;
         // then everything is compared again with the files as they are now.
@@ -512,10 +561,45 @@ final class AppModel {
                 }
             }
         }
+        // `-proposeDelete a,b` opens the delete preview (with `-autoConfirm`, confirms it);
+        // `-proposeDelete name@2` opens 「從 agent 移除」's second choice instead.
+        if let list = demoDelete, let at = list.firstIndex(of: "@"), let index = Int(list[list.index(after: at)...]),
+           let group = detailGroup(named: String(list[..<at]), in: .overview) {
+            demoDelete = nil
+            let choices = removalChoices(group, in: .overview)
+            if choices.indices.contains(index - 1) { choices[index - 1].run() }
+        }
+        if let list = demoDelete {
+            demoDelete = nil
+            let names = list.split(separator: ",").map(String.init)
+            let ops = operations, groups = deletableGroups(names, in: .overview), wait = demoConfirmAfter
+            Task { @MainActor in
+                let review = await detachedInHome { ops.prepareDelete(groups) }.value
+                proposal = review.confirmation
+                deleteReview = review
+                guard wait > 0 else { return }
+                try? await Task.sleep(for: .seconds(wait))
+                self.runDelete(review)
+            }
+        }
         if let path = demoInstall {
             demoInstall = nil
             installSource = URL(fileURLWithPath: path)
             showingInstall = true
+        }
+        // Screen check in a stand-in home: `-selectSkills a,b,c` opens with several picked.
+        if !launchSelectionApplied, Paths.standInHome() != nil,
+           let list = UserDefaults.standard.string(forKey: "selectSkills") {
+            launchSelectionApplied = true
+            let names = Set(list.split(separator: ",").map(String.init))
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.5))
+                self.selectedSkills = names
+            }
+        }
+        if demoAutoTag {
+            demoAutoTag = false
+            openAutoTag()
         }
         if let pending = pendingSkill {
             pendingSkill = nil
@@ -528,11 +612,30 @@ final class AppModel {
         }
     }
 
+    @ObservationIgnored private var launchSelectionApplied = false
+
     /// Disk lookups the list and detail repeat on every redraw; cleared on each scan.
     @ObservationIgnored let installDateFormatter = ISO8601DateFormatter()
     @ObservationIgnored var installedDates: [String: Date?] = [:]
     @ObservationIgnored var dateCache: [String: Date?] = [:]
+    /// Resolved folder paths, until the next scan (views compare them many times per update).
+    @ObservationIgnored var realpathCache: [String: String] = [:]
+
+    /// Whether two paths are the same folder once links are followed.
+    func samePlace(_ a: String, _ b: String) -> Bool {
+        func resolved(_ path: String) -> String {
+            if let hit = realpathCache[path] { return hit }
+            let real = Paths.realpath(path) ?? path
+            realpathCache[path] = real
+            return real
+        }
+        return resolved(a) == resolved(b)
+    }
     @ObservationIgnored var scriptCache: [String: Int] = [:]
+    @ObservationIgnored var familyKeys: [String: String?] = [:]
+    @ObservationIgnored var skillsShLock: SkillsShLock?
+    @ObservationIgnored var provenanceRecords: ProvenanceRecords?
+    @ObservationIgnored var provenanceCache: [String: SkillProvenance] = [:]
 
     var sidebarWidth: CGFloat {
         didSet { defaults?.set(Double(sidebarWidth), forKey: "sidebarWidth") }
@@ -552,47 +655,87 @@ final class AppModel {
         if item == .untagged {
             return groups(for: .overview, search: search).filter { tag(of: $0.name) == nil }
         }
-        var groups: [SkillGroup]
-        if let cached = groupCache[item] {
-            groups = cached
-        } else {
-            let order = adapters.map(\.id)
-            var placements: [Placement]
-            switch item {
-            case .overview:
-                placements = globalResults.flatMap(\.placements)
-                for scan in projectScans.values {
-                    placements += scan.results.flatMap(\.placements).filter { $0.scope == .project }
-                }
-            case .global:
-                placements = globalResults.flatMap(\.placements)
-            case .project(let id):
-                placements = projectScans[id]?.results.flatMap(\.placements) ?? []
-            case .agent(let id):
-                placements = globalResults.first { $0.adapter.id == id }?.placements ?? []
-            case .activity, .updates, .proposals, .mcp, .docs, .untagged:
-                placements = []
-            case .tag(let name):
-                // Same places as the overview (global and projects), so the count and the page agree.
-                let names = tagBook.skills(tagged: name)
-                placements = globalResults.flatMap(\.placements).filter { names.contains($0.copy.name) }
-                for scan in projectScans.values {
-                    placements += scan.results.flatMap(\.placements).filter { $0.scope == .project && names.contains($0.copy.name) }
-                }
-            }
-            groups = Overview.groups(placements: placements, harnessOrder: order)
-            groupCache[item] = groups
-        }
-        // Managed skills that no agent has on right now still belong in the list.
-        let keepsStored: Bool = { switch item { case .overview, .global, .tag: return true; default: return false } }()
-        if keepsStored {
+        var groups = scannedGroups(for: item)
+        if keepsStoredCopies(item) {
             let present = Set(groups.map(\.name))
-            let tagged: Set<String>? = { if case .tag(let t) = item { return Set(tagBook.skills(tagged: t)) } else { return nil } }()
+            let tagged = taggedNames(item)
             for (name, copy) in storedCopies where !present.contains(name) && (tagged?.contains(name) ?? true) {
                 groups.append(SkillGroup(name: name, description: copy.description, placements: [], issues: [], stored: copy))
             }
             groups.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
+        decorate(&groups, in: item)
+        if search, !searchText.isEmpty {
+            groups = groups.filter {
+                $0.name.localizedCaseInsensitiveContains(searchText) || $0.description.localizedCaseInsensitiveContains(searchText)
+                    || tagBook.tags(of: $0.name).contains { $0.localizedCaseInsensitiveContains(searchText) }
+                    || notes.note(of: $0.name)?.text.localizedCaseInsensitiveContains(searchText) == true
+                    || skillText[$0.name]?.localizedCaseInsensitiveContains(searchText) == true
+            }
+        }
+        return groups
+    }
+
+    /// One skill as `groups(for:search: false)` would give it, without working
+    /// out every other skill on the page. Menus and the detail pane ask for
+    /// single skills many times per update, once for each row.
+    func singleGroup(named name: String, in item: SidebarItem) -> SkillGroup? {
+        if item == .untagged {
+            return tag(of: name) == nil ? singleGroup(named: name, in: .overview) : nil
+        }
+        var found = scannedGroups(for: item).first { $0.name == name }
+        if found == nil, keepsStoredCopies(item), let copy = storedCopies[name], taggedNames(item)?.contains(name) ?? true {
+            found = SkillGroup(name: name, description: copy.description, placements: [], issues: [], stored: copy)
+        }
+        guard let found else { return nil }
+        var one = [found]
+        decorate(&one, in: item)
+        return one[0]
+    }
+
+    /// The skills found on disk for a page, grouped by name (cached until the next scan).
+    private func scannedGroups(for item: SidebarItem) -> [SkillGroup] {
+        if let cached = groupCache[item] { return cached }
+        let order = adapters.map(\.id)
+        var placements: [Placement]
+        switch item {
+        case .overview:
+            placements = globalResults.flatMap(\.placements)
+            for scan in projectScans.values {
+                placements += scan.results.flatMap(\.placements).filter { $0.scope == .project }
+            }
+        case .global:
+            placements = globalResults.flatMap(\.placements)
+        case .project(let id):
+            placements = projectScans[id]?.results.flatMap(\.placements) ?? []
+        case .agent(let id):
+            placements = globalResults.first { $0.adapter.id == id }?.placements ?? []
+        case .activity, .updates, .proposals, .mcp, .docs, .untagged:
+            placements = []
+        case .tag(let name):
+            // Same places as the overview (global and projects), so the count and the page agree.
+            let names = tagBook.skills(tagged: name)
+            placements = globalResults.flatMap(\.placements).filter { names.contains($0.copy.name) }
+            for scan in projectScans.values {
+                placements += scan.results.flatMap(\.placements).filter { $0.scope == .project && names.contains($0.copy.name) }
+            }
+        }
+        let groups = Overview.groups(placements: placements, harnessOrder: order)
+        groupCache[item] = groups
+        return groups
+    }
+
+    /// Managed skills that no agent has on right now still belong in these lists.
+    private func keepsStoredCopies(_ item: SidebarItem) -> Bool {
+        switch item { case .overview, .global, .tag: return true; default: return false }
+    }
+
+    private func taggedNames(_ item: SidebarItem) -> Set<String>? {
+        if case .tag(let t) = item { return Set(tagBook.skills(tagged: t)) } else { return nil }
+    }
+
+    /// Management, drift and use, which change without a rescan.
+    private func decorate(_ groups: inout [SkillGroup], in item: SidebarItem) {
         let scope: String? = { if case .project(let id) = item { return project(id)?.path }; return nil }()
         for i in groups.indices {
             let global = lock.skills[groups[i].name]
@@ -606,14 +749,6 @@ final class AppModel {
         if usageCounting && !item.isProject {
             for i in groups.indices where unusedNames.contains(groups[i].name) { groups[i].issues.append(.unused) }
         }
-        if search, !searchText.isEmpty {
-            groups = groups.filter {
-                $0.name.localizedCaseInsensitiveContains(searchText) || $0.description.localizedCaseInsensitiveContains(searchText)
-                    || tagBook.tags(of: $0.name).contains { $0.localizedCaseInsensitiveContains(searchText) }
-                    || skillText[$0.name]?.localizedCaseInsensitiveContains(searchText) == true
-            }
-        }
-        return groups
     }
 
     func group(named name: String, in item: SidebarItem) -> SkillGroup? {
@@ -628,7 +763,7 @@ final class AppModel {
         case .project, .global: scope = item
         default: scope = spotlightInstallations[name].map { $0.projectID == nil } == true ? .global : .overview
         }
-        guard var group = groups(for: scope, search: false).first(where: { $0.name == name }) else { return nil }
+        guard var group = singleGroup(named: name, in: scope) else { return nil }
         if let installed = spotlightInstallations[name], installed.matches(group) {
             group.description = installed.copy.description
         }
@@ -750,28 +885,79 @@ final class AppModel {
     var changeTask: Task<Void, Never>?
 
     /// Rescans soon after any change in an agent folder or the store.
-    func startWatching(catchUp: Bool = true) {
+    func startWatching() {
+        // Resolve the folders (which reads the disk) off the main thread. The
+        // new subscription replays every change since the last scan began, so
+        // nothing between that scan and now is missed.
+        watchExplanation()
+        watchTask?.cancel()
+        watchTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self else { return }
+            let (wanted, roots, home) = self.watchedLocations()
+            let next = await Task.detached(priority: .userInitiated) {
+                FolderWatcher.Locations.resolve(wanted, projectRoots: roots, home: home)
+            }.value
+            guard !Task.isCancelled else { return }
+            if self.watcher == nil {
+                self.watcher = FolderWatcher { [weak self] in
+                    Task { @MainActor in self?.folderChanged() }
+                }
+            }
+            if self.watcher?.watch(next, since: self.scanEventID) == true, self.watcher?.needsCatchUp == true {
+                self.folderChanged()
+            }
+        }
+    }
+    private var watchTask: Task<Void, Never>?
+
+    /// The shown skill's folder, watched apart from everything else so that
+    /// showing another skill moves only this small subscription. Waits a
+    /// moment, so a quick run through the list resubscribes once.
+    func watchExplanation() {
+        explanationWatchTask?.cancel()
+        // Replays from the moment the page asked, so an edit while this waits isn't missed.
+        let since = FSEventsGetCurrentEventId()
+        explanationWatchTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self else { return }
+            let wanted = Set([self.explanationWatchedPath].compactMap { $0 })
+            let home = self.home
+            let next = await Task.detached(priority: .userInitiated) {
+                FolderWatcher.Locations.resolve(wanted, home: home)
+            }.value
+            guard !Task.isCancelled else { return }
+            if self.explanationWatcher == nil {
+                self.explanationWatcher = FolderWatcher { [weak self] in
+                    Task { @MainActor in self?.folderChanged() }
+                }
+            }
+            // The folders it lives in are already watched above; this adds a
+            // linked folder's own contents.
+            _ = self.explanationWatcher?.watch(next, since: since)
+        }
+    }
+    private var explanationWatchTask: Task<Void, Never>?
+    @ObservationIgnored private var explanationWatcher: FolderWatcher?
+    /// The file-system event just before the last scan read the disk.
+    @ObservationIgnored private var scanEventID: FSEventStreamEventId?
+
+    private func watchedLocations() -> (Set<String>, Set<String>, URL) {
         let adapterPaths = adapters.flatMap { adapter in
             // Codex lists a cache directory here, where unrelated writes would trigger rescans.
             let pluginFiles = adapter.id == DefaultAdapters.codex.id ? [] : adapter.mcpPluginFiles
             return adapter.globalRoots.map(\.path) + adapter.mcpFiles + pluginFiles
         }
-        let paths = (adapterPaths + AgentDocs.globalFiles).map(Paths.expand) + GeminiTrust.watchedInputs
+        let paths = (adapterPaths + AgentDocs.globalFiles + ClaudePlugins.inputs).map(Paths.expand) + GeminiTrust.watchedInputs
                     + [operations.store.root.path, proposalQueue.dir.path, explainQueue.dir.path,
                        home.appendingPathComponent(".tackroom/mcp/parked").path]
-                    + [explanationWatchedPath].compactMap { $0 }
         var projectRoots = Set(projectScans.values.flatMap { scan in
             scan.results.flatMap(\.roots).filter { $0.root.scope == .project }.map(\.path)
         })
         for project in projects where projectScans[project.id]?.access == .missing {
             projectRoots.insert(project.path)
         }
-        if watcher == nil {
-            watcher = FolderWatcher { [weak self] in
-                Task { @MainActor in self?.folderChanged() }
-            }
-        }
-        if watcher?.watch(paths, projectRoots: projectRoots, home: home) == true, catchUp { folderChanged() }
+        return (Set(paths), projectRoots, home)
     }
 
     func folderChanged() {
@@ -789,6 +975,7 @@ final class AppModel {
     // MARK: Round-9 view helpers
 
     var sidebarShown = true
+    var sidebarCollapsed: Set<SidebarSection> = []
 
     static let sidebarRange: ClosedRange<CGFloat> = 180...300
     static let listRange: ClosedRange<CGFloat> = 300...560
@@ -799,7 +986,11 @@ final class AppModel {
     var mcpServers: [MCPServer] = []
     /// Short message after a change, e.g. 「已套用 web-search」.
     var toast: String?
-    @ObservationIgnored var toastPlain = false
+    var toastPlain = false
+    var toastUndo: (() -> Void)?
+    /// The undo opens a preview first (「復原…」).
+    var toastUndoReviews = false
+    @ObservationIgnored var toastDismissal: Task<Void, Never>?
     /// 建立新 skill sheet, and what it held while its preview is open.
     var showingCreate = false
     @ObservationIgnored var createDraft = CreateDraftHandoff.none
@@ -829,6 +1020,15 @@ final class AppModel {
     /// them), so every page agrees.
     var unusedNames: Set<String> = []
     var pins: Pins
+    /// The user's pencil notes on skills.
+    var notes: SkillNotes { didSet { groupCache = [:] } }
+    /// Where the user says skills without any install record came from (`origins.json`).
+    var originMarks: SkillNotes
+    /// The skill whose note is being written on its receipt, if any, and the text so far.
+    var noteEditing: String?
+    var noteDraft = ""
+    /// The note as it was when writing began, to tell an edit from a reopen.
+    @ObservationIgnored var noteOriginal: String?
     var dismissed: DismissedNotices
     /// The list column's filter, kept here so the detail pane follows it.
     var listFilter: ListFilter = .all {

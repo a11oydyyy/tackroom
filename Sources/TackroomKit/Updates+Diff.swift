@@ -193,13 +193,6 @@ public enum Differ {
         return String(data: data, encoding: .utf8)
     }
 
-    /// Links inside a skill folder that lead out of it.
-    public static func outsideLinks(in folder: String) -> [String] {
-        files(in: folder).compactMap { path, data in
-            linkTarget(data).flatMap { pointsOutside($0, from: path) ? "\(path) → \($0)" : nil }
-        }.sorted()
-    }
-
     /// A link target that leaves the skill folder (absolute, `~`, or too many `..`).
     static func pointsOutside(_ target: String, from path: String) -> Bool {
         if target.hasPrefix("/") || target.hasPrefix("~") { return true }

@@ -34,6 +34,20 @@ extension AppModel {
             }
         }
 
+        /// Each kind keeps its own hue so neighbouring rows read apart:
+        /// red stops, blue offers, amber warns, and the rest get quieter hues.
+        var tint: Color {
+            switch self {
+            case .riskyUpdate, .brokenLink: return Theme.red
+            case .update: return TagStyle.accent("blue")
+            case .drifted: return Theme.amber
+            case .versionsDiffer: return TagStyle.accent("pink")
+            case .duplicate: return TagStyle.accent("teal")
+            case .problem: return TagStyle.accent("purple")
+            case .unused: return Theme.ink3
+            }
+        }
+
         /// One plain sentence: what the problem is.
         var explanation: String {
             switch self {
@@ -83,14 +97,7 @@ extension AppModel {
 
     /// The one status word a row shows, most important first.
     func status(of group: SkillGroup, agent: String?, in item: SidebarItem) -> (text: String, color: Color)? {
-        if let kind = attentionKind(group, in: item) {
-            switch kind {
-            case .riskyUpdate, .brokenLink: return (kind.title, Theme.red)
-            case .update: return (kind.title, Theme.brand)
-            case .unused: return (kind.title, Theme.ink3)
-            default: return (kind.title, Theme.amber)
-            }
-        }
+        if let kind = attentionKind(group, in: item) { return (kind.title, kind.tint) }
         if group.isOffEverywhere { return (L("全部停用"), Theme.ink3) }
         if isManualOnly(group, agent: agent) { return (L("僅限指定"), Theme.ink3) }
         return nil
@@ -115,9 +122,10 @@ extension AppModel {
     }
 
     /// What the list column shows right now (search and filter applied).
-    func visibleGroups(in item: SidebarItem) -> [SkillGroup] {
+    /// `from` is the page's `groups(for:)` when the caller already has it.
+    func visibleGroups(in item: SidebarItem, from page: [SkillGroup]? = nil) -> [SkillGroup] {
         let management = manageFilter(for: item)
-        let all = groups(for: item).filter { passes($0, management) }
+        let all = (page ?? groups(for: item)).filter { passes($0, management) }
         let agent: String? = { if case .agent(let id) = item { return id } else { return nil } }()
         if listFilter == .attention {
             return all.filter { !$0.isHarnessOwned && needsAttention($0, in: item) }

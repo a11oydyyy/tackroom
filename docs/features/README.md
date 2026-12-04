@@ -41,8 +41,9 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Skill overview](./skill-overview.md) covers inventory scanning, differing copies, broken links, project scopes, list sorting with known usage counts, and fixed urgency order in 需留意.
+- [Skill overview](./skill-overview.md) covers inventory scanning, differing copies, broken links, project scopes, list sorting with known usage counts, fixed urgency order in 需留意, automatic tagging, sidebar sections, and drag-to-filter.
 - [Adopt and toggle](./adopt-and-toggle.md) covers bringing skills under management, per-agent symlinks, and git history.
+- [Delete skills](./delete-skills.md) covers deleting managed and unmanaged skills, removing one agent's copy, and restoring from the toast or History.
 - [Agent proposals](./agent-proposals.md) covers CLI proposal submission, status polling, and app review UI.
 - [Install and updates](./install-and-updates.md) covers install previews, the new-skill spotlight, and offline update inspection.
 - [MCP and docs](./mcp-and-docs.md) covers user-scope MCP switches, batch adding, Keychain previews, undo, and interrupted operations for Claude Code and Codex, plus agent instruction docs.

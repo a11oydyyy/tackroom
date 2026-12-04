@@ -57,6 +57,11 @@ Screen checks:
   snapshot flags                  -mockSortMenu YES -skillSort installed -showManual YES
   usage sort off                  -skillSort usage -usageCounting NO -mockSortMenu YES
   urgency sort hint              -showAttention YES -showHint list.sort
+  automatic tags                 -showAutoTag YES
+  collapsed sidebar              -sidebarCollapsed browse,projects,agents,tags
+  dock drag                      -dockDragDemo YES (add -dockFrames <dir> to record)
+  row agent icons                -mockAgentHover <skill>[:<agent>]
+  many agents in detail          -mockAgents Windsurf,Kiro,Cline -agentRowExpanded YES|NO
   spotlight-frames flags          -mockSpotlight alpha-skill,beta-skill -spotlightDelay 4 -spotlightSlow 1
 EOF
     exit 2

@@ -151,7 +151,7 @@ struct CreateSkillSheet: View {
                         let on = agents.contains(adapter.id)
                         HStack(spacing: 6) {
                             AgentLogo(adapter: adapter, size: 16).opacity(on ? 1 : 0.45)
-                            Text(adapter.shortName).font(.system(size: 12, weight: .medium))
+                            Text(adapter.shortName).font(.system(size: 12))
                                 .foregroundStyle(on ? Theme.ink : Theme.ink3)
                             Image(systemName: on ? "checkmark" : "plus").font(.system(size: 9, weight: .bold))
                                 .foregroundStyle(on ? Theme.brand : Theme.ink3)
@@ -350,7 +350,7 @@ struct Segments: View {
                 let on = i == selected
                 Button { if !on { choose(i) } } label: {
                     Text(title)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(on ? (i == 0 ? Color.white : Theme.ink) : disabled.contains(i) ? Theme.ink3.opacity(0.5) : Theme.ink3)
                         .frame(width: 40, height: 22)
                         .background {

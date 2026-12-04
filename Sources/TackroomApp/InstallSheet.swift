@@ -125,7 +125,7 @@ struct InstallSheet: View {
                                 } label: {
                                     HStack(spacing: 6) {
                                         AgentLogo(adapter: adapter, size: 16)
-                                        Text(adapter.name).font(.system(size: 12, weight: .medium))
+                                        Text(adapter.name).font(.system(size: 12))
                                     }
                                     .padding(.leading, 4).padding(.trailing, 10).frame(height: 26)
                                     .background(Capsule().fill(agents.contains(adapter.id) ? Theme.brand.opacity(0.14) : Theme.soft))

@@ -156,6 +156,9 @@ public enum DefaultAdapters {
             // Personal skills beat project skills (M0).
             SkillRoot("~/.claude/skills", .global, rank: 10),
             SkillRoot(".claude/skills", .project, rank: 20),
+            // Skills that come with plugins: Claude Code's own, shown, not managed.
+            // Only the plugins that are installed and on (see `ClaudePlugins`).
+            SkillRoot(ClaudePlugins.cacheDir + "/*/*/*/skills", .global, rank: 30, role: .builtin),
         ],
         sameName: .lowestRankWins,
         appPath: "/Applications/Claude.app", accentHex: "#D97757",
@@ -307,5 +310,144 @@ public enum DefaultAdapters {
         .own("~/.config/devin/skills")
         .present(if: "~/.config/devin", "cmd:devin")
 
-    public static let all: [HarnessAdapter] = [claudeCode, codex, antigravity, deepseek, cursor, opencode, geminiCLI, copilot, devin]
+    // Read only, from each agent's documentation (checked 2026-12-03) and the
+    // agent table of the `skills` command line (vercel-labs/skills); none is
+    // installed here, so how each treats links and same-name copies is untested.
+    // Each is listed when its app, command or own skill folder is on this Mac.
+
+    public static let openclaw = documented(
+        "openclaw", "OpenClaw",
+        // Workspace, then shared, then managed (docs.openclaw.ai/tools/skills).
+        global: ["~/.openclaw/workspace/skills", "~/.openclaw/workspace/.agents/skills", "~/.agents/skills", "~/.openclaw/skills"],
+        own: "~/.openclaw/skills", markers: ["cmd:openclaw"], accent: "#D93D3D")
+
+    public static let hermes = documented(
+        "hermes", "Hermes Agent", short: "Hermes",
+        // A project (nearest .git) beats ~/.hermes/skills.
+        project: [".hermes/skills", ".agents/skills"], global: ["~/.hermes/skills"],
+        own: "~/.hermes/skills", markers: ["cmd:hermes"], accent: "#3F3F46", projectRoot: .nearestGitRoot)
+
+    public static let cline = documented(
+        "cline", "Cline",
+        // Cline's global skills beat a project's.
+        project: [".cline/skills", ".clinerules/skills", ".claude/skills"], global: ["~/.cline/skills"], globalFirst: true,
+        own: "~/.cline/skills", markers: ["cmd:cline"], accent: "#27272A")
+
+    public static let kiro = documented(
+        "kiro", "Kiro",
+        project: [".kiro/skills", ".agents/skills"], global: ["~/.kiro/skills", "~/.agents/skills"],
+        own: "~/.kiro/skills", app: "/Applications/Kiro.app", markers: ["cmd:kiro-cli"], accent: "#7C3AED")
+
+    public static let droid = documented(
+        "droid", "Factory Droid", short: "Droid",
+        project: [".factory/skills", ".agents/skills", ".agent/skills"],
+        global: ["~/.factory/skills", "~/.agents/skills", "~/.agent/skills"],
+        own: "~/.factory/skills", markers: ["cmd:droid"], accent: "#44403C")
+
+    public static let amp = documented(
+        "amp", "Amp",
+        // ~/.config/agents/skills is also the `skills` command line's shared
+        // folder, so it alone does not mean Amp is here.
+        project: [".agents/skills"], global: ["~/.config/agents/skills"],
+        own: "~/.config/agents/skills", markers: ["cmd:amp", "~/.config/amp"], ownMarks: false, accent: "#E5484D")
+
+    public static let roo = documented(
+        "roo", "Roo Code", short: "Roo",
+        project: [".roo/skills"], global: ["~/.roo/skills"],
+        own: "~/.roo/skills", accent: "#5B6B12")
+
+    public static let kilo = documented(
+        "kilo", "Kilo Code", short: "Kilo",
+        project: [".agents/skills"], global: ["~/.kilo/skills"],
+        own: "~/.kilo/skills", markers: ["cmd:kilo"], accent: "#A16207")
+
+    public static let qwenCode = documented(
+        "qwen-code", "Qwen Code", short: "Qwen",
+        project: [".qwen/skills"], global: ["~/.qwen/skills"],
+        own: "~/.qwen/skills", markers: ["cmd:qwen"], accent: "#4F46E5")
+
+    public static let trae = documented(
+        "trae", "Trae",
+        project: [".trae/skills"], global: ["~/.trae/skills"],
+        own: "~/.trae/skills", app: "/Applications/Trae.app", accent: "#15803D")
+
+    public static let goose = documented(
+        "goose", "Goose",
+        project: [".goose/skills"], global: ["~/.config/goose/skills"],
+        own: "~/.config/goose/skills", app: "/Applications/Goose.app", markers: ["cmd:goose"], accent: "#3F3F46")
+
+    public static let augment = documented(
+        "augment", "Augment",
+        project: [".augment/skills"], global: ["~/.augment/skills"],
+        own: "~/.augment/skills", markers: ["cmd:auggie"], accent: "#15803D")
+
+    public static let junie = documented(
+        "junie", "Junie",
+        project: [".junie/skills"], global: ["~/.junie/skills"],
+        own: "~/.junie/skills", markers: ["cmd:junie"], accent: "#16A34A")
+
+    public static let continueDev = documented(
+        "continue", "Continue",
+        project: [".continue/skills"], global: ["~/.continue/skills"],
+        own: "~/.continue/skills", markers: ["cmd:cn"], accent: "#52525B")
+
+    public static let crush = documented(
+        "crush", "Crush",
+        project: [".crush/skills"], global: ["~/.config/crush/skills"],
+        own: "~/.config/crush/skills", markers: ["cmd:crush"], accent: "#9333EA")
+
+    public static let zed = documented(
+        "zed", "Zed",
+        project: [".agents/skills"], global: ["~/.agents/skills"],
+        app: "/Applications/Zed.app", markers: ["cmd:zed"], accent: "#084CCF")
+
+    public static let warp = documented(
+        "warp", "Warp",
+        project: [".agents/skills"], global: ["~/.agents/skills"],
+        app: "/Applications/Warp.app", accent: "#3F3F46")
+
+    public static let kimi = documented(
+        "kimi", "Kimi Code", short: "Kimi",
+        project: [".agents/skills"], global: ["~/.agents/skills"],
+        markers: ["cmd:kimi", "~/.kimi"], accent: "#1D4ED8")
+
+    public static let openhands = documented(
+        "openhands", "OpenHands",
+        project: [".openhands/skills"], global: ["~/.openhands/skills"],
+        own: "~/.openhands/skills", markers: ["cmd:openhands"], accent: "#A16207")
+
+    public static let qoder = documented(
+        "qoder", "Qoder",
+        project: [".qoder/skills"], global: ["~/.qoder/skills"],
+        own: "~/.qoder/skills", app: "/Applications/Qoder.app", markers: ["cmd:qodercli"], accent: "#059669")
+
+    public static let mistralVibe = documented(
+        "mistral-vibe", "Mistral Vibe", short: "Vibe",
+        project: [".vibe/skills"], global: ["~/.vibe/skills"],
+        own: "~/.vibe/skills", markers: ["cmd:vibe"], accent: "#EA580C")
+
+    /// A read-only agent known from its documentation. Folders come in the
+    /// agent's own order: a project's first unless `globalFirst`. It is listed
+    /// when its app, anything in `markers`, or (unless `ownMarks` is off) its
+    /// own folder is there.
+    static func documented(_ id: String, _ name: String, short: String? = nil,
+                           project: [String] = [], global: [String], globalFirst: Bool = false,
+                           own: String? = nil, app: String? = nil, markers: [String] = [], ownMarks: Bool = true,
+                           accent: String, projectRoot: ProjectRootRule = .folder) -> HarnessAdapter {
+        let (projectBase, globalBase) = globalFirst ? (20, 10) : (10, 20)
+        var a = HarnessAdapter(
+            id: id, name: name, shortName: short,
+            roots: project.enumerated().map { SkillRoot($1, .project, rank: projectBase + $0) }
+                + global.enumerated().map { SkillRoot($1, .global, rank: globalBase + $0) },
+            sameName: .lowestRankWins, projectRoot: projectRoot, appPath: app, accentHex: accent)
+        a.ownDir = own
+        a.markers = [app].compactMap { $0 } + markers + (ownMarks ? [own].compactMap { $0 } : [])
+        return a
+    }
+
+    public static let all: [HarnessAdapter] = [
+        claudeCode, codex, antigravity, deepseek, cursor, opencode, geminiCLI, copilot, devin,
+        openclaw, hermes, cline, kiro, droid, amp, roo, kilo, qwenCode, trae, goose, augment, junie,
+        continueDev, crush, zed, warp, kimi, openhands, qoder, mistralVibe,
+    ]
 }

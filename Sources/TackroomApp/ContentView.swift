@@ -25,7 +25,7 @@ struct ContentView: View {
                     }
                     .padding([.leading, .vertical], 8)
                     .zIndex(2)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
+                    .transition(Theme.reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
             }
             Group {
                 switch model.selection ?? .overview {
@@ -39,19 +39,15 @@ struct ContentView: View {
             }
             // Pages cross-fade instead of snapping.
             .id(model.selection ?? .overview)
-            .transition(.opacity.animation(.easeOut(duration: 0.16)))
+            .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2)),
+                                    removal: .opacity.animation(.easeOut(duration: 0.1))))
             // With the sidebar hidden, leave room for the traffic lights.
             .padding(.top, model.sidebarShown ? 0 : 34)
         }
         .overlay(alignment: .topLeading) {
             if !model.sidebarShown {
-                Button { withAnimation(Theme.spring) { model.sidebarShown = true } } label: {
-                    PathIcon(d: "M2 3h12v10H2zM6 3v10", box: 16, size: 16, lineWidth: 1.3).frame(width: 26, height: 22)
-                }
-                .buttonStyle(HoverButtonStyle())
-                .foregroundStyle(Theme.ink3)
-                .controlHint(L("顯示側欄"))
-                .padding(.leading, 96).padding(.top, 15)
+                SidebarToggleButton(help: L("顯示側欄")) { withAnimation(Theme.spring) { model.sidebarShown = true } }
+                    .padding(.leading, 96).padding(.top, 15)
             }
         }
         .background(Theme.win)
@@ -62,19 +58,21 @@ struct ContentView: View {
         })
         .ignoresSafeArea()
         .overlay { if dropTargeted { DropOverlay() } }
-        .overlay(alignment: .bottom) { ToastView() }
+        // On skill pages the toast centres under the detail pane, clear of the list's filter capsule.
+        .overlay(alignment: .bottom) { ToastView().padding(.leading, toastInset) }
         // ⌘K, over everything; a click outside closes it.
         .overlay(alignment: .top) {
             if model.paletteShown {
                 ZStack(alignment: .top) {
                     Color.black.opacity(0.12).ignoresSafeArea()
                         .onTapGesture { model.paletteShown = false }
+                        .transition(.opacity)
                     CommandPalette().padding(.top, 90)
+                        .transition(Motion.float(from: .top, lift: -6))
                 }
-                .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.14), value: model.paletteShown)
+        .animation(model.paletteShown ? Theme.ease : Theme.exit, value: model.paletteShown)
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted.animation(Theme.ease)) { providers in
             guard let provider = providers.first,
                   !provider.hasItemConformingToTypeIdentifier(SkillRowDrag.type) else { return false }
@@ -91,13 +89,13 @@ struct ContentView: View {
             model.openMain = { [openWindow] in openWindow(id: "main") }
             model.openSettings = { [openSettings] in openSettings() }
             // Screen check of Settings (stand-in home only).
-            if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil,
+            if Paths.standInHome() != nil,
                UserDefaults.standard.string(forKey: "snapshotWindow") == "settings" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { openSettings() }
             }
         }
         .onChange(of: model.selection) {
-            model.selectedSkill = nil; model.selectedSkills = []; model.selectedDoc = nil; model.listFilter = .all
+            model.selectedSkill = model.revealName; model.selectedSkills = []; model.selectedDoc = nil; model.listFilter = .all
             if model.selection != .activity { model.activitySearch = ""; model.activitySkill = nil }
             if let name = model.pendingOpen { model.pendingOpen = nil; model.showSkill(name) }
         }
@@ -111,10 +109,11 @@ struct ContentView: View {
             if let plan = model.proposal {
                 Group {
                     if plan.mcpFiles != nil { MCPPreviewSheet(plan: plan) }
+                    else if let review = model.deleteReview, review.confirmation == plan { DeleteSheet(review: review) }
                     else { PlanSheet(plan: plan) }
                 }
                     .padding(20)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(Motion.float(from: .bottomTrailing))
                     .id(IdentifiedPlan(plan: plan).id)
             }
         }
@@ -142,6 +141,15 @@ struct ContentView: View {
             Button("確定") { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
+        }
+    }
+}
+
+extension ContentView {
+    private var toastInset: CGFloat {
+        switch model.selection ?? .overview {
+        case .updates, .proposals, .activity, .mcp, .docs: return 0
+        default: return (model.sidebarShown ? model.sidebarWidth + 8 : 0) + model.listColumnWidth
         }
     }
 }
@@ -178,7 +186,12 @@ struct ToastView: View {
         if let toast = model.toast {
             HStack(spacing: 10) {
                 Text(toast)
-                if model.toastEntry != nil {
+                if model.toastUndo != nil {
+                    Button { model.undoToast() } label: {
+                        Text(model.toastUndoReviews ? "復原…" : "復原").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
+                    }
+                    .buttonStyle(.plain)
+                } else if model.toastEntry != nil {
                     Button { model.undoToast() } label: {
                         Text("復原…").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
                     }
@@ -193,7 +206,7 @@ struct ToastView: View {
             .padding(.horizontal, 14).padding(.vertical, 7)
             .background(Capsule().fill(Color(hex: "#1C1B19")).shadow(color: .black.opacity(0.2), radius: 11, y: 8))
             .padding(.bottom, 22)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(Motion.float(from: .bottom, lift: 8))
             .id(toast)
         }
     }

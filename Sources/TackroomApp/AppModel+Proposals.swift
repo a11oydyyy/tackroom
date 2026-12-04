@@ -150,6 +150,7 @@ extension AppModel {
 
     func confirmProposal(_ plan: Plan) {
         guard proposal == plan else { return }
+        if let review = deleteReview, review.confirmation == plan { runDelete(review); return }
         guard let review = undoBatchReview, review.confirmation == plan else { run(plan); return }
         guard beginWrite([plan]) else { return }
         let ops = operations
@@ -179,7 +180,7 @@ extension AppModel {
            let candidate = updates.first(where: { $0.name == selected.name && $0.project?.id == selected.project?.id }) {
             return candidate
         }
-        if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil, updateSelection == nil,
+        if Paths.standInHome() != nil, updateSelection == nil,
            let name = UserDefaults.standard.string(forKey: "selectUpdate") {
             let projectName = UserDefaults.standard.string(forKey: "selectUpdateProject")
             if let candidate = updates.first(where: { $0.name == name && $0.project?.name == projectName }) {
@@ -327,10 +328,6 @@ extension AppModel {
     func projectSkillCount(_ id: UUID) -> Int? {
         guard let scan = projectScans[id], scan.access == .ok else { return nil }
         return Set(scan.results.flatMap(\.placements).filter { $0.scope == .project }.map(\.copy.name)).count
-    }
-
-    var unreadableRoots: [RootReport] {
-        globalResults.flatMap(\.roots).filter { $0.error != nil }
     }
 }
 

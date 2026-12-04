@@ -101,14 +101,31 @@ final class FolderWatcher {
     }
 
     private var locations = Locations()
+    /// After a `watch` that returned true: the subscription could not replay
+    /// from `since` (none given, or a folder on a volume without event
+    /// history), so the caller should look at the folders once itself.
+    private(set) var needsCatchUp = false
+
+    private static func lacksHistory(_ path: String) -> Bool {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return true }
+        return FSEventsCopyUUIDForDevice(info.st_dev) == nil
+    }
     private var stream: FSEventStreamRef?
     private let onChange: @Sendable () -> Void
 
     init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
 
-    /// Returns true when the subscription changed and needs a catch-up scan.
+    /// Returns true when the subscription changed.
     func watch(_ globalPaths: [String], projectRoots: Set<String>, home: URL = Paths.home) -> Bool {
-        let next = Locations.resolve(Set(globalPaths), projectRoots: projectRoots, home: home)
+        watch(Locations.resolve(Set(globalPaths), projectRoots: projectRoots, home: home))
+    }
+
+    /// The same, with locations already resolved (resolving reads the disk, so
+    /// the app does it off the main thread). `since` replays what changed after
+    /// that event (the start of the last scan), so a new subscription misses
+    /// nothing and needs no catch-up scan of its own.
+    func watch(_ next: Locations, since: FSEventStreamEventId? = nil) -> Bool {
         guard next != locations else { return false }
         stop()
         guard !next.anchors.isEmpty else { return false }
@@ -121,12 +138,15 @@ final class FolderWatcher {
             release: { pointer in Unmanaged<Subscription>.fromOpaque(pointer!).release() }, copyDescription: nil)
         let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
             | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer
-        let since = FSEventsGetCurrentEventId()
+        let since = since ?? FSEventsGetCurrentEventId()
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let sub = Unmanaged<Subscription>.fromOpaque(info).takeUnretainedValue()
             let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray
             for index in 0..<count {
+                // The marker that the replay is over, not a change: it used to set off a
+                // full rescan each time the subscription moved (each skill shown).
+                if flags[index] & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 { continue }
                 if let path = list[index] as? String, sub.locations.matches(path, flags: flags[index]) {
                     sub.onChange()
                     return
@@ -146,6 +166,8 @@ final class FolderWatcher {
         }
         self.stream = stream
         locations = next
+        // A volume that keeps no event history can't replay what changed before now.
+        needsCatchUp = since == nil || next.anchors.contains { Self.lacksHistory($0) }
         return true
     }
 

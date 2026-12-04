@@ -15,7 +15,7 @@ struct WelcomePanel: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(L("歡迎使用 Tackroom"))
-                    .font(.system(size: 30, weight: .bold, design: .serif))
+                    .font(Typeface.name())
                     .tracking(-0.54)
                     .hint(L("Tackroom 不會自行修改任何檔案，每項變更都會先預覽，並可恢復。"))
                 Text(L("在此 Mac 上找到 \(agents) 個 agent、\(groups.count) 個 skill。"))
@@ -54,7 +54,7 @@ struct WelcomePanel: View {
                 .padding(.top, 24)
 
                 Button { model.closeWelcome() } label: {
-                    Text("開始使用").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink2)
+                    Text("開始使用").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 16)
@@ -69,7 +69,7 @@ struct WelcomePanel: View {
                       action: @escaping () -> Void) -> some View {
         HStack(alignment: .top, spacing: 14) {
             Text("\(number)")
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.brand)
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(Theme.brand.opacity(0.12)))

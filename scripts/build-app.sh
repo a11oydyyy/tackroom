@@ -39,6 +39,9 @@ cp -R skills/tackroom "$APP/Contents/Resources/tackroom-skill"
 # Text in 繁體中文 (the source), 简体中文 and English.
 cp -R Localization/*.lproj "$APP/Contents/Resources/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# Each agent's icon, for Macs without the agent's app (see Resources/AgentIcons/SOURCES.md).
+mkdir -p "$APP/Contents/Resources/AgentIcons"
+cp Resources/AgentIcons/*.png "$APP/Contents/Resources/AgentIcons/"
 VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,7 +53,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key><string>Tackroom</string>
   <key>CFBundleExecutable</key><string>Tackroom</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.1</string>
+  <key>CFBundleShortVersionString</key><string>0.2.2</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hant</string>
   <key>CFBundleLocalizations</key><array><string>zh-Hant</string><string>zh-Hans</string><string>en</string></array>

@@ -102,7 +102,7 @@ private struct DisclosureGroupHeader: View {
                     .animation(Theme.reduceMotion ? nil : Theme.spring, value: isOpen)
                     .frame(width: 10)
                 Text(title).fontWeight(.semibold)
-                Text("\(n)").fontWeight(.medium).monospacedDigit()
+                Text("\(n)").monospacedDigit()
                 if hasHiddenDraft {
                     Circle().fill(Theme.amber).frame(width: 6, height: 6)
                 }
@@ -146,7 +146,7 @@ struct DocEditor: View {
                         Text(Paths.abbreviate(doc.path)).font(.system(size: 12)).foregroundStyle(Theme.ink2)
                             .lineLimit(1).truncationMode(.head)
                     }
-                    Text(doc.name).font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                    Text(doc.name).font(Typeface.name()).tracking(-0.45)
                         .hint(doc.readBy.map { $0 + L("，每次開始工作時都會遵循。") } ?? L("參考文件，agent 不會自動讀取。"))
                         .padding(.top, 10)
 
@@ -187,12 +187,12 @@ struct DocEditor: View {
                     Color.clear.frame(height: 100)
                 }
                 .padding(EdgeInsets(top: 44, leading: 40, bottom: 0, trailing: 40))
-                .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 6)
+                .arrives(appeared)
             }
 
             ActionDock {
                 if editing {
-                    if changed { Text("未儲存").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.amber).padding(.horizontal, 8) }
+                    if changed { Text("未儲存").font(.system(size: 11.5)).foregroundStyle(Theme.amber).padding(.horizontal, 8) }
                     PillButton(title: changed ? L("放棄修改") : L("完成")) {
                         withAnimation(Theme.ease) {
                             text = original ?? ""; model.docDrafts[doc.path] = nil; editing = false; conflict = false

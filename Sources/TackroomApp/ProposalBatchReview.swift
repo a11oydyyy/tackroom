@@ -25,7 +25,7 @@ struct ProposalBatchReview: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ProposalReviewHeader(proposal: first)
                         Text(L("\(agent) 的 \(items.count) 個請求"))
-                            .font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                            .font(Typeface.name()).tracking(-0.45)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(L("理由")).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2)
                             .padding(.top, 16)

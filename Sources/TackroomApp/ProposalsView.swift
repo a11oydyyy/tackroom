@@ -125,7 +125,7 @@ struct ProposalReview: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ProposalReviewHeader(proposal: proposal)
                     Text(model.readable(proposal.summary))
-                        .font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                        .font(Typeface.name()).tracking(-0.45)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 10)
 
@@ -166,7 +166,7 @@ struct ProposalReview: View {
                     Color.clear.frame(height: 90)
                 }
                 .padding(EdgeInsets(top: 58, leading: 40, bottom: 0, trailing: 40))
-                .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 6)
+                .arrives(appeared)
             }
             if proposal.status == .pending {
                 ActionDock {

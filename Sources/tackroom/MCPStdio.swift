@@ -180,7 +180,10 @@ enum MCPStdio {
         let name = raw.lowercased()
         let known: [(String, String)] = [("claude", "claude-code"), ("codex", "codex"), ("cursor", "cursor"),
                                          ("opencode", "opencode"), ("gemini", "gemini-cli"), ("antigravity", "antigravity"),
-                                         ("deepseek", "deepseek"), ("dsh", "deepseek"), ("copilot", "copilot"), ("devin", "devin")]
+                                         ("deepseek", "deepseek"), ("dsh", "deepseek"), ("copilot", "copilot"), ("devin", "devin"),
+                                         ("openclaw", "openclaw"), ("hermes", "hermes"), ("cline", "cline"), ("kiro", "kiro"),
+                                         ("factory", "droid"), ("qwen", "qwen-code"), ("goose", "goose"), ("auggie", "augment"),
+                                         ("junie", "junie"), ("kimi", "kimi"), ("openhands", "openhands"), ("qoder", "qoder")]
         if let hit = known.first(where: { name.contains($0.0) }) { return hit.1 }
         let cleaned = String(name.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || "-_. ".unicodeScalars.contains($0) }.prefix(40))
             .trimmingCharacters(in: .whitespaces)
@@ -269,7 +272,7 @@ enum MCPStdio {
                         clientName = agentID(fromClient: name)
                     }
                     reply["result"] = ["protocolVersion": supported.contains(version) ? version : supported[0],
-                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.1"]] as Object
+                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.2"]] as Object
                     initialized = true
                 case "ping": reply["result"] = Object()
                 case "tools/list" where initialized: reply["result"] = ["tools": definitions]

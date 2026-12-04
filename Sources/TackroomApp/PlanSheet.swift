@@ -46,11 +46,59 @@ struct PlanConfirmationButtons: View {
             PillButton(title: L("取消")) { model.cancelProposal(plan) }
                 .keyboardShortcut(.cancelAction)
             if plan.blocker == nil {
-                PillButton(title: L("確認"), primary: true) { model.confirmProposal(plan) }
+                PillButton(title: plan.confirmTitle ?? L("確認"), primary: true, destructive: plan.confirmTitle != nil) { model.confirmProposal(plan) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.isWriting)
             }
         }
+    }
+}
+
+/// Deleting skills: what each agent loses and where the files go, grouped by skill.
+struct DeleteSheet: View {
+    let review: DeleteReview
+
+    var body: some View {
+        let plan = review.confirmation
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "trash")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.red)
+                    .frame(width: 34, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.red.opacity(0.11)))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(plan.title).font(.system(size: 17, weight: .semibold)).tracking(-0.2)
+                    Text(plan.blocker == nil ? L("確認前不會進行任何變更。檔案將移至垃圾桶，並可復原。") : L("目前無法刪除。"))
+                        .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                }
+            }
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(review.sections, id: \.name) { section in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if review.sections.count > 1 {
+                                Text(section.name).font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Theme.ink2).padding(.leading, 4).padding(.bottom, 6)
+                            }
+                            PreviewList(lines: section.lines)
+                        }
+                    }
+                }
+                .padding(1)
+            }
+            .frame(maxHeight: 340)
+            .fixedSize(horizontal: false, vertical: true)
+            if plan.blocker == nil {
+                Text("刪除後可在提示列選擇「復原」，或於「紀錄」中恢復。")
+                    .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
+            }
+            PlanConfirmationButtons(plan: plan)
+        }
+        .padding(22)
+        .frame(width: 520)
+        .planSheetSurface()
     }
 }
 

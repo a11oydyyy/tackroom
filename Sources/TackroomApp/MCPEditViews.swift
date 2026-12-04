@@ -24,7 +24,7 @@ struct MCPAgentCard: View {
             if !wishes.isEmpty {
                 HStack(spacing: 10) {
                     Circle().fill(Theme.brand).frame(width: 6, height: 6)
-                    Text(L("\(wishes.count) 項變更未套用")).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
+                    Text(L("\(wishes.count) 項變更未套用")).font(.system(size: 12)).foregroundStyle(Theme.ink2)
                     Spacer()
                     Button(L("還原")) { withAnimation(Theme.spring) { wishes = [:] } }
                         .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.ink3)
@@ -34,7 +34,7 @@ struct MCPAgentCard: View {
                 .padding(.horizontal, 14).frame(height: 52)
                 .background(Theme.brand.opacity(0.05))
                 .overlay(alignment: .top) { Theme.line.frame(height: 0.5) }
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .transition(Motion.rise(12))
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -53,14 +53,14 @@ struct MCPAgentCard: View {
         return HStack(spacing: 12) {
             AgentLogo(adapter: adapter, size: 22)
             VStack(alignment: .leading, spacing: 1) {
-                Text(adapter.name).font(.system(size: 13, weight: .medium))
+                Text(adapter.name).font(.system(size: 13))
                 Text((active ?? servers.first).map { Paths.abbreviate($0.file) }
                      ?? (wish == .add ? L("將寫入 \(Paths.abbreviate(adapter.mcpFiles.first.map(Paths.expand) ?? ""))") : L("沒有設定")))
                     .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.ink3)
                     .lineLimit(1).truncationMode(.head)
             }
             Spacer(minLength: 6)
-            if wish != nil { Circle().fill(Theme.brand).frame(width: 6, height: 6).transition(.scale) }
+            if wish != nil { Circle().fill(Theme.brand).frame(width: 6, height: 6).transition(Motion.pop(0.4)) }
             if let agent {
                 if active != nil {
                     if let blocked { readOnly(servers, reason: blocked) }
@@ -108,7 +108,7 @@ struct MCPAgentCard: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: picked ? "checkmark" : "plus").font(.system(size: 9.5, weight: .bold))
-                Text(picked ? L("將加入") : L("加入")).font(.system(size: 11.5, weight: .medium))
+                Text(picked ? L("將加入") : L("加入")).font(.system(size: 11.5))
             }
             .foregroundStyle(picked ? Color.white : Theme.brand)
             .padding(.horizontal, 11).frame(height: 24)
@@ -331,7 +331,7 @@ struct MCPAddSheet: View {
                     Spacer(minLength: 8)
                     HStack(spacing: 4) {
                         Image(systemName: "key.fill").font(.system(size: 9))
-                        Text(L("存入鑰匙圈")).font(.system(size: 11, weight: .medium))
+                        Text(L("存入鑰匙圈")).font(.system(size: 11))
                     }
                     .foregroundStyle(Theme.green)
                     .padding(.horizontal, 8).frame(height: 20)
@@ -346,7 +346,7 @@ struct MCPAddSheet: View {
                     Text(L("提醒")).font(.system(size: 11)).foregroundStyle(Theme.ink3).frame(width: 72, alignment: .leading)
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9))
-                        Text(L("未固定版本")).font(.system(size: 11, weight: .medium))
+                        Text(L("未固定版本")).font(.system(size: 11))
                     }
                     .foregroundStyle(Theme.amber)
                     .padding(.horizontal, 8).frame(height: 20)
@@ -385,7 +385,7 @@ struct MCPAddSheet: View {
         } label: {
             HStack(spacing: 6) {
                 AgentLogo(adapter: adapter, size: 16).opacity(on ? 1 : 0.45)
-                Text(adapter.shortName).font(.system(size: 12, weight: .medium))
+                Text(adapter.shortName).font(.system(size: 12))
                     .foregroundStyle(on ? Theme.ink : Theme.ink3)
                 Image(systemName: writable ? (on ? "checkmark" : "plus") : "lock").font(.system(size: 9, weight: .bold))
                     .foregroundStyle(on ? Theme.brand : Theme.ink3)

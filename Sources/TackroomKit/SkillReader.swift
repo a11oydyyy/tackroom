@@ -87,7 +87,14 @@ public enum SkillReader {
                         }
                         let declared = frontmatter?.name
                         let actual = declared.flatMap { $0.isEmpty ? nil : $0 } ?? (path as NSString).lastPathComponent
-                        guard actual == name else { throw TackroomError.invalid(L("入口指向的 skill 名稱不符，請重新查詢。")) }
+                        // A Claude Code plugin's skill is listed as `plugin:skill`.
+                        let cache = Paths.expand(ClaudePlugins.cacheDir)
+                        // Judged by the entry as listed, before any link in it is followed.
+                        let entryParent = (source as NSString).deletingLastPathComponent
+                        let plugin = [source, (Paths.realpath(entryParent) ?? entryParent) + "/"].contains { p in
+                            [cache, Paths.realpath(cache) ?? cache].contains { p.hasPrefix($0 + "/") }
+                        }
+                        guard actual == name || (plugin && name.hasSuffix(":" + actual)) else { throw TackroomError.invalid(L("入口指向的 skill 名稱不符，請重新查詢。")) }
                     }
                     result = isSkillFile ? header : try readFile(parts, in: fd, truncate: false)
                 } else {

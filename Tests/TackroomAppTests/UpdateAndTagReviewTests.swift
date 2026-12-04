@@ -5,6 +5,52 @@ import Testing
 
 @MainActor
 struct UpdateAndTagReviewTests {
+    @Test func autoTagUsesTheUntaggedPageAndUndoesOnlyTheCheckedSuggestions() throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let agent = DefaultAdapters.claudeCode
+        let model = AppModel(home: sandbox.root, adapters: [agent], defaults: nil)
+        defer { model.toastDismissal?.cancel() }
+
+        var placements: [Placement] = []
+        for name in ["peer", "target", "figma-layout", "wiki-notes"] {
+            let folder = sandbox.url(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "---\nname: \(name)\ndescription: Example\n---\nInstructions.\n"
+                .write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+            let copy = try #require(Scanner.readEntry(folder.path, name: name, acceptFlatMarkdown: false))
+            let root = SkillRoot(sandbox.root.path, .global, rank: 0,
+                                 role: name == "wiki-notes" ? .builtin : .user)
+            placements.append(.init(harnessID: agent.id, copy: copy, root: root, rootPath: root.path, state: .loaded))
+        }
+        model.globalResults = [.init(adapter: agent, placements: placements, roots: [])]
+        for name in ["peer", "target"] {
+            model.lock.skills[name] = .init(source: "github:org/example", contentHash: "", harnesses: [])
+        }
+        model.setTag("開發工具", on: true, for: ["peer"])
+        model.searchText = "query that matches nothing"
+
+        model.openAutoTag()
+        #expect(model.selection == .untagged)
+        let draft = try #require(model.autoTagDraft)
+        #expect(draft.selected == ["figma-layout", "target"])
+        #expect(draft.suggestions.last?.reason == .sameSource(peers: ["peer"]))
+
+        model.selection = .overview
+        #expect(model.autoTagDraft == nil)
+        model.openAutoTag()
+        model.autoTagDraft?.selected.remove("figma-layout")
+        model.applyAutoTag()
+        #expect(model.autoTagDraft == nil)
+        #expect(model.tags(of: "target") == ["開發工具"])
+        #expect(model.tags(of: "figma-layout").isEmpty)
+        #expect(model.toastUndo != nil)
+        model.undoToast()
+        #expect(model.tags(of: "target").isEmpty)
+        #expect(model.tags(of: "peer") == ["開發工具"])
+        #expect(model.toastUndo == nil)
+    }
+
     @Test func navigatingWhileAnInstallWaitsForTheWriterKeepsTheNewPage() async throws {
         let sandbox = try AppTestSandbox()
         defer { sandbox.remove() }
@@ -174,10 +220,10 @@ struct UpdateAndTagReviewTests {
     }
 
     @Test func updateDetailHeaderNamesTheProjectAndAgentCount() {
-        #expect(UpdateReview.ticketSummary(name: "sync-clean", project: "my-blog", agentCount: 1)
-                == "sync-clean · 專案 my-blog · 影響 1 個 agent")
-        #expect(UpdateReview.ticketSummary(name: "sync-clean", project: nil, agentCount: 2)
-                == "sync-clean · 影響 2 個 agent")
+        let inProject = UpdateReview.slipSubject(name: "sync-clean", project: "my-blog", agentCount: 1)
+        #expect(inProject.key == "sync-clean · 專案 my-blog · 影響" && inProject.value == "1 個 agent")
+        let global = UpdateReview.slipSubject(name: "sync-clean", project: nil, agentCount: 2)
+        #expect(global.key == "sync-clean · 影響" && global.value == "2 個 agent")
     }
 
     @Test func skillAnswerAppearsOnRefreshAndDisappearsAfterTheHeaderChanges() throws {
@@ -428,6 +474,32 @@ struct UpdateAndTagReviewTests {
         model.saveTagPrompt()
         #expect(model.tagPrompt == nil)
         #expect(TagBook(url: url).tags(of: "new-name") == ["Existing", "New tag"])
+    }
+
+    @Test func changesAreMarkedOnTheSentenceWithOneLineOfContext() {
+        func line(_ kind: LineDiff.Kind, _ text: String, _ old: Int?, _ new: Int?) -> LineDiff {
+            LineDiff(kind: kind, text: text, oldNumber: old, newNumber: new)
+        }
+        // The differ may list the new line before the old one; both read as one edit.
+        let lines = [line(.same, "# Steps", 1, 1), line(.same, "", 2, 2), line(.same, "Step one.", 3, 3),
+                     line(.added, "Step two: check the answer against the source.", nil, 4),
+                     line(.removed, "Step two: check the answer.", 4, nil),
+                     line(.same, "Step three.", 5, 5), line(.same, "x", 6, 6), line(.same, "y", 7, 7),
+                     line(.added, "New closing line.", nil, 8)]
+        let prose = ProseDiff.prose(lines)
+        #expect(ProseDiff.hunks(lines) == 2)
+        #expect(prose.count == 6)
+        #expect(prose[0]?.context == true && prose[0]?.number == 3)
+        let edited = prose[1]!.pieces
+        #expect(edited.map(\.mark) == [.same, .inserted, .same])
+        #expect(edited.map(\.text) == ["Step two: check the answer ", "against the source", "."])
+        #expect(ProseDiff.words("Draft an answer.", "Draft a short answer.").map(\.text)
+                == ["Draft ", "an", " ", "a short", " answer."])
+        #expect(prose[2]?.number == 5 && prose[2]?.context == true)
+        #expect(prose[3] == nil)
+        #expect(prose[4]?.number == 7 && prose[5]?.pieces.map(\.mark) == [.inserted])
+        // Chinese splits per character, so only what changed is marked.
+        #expect(ProseDiff.words("先整理重點。", "先整理決議。").map(\.text) == ["先整理", "重點", "決議", "。"])
     }
 }
 

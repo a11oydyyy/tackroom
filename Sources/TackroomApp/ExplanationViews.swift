@@ -54,7 +54,7 @@ extension AppModel {
         do {
             let request = try queue.create(subject)
             // On a fresh home there may have been no directory to watch yet.
-            if hasScanned { startWatching(catchUp: false) }
+            if hasScanned { startWatching() }
             let id = request.id
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.setString(request.clipboardPrompt, forType: .string) else {
@@ -106,7 +106,7 @@ struct ExplainControls: View {
                     Text(L("等待 agent 回覆…")).font(.system(size: 12)).foregroundStyle(Theme.ink2)
                     Button(L("取消")) { model.cancelExplanation(waiting) }
                         .buttonStyle(HoverTint(radius: 8, hPad: 6, height: 22))
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink)
+                        .font(.system(size: 12)).foregroundStyle(Theme.ink)
                 }
             }
         } else if let waiting = model.explanation(for: subject, status: .waiting) {
@@ -189,12 +189,12 @@ struct SkillExplanation<Leading: View>: View {
         .preference(key: ExplainSubjectKey.self, value: subject)
         .onChange(of: watchedPath, initial: true) { _, path in
             model.explanationWatchedPath = path
-            if model.hasScanned { model.startWatching(catchUp: false) }
+            if model.hasScanned { model.watchExplanation() }
         }
         .onDisappear {
             if model.explanationWatchedPath == watchedPath {
                 model.explanationWatchedPath = nil
-                if model.hasScanned { model.startWatching(catchUp: false) }
+                if model.hasScanned { model.watchExplanation() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

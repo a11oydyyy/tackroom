@@ -31,11 +31,11 @@ final class StatusController: NSObject {
         redraw()
 
         // Screen check in a stand-in home: `-showMenuPanel YES` opens the panel.
-        if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil, UserDefaults.standard.bool(forKey: "showMenuPanel") {
+        if Paths.standInHome() != nil, UserDefaults.standard.bool(forKey: "showMenuPanel") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.toggle() }
         }
         // `-testReopen <path>`: close the main window, then drop <path> on the icon.
-        if ProcessInfo.processInfo.environment["TACKROOM_HOME"] != nil,
+        if Paths.standInHome() != nil,
            let path = UserDefaults.standard.string(forKey: "testReopen") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                 NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix("main") == true }.forEach { $0.close() }

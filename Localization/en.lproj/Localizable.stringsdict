@@ -66,22 +66,6 @@
 			<string>documents</string>
 		</dict>
 	</dict>
-	<key>%lld 份副本</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$lld %1$#@n@</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>copy</string>
-			<key>other</key>
-			<string>copies</string>
-		</dict>
-	</dict>
 	<key>%@, %lld 份文件</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
@@ -208,22 +192,6 @@
 			<string>skill</string>
 			<key>other</key>
 			<string>skills</string>
-		</dict>
-	</dict>
-	<key>%lld 個需要留意</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$lld %1$#@n@ attention</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>needs</string>
-			<key>other</key>
-			<string>need</string>
 		</dict>
 	</dict>
 	<key>其他 agent 有 %lld 筆符合</key>
@@ -402,54 +370,6 @@
 			<string>versions</string>
 		</dict>
 	</dict>
-	<key>%@ · 影響 %lld 個 agent</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$@ · affects %2$lld %2$#@n@</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>agent</string>
-			<key>other</key>
-			<string>agents</string>
-		</dict>
-	</dict>
-	<key>%@ · 專案 %@ · 影響 %lld 個 agent</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$@ · Project %2$@ · affects %3$lld %3$#@n@</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>agent</string>
-			<key>other</key>
-			<string>agents</string>
-		</dict>
-	</dict>
-	<key>%lld 個 skill 的名稱與說明，佔最多的是：</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>Names and descriptions of %1$lld %1$#@n@; taking the most:</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>skill</string>
-			<key>other</key>
-			<string>skills</string>
-		</dict>
-	</dict>
 	<key>%lld 項建議</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
@@ -544,70 +464,6 @@
 			<string>line</string>
 			<key>other</key>
 			<string>lines</string>
-		</dict>
-	</dict>
-	<key>補回 %lld 個入口</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>Put back %1$lld %1$#@n@</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>entry</string>
-			<key>other</key>
-			<string>entries</string>
-		</dict>
-	</dict>
-	<key>對每個 agent 一次開關已管理的 %lld 個 skill</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>Turn the %1$lld managed %1$#@n@ on or off per agent</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>skill</string>
-			<key>other</key>
-			<string>skills</string>
-		</dict>
-	</dict>
-	<key>整理 %lld 個入口</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>Tidy %1$lld %1$#@n@</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>entry</string>
-			<key>other</key>
-			<string>entries</string>
-		</dict>
-	</dict>
-	<key>移除 %lld 個多餘的入口</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>Remove %1$lld extra %1$#@n@</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>entry</string>
-			<key>other</key>
-			<string>entries</string>
 		</dict>
 	</dict>
 	<key>整理 %lld 個 skill 的入口</key>
@@ -864,6 +720,273 @@
 			<string>request</string>
 			<key>other</key>
 			<string>requests</string>
+		</dict>
+	</dict>
+	<key>為 %lld 個 skill 建議 %lld 個標籤</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Suggests %2$lld %2$#@tags@ for %1$lld %1$#@skills@</string>
+		<key>skills</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>skill</string>
+			<key>other</key>
+			<string>skills</string>
+		</dict>
+		<key>tags</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>tag</string>
+			<key>other</key>
+			<string>tags</string>
+		</dict>
+	</dict>
+	<key>已為 %lld 個 skill 加上標籤</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Tagged %1$lld %1$#@skills@</string>
+		<key>skills</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>skill</string>
+			<key>other</key>
+			<string>skills</string>
+		</dict>
+	</dict>
+	<key>刪除 %lld 個 skill</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Delete %1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>skill</string>
+			<key>other</key>
+			<string>skills</string>
+		</dict>
+	</dict>
+	<key>已刪除 %lld 個 skill</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Deleted %1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>skill</string>
+			<key>other</key>
+			<string>skills</string>
+		</dict>
+	</dict>
+	<key>刪除 %lld 個…</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Delete %1$lld %1$#@n@…</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>skill</string>
+			<key>other</key>
+			<string>skills</string>
+		</dict>
+	</dict>
+	<key>%lld 份</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>copy</string>
+			<key>other</key>
+			<string>copies</string>
+		</dict>
+	</dict>
+	<key>%lld 個 agent</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>agent</string>
+			<key>other</key>
+			<string>agents</string>
+		</dict>
+	</dict>
+	<key>%lld 個月</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>month</string>
+			<key>other</key>
+			<string>months</string>
+		</dict>
+	</dict>
+	<key>%lld 個程式</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>program</string>
+			<key>other</key>
+			<string>programs</string>
+		</dict>
+	</dict>
+	<key>%lld 天</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>day</string>
+			<key>other</key>
+			<string>days</string>
+		</dict>
+	</dict>
+	<key>%lld 年</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>year</string>
+			<key>other</key>
+			<string>years</string>
+		</dict>
+	</dict>
+	<key>%lld 週</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>week</string>
+			<key>other</key>
+			<string>weeks</string>
+		</dict>
+	</dict>
+	<key>共 %lld 個檔案</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>file</string>
+			<key>other</key>
+			<string>files</string>
+		</dict>
+	</dict>
+	<key>改了 %lld 處</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>change</string>
+			<key>other</key>
+			<string>changes</string>
+		</dict>
+	</dict>
+	<key>新增檔案 · %lld 行</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>New file · %1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>line</string>
+			<key>other</key>
+			<string>lines</string>
+		</dict>
+	</dict>
+	<key>刪除檔案 · %lld 行</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Deleted file · %1$lld %1$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>line</string>
+			<key>other</key>
+			<string>lines</string>
 		</dict>
 	</dict>
 </dict>

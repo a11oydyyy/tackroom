@@ -85,17 +85,6 @@ enum Words {
         }
     }
 
-    static func shortIssue(_ issue: SkillIssue) -> String {
-        switch issue {
-        case .brokenLink: return L("捷徑失效")
-        case .duplicate: return L("重複")
-        case .versionsDiffer: return L("版本不同")
-        case .problem: return L("檔案有問題")
-        case .drifted: return L("外部修改")
-        case .unused: return L("30 天未使用")
-        }
-    }
-
     static func access(_ access: ProjectAccess) -> String? {
         switch access {
         case .ok: return nil
@@ -111,6 +100,7 @@ enum Words {
     }
 
     static func location(_ placement: Placement, projects: [Project]) -> String {
+        if ClaudePlugins.isPluginRoot(placement.root) { return L("隨 Claude Code 外掛附帶") }
         if placement.isHarnessOwned { return L("隨 agent 附帶") }
         if let id = placement.projectID, let project = projects.first(where: { $0.id == id }) {
             return L("專案「\(project.name)」")

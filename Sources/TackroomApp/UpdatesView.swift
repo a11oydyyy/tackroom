@@ -41,7 +41,7 @@ struct GroupHeader: View {
     var body: some View {
         HStack(alignment: .lastTextBaseline, spacing: 6) {
             Text(title).fontWeight(.semibold)
-            Text("\(n)").fontWeight(.medium).monospacedDigit()
+            Text("\(n)").monospacedDigit()
             Spacer()
         }
         .font(.system(size: 11))
@@ -105,17 +105,19 @@ struct ActionDock<Content: View>: View {
 struct PillButton: View {
     let title: String
     var primary = false
+    /// Red: a red fill when primary (the button that confirms a deletion), else red text.
+    var destructive = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .lineLimit(1).fixedSize()
-                .font(.system(size: 12.5, weight: primary ? .semibold : .medium))
-                .foregroundStyle(primary ? Theme.onSolid : Theme.ink)
+                .font(.system(size: 12.5, weight: primary ? .semibold : .regular))
+                .foregroundStyle(primary ? (destructive ? Color.white : Theme.onSolid) : (destructive ? Theme.red : Theme.ink))
                 .padding(.horizontal, primary ? 18 : 14).frame(height: 32)
-                .background(Capsule().fill(primary ? Theme.solid : Theme.soft))
-                .hoverWash(Capsule(), color: primary ? Theme.onSolid.opacity(0.14) : Theme.tint)
+                .background(Capsule().fill(primary ? (destructive ? Theme.danger : Theme.solid) : Theme.soft))
+                .hoverWash(Capsule(), color: primary ? (destructive ? Color.white : Theme.onSolid).opacity(0.14) : Theme.tint)
         }
         .buttonStyle(PressScale())
     }
@@ -160,7 +162,7 @@ struct UpdatesView: View {
                                 Text(L("專案 \(project.name)")).font(.system(size: 11)).foregroundStyle(Theme.ink3).lineLimit(1)
                             }
                             Text(model.riskSummary(of: u))
-                                .font(.system(size: 11, weight: sev >= .medium ? .semibold : .medium))
+                                .font(.system(size: 11, weight: sev >= .medium ? .semibold : .regular))
                                 .foregroundStyle(sev == .high ? Theme.red : sev == .medium ? Theme.amber : Theme.ink3)
                                 .frame(height: 16).padding(.top, 2)
                         }

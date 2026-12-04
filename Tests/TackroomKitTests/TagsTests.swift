@@ -125,6 +125,55 @@ struct TagsTests {
         #expect(saved.tags(of: "one") == ["requested"])
     }
 
+    @Test func batchAppliesOnlyToStillUntaggedSkillsAndUsesAvailableColors() throws {
+        let box = try Sandbox()
+        let url = box.root.appendingPathComponent("tags.json")
+        var batch = TagBook(url: url)
+        let suggestions = AutoTagger.suggest(for: [
+            .init(name: "photo-skip", description: ""), .init(name: "photo-keep", description: ""),
+            .init(name: "figma-keep", description: ""), .init(name: "wiki-skip", description: ""),
+        ], tags: batch.tags, skills: batch.skills)
+
+        var other = TagBook(url: url)
+        try other.create("occupied", color: "pink", assigningTo: ["photo-skip", "wiki-skip"])
+        let receipt = try batch.apply(suggestions)
+        #expect(receipt.assignments.map(\.skill) == ["figma-keep", "photo-keep"])
+        #expect(receipt.createdTags == ["圖像與影音"])
+        #expect(batch.tags(of: "photo-skip") == ["occupied"])
+        #expect(batch.tags(of: "wiki-skip") == ["occupied"])
+        #expect(batch.tag(named: "圖像與影音")?.color == "red")
+        #expect(batch.tag(named: "研究與知識") == nil)
+        #expect(batch == TagBook(url: url))
+    }
+
+    @Test func batchUndoPreservesOtherAssignmentsAndKeepsNewTagsInUse() throws {
+        let box = try Sandbox()
+        let url = box.root.appendingPathComponent("tags.json")
+        var batch = TagBook(url: url)
+        let suggestions = AutoTagger.suggest(for: [
+            .init(name: "photo-one", description: ""), .init(name: "wiki-one", description: ""),
+            .init(name: "figma-one", description: ""),
+        ], tags: batch.tags, skills: batch.skills)
+        let receipt = try batch.apply(suggestions)
+        #expect(batch.tag(named: "圖像與影音")?.color == "pink")
+        #expect(batch.tag(named: "研究與知識")?.color == "teal")
+
+        var other = TagBook(url: url)
+        try other.create("new", assigningTo: ["photo-one", "independent"])
+        try other.set("圖像與影音", on: true, for: ["photo-two"])
+        try other.recolor("圖像與影音", to: "gray")
+        try other.set("前端與設計", on: false, for: ["figma-one"])
+        try batch.undo(receipt)
+        #expect(batch.tags(of: "photo-one") == ["new"])
+        #expect(batch.tags(of: "photo-two") == ["圖像與影音"])
+        #expect(batch.tags(of: "independent") == ["new"])
+        #expect(batch.tags(of: "wiki-one").isEmpty)
+        #expect(batch.tag(named: "圖像與影音")?.color == "gray")
+        #expect(batch.tag(named: "研究與知識") == nil)
+        #expect(batch.tag(named: "前端與設計") != nil)
+        #expect(batch == TagBook(url: url))
+    }
+
     @Test func lockfileTagsMoveOverOnce() throws {
         var (b, _) = book()
         try b.adoptLegacy(["a": ["寫作與文件"], "b": ["舊的"]])

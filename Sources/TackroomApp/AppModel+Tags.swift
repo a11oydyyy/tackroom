@@ -30,10 +30,52 @@ extension AppModel {
         tagBook.tags.map { ($0.name, groups(for: .tag($0.name), search: false).count) }
     }
 
+    private var untaggedGroups: [SkillGroup] {
+        groups(for: .untagged, search: false).filter { !$0.isHarnessOwned }
+    }
+
+    /// Skills that 自動分類 would look at.
+    var untaggedCount: Int { untaggedGroups.count }
+
     /// Zero keeps the current page available after its last skill is tagged.
     var untaggedPageCount: Int? {
-        let count = groups(for: .untagged, search: false).filter { !$0.isHarnessOwned }.count
+        let count = untaggedGroups.count
         return count > 0 || selection == .untagged ? count : nil
+    }
+
+    func openAutoTag() {
+        // Use the latest tags both to identify candidates and to find their peers.
+        tagBook = TagBook(url: tagBook.url)
+        let inventory = untaggedGroups + groups(for: .overview, search: false).filter {
+            !$0.isHarnessOwned && !tagBook.tags(of: $0.name).isEmpty
+        }
+        let skills: [AutoTagger.Skill] = inventory.map { group in
+            let source = group.managementEntry?.source
+            return .init(name: group.name, description: group.description, source: source == "adopted" ? nil : source)
+        }
+        let suggestions = AutoTagger.suggest(for: skills, tags: tagBook.tags, skills: tagBook.skills)
+        withAnimation(Theme.reduceMotion ? nil : Theme.spring) {
+            selection = .untagged
+            autoTagDraft = AutoTagDraft(suggestions: suggestions)
+        }
+    }
+
+    func closeAutoTag() {
+        withAnimation(Theme.reduceMotion ? nil : Theme.exit) { autoTagDraft = nil }
+    }
+
+    func applyAutoTag() {
+        guard let draft = autoTagDraft, !draft.selected.isEmpty else { return }
+        do {
+            let receipt = try saveTagEdit { try $0.apply(draft.suggestions.filter { draft.selected.contains($0.skill) }) }
+            closeAutoTag()
+            showToast(L("已為 \(receipt.assignments.count) 個 skill 加上標籤"), plain: true,
+                      undo: receipt.assignments.isEmpty ? nil : { [weak self] in
+                          _ = self?.tagEdit { try $0.undo(receipt) }
+                      })
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     func tags(of name: String) -> [String] { tagBook.tags(of: name) }
@@ -57,12 +99,15 @@ extension AppModel {
     func adoptBlock(_ group: SkillGroup, in item: SidebarItem = .global) -> String? {
         if item.isProject { return L("收編只適用於全域 skill。") }
         if isManaged(group.name) { return L("已由 Tackroom 管理") }
-        if group.isHarnessOwned { return L("隨 agent 附帶") }
+        if group.isHarnessOwned {
+            return group.placements.contains { ClaudePlugins.isPluginRoot($0.root) }
+                ? L("隨 Claude Code 外掛附帶，由 Claude Code 管理；要停用請在 Claude Code 裡關掉這個外掛。") : L("隨 agent 附帶")
+        }
         if !SkillName.isSafe(group.name) { return SkillName.problem }
         let usable = group.placements.contains { p in
             guard p.scope == .global, !p.isHarnessOwned, !p.copy.isBrokenLink,
                   let dir = adapter(p.harnessID)?.writeDir.map(Paths.expand) else { return false }
-            return (Paths.realpath(p.rootPath) ?? p.rootPath) == (Paths.realpath(dir) ?? dir)
+            return samePlace(p.rootPath, dir)
         }
         if usable { return nil }
         if group.placements.contains(where: { $0.scope == .project }) {
@@ -130,10 +175,12 @@ extension AppModel {
         }
     }
 
-    private func saveTagEdit<T>(_ change: (inout TagBook) throws -> T) throws {
+    @discardableResult
+    private func saveTagEdit<T>(_ change: (inout TagBook) throws -> T) throws -> T {
         var book = tagBook
-        _ = try change(&book)
-        withAnimation(Theme.spring) { tagBook = book }
+        let result = try change(&book)
+        withAnimation(Theme.reduceMotion ? nil : Theme.spring) { tagBook = book }
+        return result
     }
 
     /// Tags older versions kept in the lockfile move to tags.json once.
@@ -148,7 +195,12 @@ extension AppModel {
     /// When the skill's instructions last changed (the copy agents load).
     func updatedDate(of group: SkillGroup) -> Date? {
         let copy = group.placements.first(where: { $0.state.isActive })?.copy ?? group.distinctCopies.first
-        guard let file = copy?.skillFile else { return nil }
+        return updatedDate(file: copy?.skillFile)
+    }
+
+    /// When one instruction file last changed (cached until the next scan).
+    func updatedDate(file: String?) -> Date? {
+        guard let file else { return nil }
         if let hit = dateCache[file] { return hit }
         let date = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
         dateCache[file] = .some(date)

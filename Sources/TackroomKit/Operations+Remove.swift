@@ -30,7 +30,7 @@ extension Operations {
         steps += removeFlatDocument(name: name, entry: entry)
         if entry.linkedPath == nil {
             steps.append(.trash(target))
-            preview.append(PreviewLine(kind: .remove, text: L("Tackroom 裡的檔案移到垃圾桶（紀錄裡可以恢復）")))
+            preview.append(PreviewLine(kind: .remove, text: L("Tackroom 保管的檔案移到垃圾桶：\(short(target))")))
         } else {
             preview.append(PreviewLine(kind: .keep, text: L("自訂資料夾中的檔案保持不變：\(short(target))")))
         }

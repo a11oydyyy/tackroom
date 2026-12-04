@@ -2,6 +2,19 @@ import SwiftUI
 import UniformTypeIdentifiers
 import TackroomKit
 
+enum SidebarSection: String, CaseIterable {
+    case browse, projects, agents, tags
+
+    var title: String {
+        switch self {
+        case .browse: L("瀏覽")
+        case .projects: L("專案")
+        case .agents: "AGENT"
+        case .tags: L("標籤")
+        }
+    }
+}
+
 /// Floating rounded sidebar (round 9): views, projects, agents, tags, and the
 /// Tackroom library row at the bottom.
 struct SidebarView: View {
@@ -17,69 +30,62 @@ struct SidebarView: View {
             // Align the collapse button with the native traffic lights.
             HStack {
                 Spacer()
-                Button { withAnimation(Theme.spring) { model.sidebarShown = false } } label: {
-                    PathIcon(d: "M2 3h12v10H2zM6 3v10", box: 16, size: 16, lineWidth: 1.3)
-                        .frame(width: 26, height: 22)
-                }
-                .buttonStyle(HoverButtonStyle())
-                .foregroundStyle(Theme.ink3)
-                .controlHint(L("收起側欄"))
+                SidebarToggleButton(help: L("收起側欄")) { withAnimation(Theme.spring) { model.sidebarShown = false } }
             }
             .frame(height: 22)
             .padding(.bottom, 25)
             .contentShape(Rectangle())
             .dragsWindow()
+            // Above the list below, whose scroll view reaches up under the title bar.
+            .zIndex(1)
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 2) {
-                    item(.overview, L("Skill 總覽"), icon: "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z",
-                         tint: Theme.brand, count: model.skillCount)
-                    item(.updates, L("更新"), icon: "M8 2a6 6 0 1 0 .01 0M8 5v6M5.5 8.5 8 11l2.5-2.5",
-                         tint: TagStyle.accent("blue"), count: model.updates.count, hot: true)
-                    item(.proposals, L("Agent 請求"), icon: "M2 9.5 3.8 3h8.4L14 9.5V13H2zM2 9.5h3.5l1 1.5h3l1-1.5H14",
-                         tint: TagStyle.accent("purple"), count: model.pendingProposals.count, hot: true)
-                    item(.activity, L("紀錄"), icon: "M8 2a6 6 0 1 0 .01 0M8 4.8V8l2.2 1.5", tint: TagStyle.accent("teal"))
-                    item(.docs, L("文件"), icon: "M4 1.8h5.5L12.5 5v9.2H4zM9.5 1.8V5h3M6 8h4.5M6 10.5h4.5",
-                         tint: TagStyle.accent("orange"), count: model.globalDocs.count + model.projectDocs.values.reduce(0) { $0 + $1.count })
-                    item(.mcp, L("MCP"), icon: "M5 2v4M11 2v4M3.5 6h9v2.5a4.5 4.5 0 0 1-9 0zM8 13v1.5",
-                         tint: TagStyle.accent("green"), count: model.mcpGroups.filter { !$0.isPluginOnly }.count)
+                    let browse: [SidebarItem] = [.overview, .updates, .proposals, .activity, .docs, .mcp]
+                    SidebarSectionHeader(section: .browse, count: browse.count)
+                    ForEach(browse.filter { shows($0, in: .browse) }, id: \.self) { browseRow($0).transition(Motion.fold) }
 
-                    section(L("專案"))
-                    ForEach(model.projects) { project in
-                        projectRow(project)
-                    }
-                    Button { pickingProject = true } label: {
-                        row(icon: "M8 3.5v9M3.5 8h9", title: L("登記專案…"), dim: true)
-                    }
-                    .buttonStyle(HoverButtonStyle())
-
-                    section("AGENT", caps: true)
-                    ForEach(model.installedAdapters) { adapter in
-                        let n = model.globalResults.first { $0.adapter.id == adapter.id }?.activeCount ?? 0
-                        Button { model.selection = .agent(adapter.id) } label: {
-                            HStack(spacing: 9) {
-                                AgentLogo(adapter: adapter, size: 17)
-                                Text(adapter.name).lineLimit(1)
-                                Spacer(minLength: 4)
-                                if n > 0 { CountPill(n: n) }
-                            }
-                            .rowFrame(selected: model.selection == .agent(adapter.id))
+                    SidebarSectionHeader(section: .projects, count: model.projects.count)
+                    ForEach(model.projects.filter { shows(.project($0.id), in: .projects) }) { projectRow($0).transition(Motion.fold) }
+                    if isOpen(.projects) {
+                        Button { pickingProject = true } label: {
+                            row(icon: "M8 3.5v9M3.5 8h9", title: L("登記專案…"), dim: true)
                         }
                         .buttonStyle(HoverButtonStyle())
+                        .transition(Motion.fold)
                     }
 
-                    section(L("標籤"))
-                    ForEach(model.tagCounts, id: \.name) { tag in
-                        SidebarTagRow(name: tag.name, count: tag.count)
+                    let adapters = model.installedAdapters
+                    SidebarSectionHeader(section: .agents, count: adapters.count)
+                    ForEach(adapters.filter { shows(.agent($0.id), in: .agents) }) { adapter in
+                        agentRow(adapter).transition(Motion.fold)
                     }
-                    if let untagged = model.untaggedPageCount {
+
+                    let tags = isOpen(.tags) ? model.tagCounts : collapsedTags
+                    let untagged = model.untaggedPageCount
+                    SidebarSectionHeader(section: .tags, count: model.tagBook.tags.count + (untagged == nil ? 0 : 1))
+                        .contextMenu {
+                            Button("自動分類未加標籤的 skill…") { model.openAutoTag() }
+                                .disabled(!model.hasScanned)
+                        }
+                    ForEach(tags, id: \.name) { tag in
+                        SidebarTagRow(name: tag.name, count: tag.count).transition(Motion.fold)
+                    }
+                    if let untagged, shows(.untagged, in: .tags) {
                         let style = TagStyle.untagged
-                        item(.untagged, style.name, icon: style.icon, tint: style.color, count: untagged, iconBox: 20, labelTint: style.color)
+                        item(.untagged, style.name, glyph: .tag(style.icon), tint: style.color, count: untagged, labelTint: style.color)
+                            .contextMenu {
+                                Button("自動分類…") { model.openAutoTag() }.disabled(untagged == 0)
+                            }
+                            .transition(Motion.fold)
                     }
-                    Button { model.tagPrompt = TagPrompt(.create([])) } label: {
-                        row(icon: "M8 3.5v9M3.5 8h9", title: L("新增標籤…"), dim: true)
+                    if isOpen(.tags) {
+                        Button { model.tagPrompt = TagPrompt(.create([])) } label: {
+                            row(icon: "M8 3.5v9M3.5 8h9", title: L("新增標籤…"), dim: true)
+                        }
+                        .buttonStyle(HoverButtonStyle())
+                        .transition(Motion.fold)
                     }
-                    .buttonStyle(HoverButtonStyle())
                 }
             }
             // Built with the macOS 26+ SDK, a scroll view draws past its top edge
@@ -110,7 +116,7 @@ struct SidebarView: View {
         .foregroundStyle(Theme.ink)
         // The selected fill slides from row to row.
         .environment(\.sidebarSelection, selectionNS)
-        .animation(Theme.spring, value: model.selection)
+        .animation(Theme.reduceMotion ? nil : Theme.spring, value: model.selection)
         .padding(EdgeInsets(top: 7, leading: 8, bottom: 8, trailing: 8))
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.side)
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hair, lineWidth: 0.5)))
@@ -129,25 +135,74 @@ struct SidebarView: View {
         }
     }
 
-    private func section(_ title: String, caps: Bool = false) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .tracking(caps ? 0.77 : 0.22)
-            .foregroundStyle(Theme.ink3)
-            .padding(EdgeInsets(top: 20, leading: 8, bottom: 6, trailing: 8))
+    private func isOpen(_ section: SidebarSection) -> Bool {
+        !model.sidebarCollapsed.contains(section)
     }
 
-    private func item(_ target: SidebarItem, _ title: String, icon: String, tint: Color, count: Int = 0,
-                      hot: Bool = false, iconBox: CGFloat = 16, labelTint: Color = Theme.ink) -> some View {
-        Button { model.selection = target } label: {
+    private func shows(_ item: SidebarItem, in section: SidebarSection) -> Bool {
+        isOpen(section) || (model.selection ?? .overview) == item
+    }
+
+    private var collapsedTags: [(name: String, count: Int)] {
+        guard case .tag(let name) = model.selection, model.tagBook.tag(named: name) != nil else { return [] }
+        return [(name, model.groups(for: .tag(name), search: false).count)]
+    }
+
+    @ViewBuilder
+    private func browseRow(_ target: SidebarItem) -> some View {
+        switch target {
+        case .overview:
+            item(target, L("Skill 總覽"), glyph: .overview, tint: Theme.brand, count: model.skillCount)
+        case .updates:
+            item(target, L("更新"), glyph: .updates, tint: TagStyle.accent("blue"), count: model.updates.count, hot: true,
+                 playsOnRise: true)
+        case .proposals:
+            item(target, L("Agent 請求"), glyph: .proposals, tint: TagStyle.accent("purple"),
+                 count: model.pendingProposals.count, hot: true, playsOnRise: true)
+        case .activity:
+            item(target, L("紀錄"), glyph: .activity, tint: TagStyle.accent("teal"))
+        case .docs:
+            item(target, L("文件"), glyph: .docs,
+                 tint: TagStyle.accent("orange"), count: model.globalDocs.count + model.projectDocs.values.reduce(0) { $0 + $1.count })
+        case .mcp:
+            item(target, L("MCP"), glyph: .mcp,
+                 tint: TagStyle.accent("green"), count: model.mcpGroups.filter { !$0.isPluginOnly }.count)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func agentRow(_ adapter: HarnessAdapter) -> some View {
+        let n = model.globalResults.first { $0.adapter.id == adapter.id }?.activeCount ?? 0
+        let selected = model.selection == .agent(adapter.id)
+        return Button { model.selection = .agent(adapter.id) } label: {
             HStack(spacing: 9) {
-                PathIcon(d: icon, box: iconBox, size: 15, lineWidth: 1.4)
-                    .foregroundStyle(tint)
-                Text(title).foregroundStyle(labelTint).lineLimit(1)
+                AgentLogo(adapter: adapter, size: 17)
+                Text(adapter.name).lineLimit(1)
                 Spacer(minLength: 4)
-                if count > 0 { CountPill(n: count, hot: hot) }
+                if n > 0 { CountPill(n: n) }
             }
-            .rowFrame(selected: model.selection == target, fill: tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
+            .rowFrame(selected: selected)
+        }
+        .buttonStyle(HoverButtonStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// A sidebar row. With `playsOnRise` its icon plays its motion once when
+    /// something new arrives (the count goes up); otherwise it stays still.
+    private func item(_ target: SidebarItem, _ title: String, glyph: Glyph, tint: Color, count: Int = 0,
+                      hot: Bool = false, playsOnRise: Bool = false, labelTint: Color = Theme.ink) -> some View {
+        Button { model.selection = target } label: {
+            PlayOnRise(count: playsOnRise ? count : 0) { plays in
+                HStack(spacing: 9) {
+                    GlyphIcon(glyph: glyph, size: 15, lineWidth: 1.4, play: plays)
+                        .foregroundStyle(tint)
+                    Text(title).foregroundStyle(labelTint).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if count > 0 { CountPill(n: count, hot: hot) }
+                }
+                .rowFrame(selected: model.selection == target, fill: tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
+            }
         }
         .buttonStyle(HoverButtonStyle())
         .accessibilityAddTraits(model.selection == target ? .isSelected : [])
@@ -181,6 +236,7 @@ struct SidebarView: View {
             .rowFrame(selected: model.selection == .project(project.id))
         }
         .buttonStyle(HoverButtonStyle())
+        .accessibilityAddTraits(model.selection == .project(project.id) ? .isSelected : [])
         .controlHint(problem ?? Paths.abbreviate(project.path))
         .contextMenu {
             Button("在 Finder 顯示") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path) }
@@ -188,6 +244,42 @@ struct SidebarView: View {
             Divider()
             Button("移除登記", role: .destructive) { model.removeProject(project.id) }
         }
+    }
+}
+
+private struct SidebarSectionHeader: View {
+    @Environment(AppModel.self) private var model
+    @State private var hovering = false
+    let section: SidebarSection
+    let count: Int
+
+    var body: some View {
+        let collapsed = model.sidebarCollapsed.contains(section)
+        Button {
+            model.toggleSidebarSection(section, all: NSEvent.modifierFlags.contains(.option))
+        } label: {
+            HStack(spacing: 6) {
+                Text(section.title).tracking(section == .agents ? 0.77 : 0.22)
+                Spacer()
+                if collapsed {
+                    Text(count.formatted()).monospacedDigit()
+                }
+                PathIcon(d: "M6 3.5 10.5 8 6 12.5", box: 16, size: 11, lineWidth: 1.4)
+                    .rotationEffect(.degrees(collapsed ? 0 : 90))
+                    .foregroundStyle(hovering ? Theme.ink2 : Theme.ink3)
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Theme.ink3)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HoverButtonStyle())
+        .onHover { hovering = $0 }
+        .accessibilityLabel(collapsed ? L("\(section.title)，已收合") : L("\(section.title)，已展開"))
+        .accessibilityAddTraits(.isHeader)
+        .controlHint(L("按住 ⌥ 點按可全部展開或收合"))
+        .padding(.top, section == .browse ? 0 : 12)
     }
 }
 
@@ -232,7 +324,7 @@ struct HoverButtonStyle: ButtonStyle {
         configuration.label
             .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hovering ? Theme.hover : .clear))
             .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(Theme.hoverFade, value: hovering)
     }
 }
 
@@ -247,18 +339,22 @@ struct SidebarTagRow: View {
     var body: some View {
         let style = model.style(ofTag: name)
         Button { model.selection = .tag(name) } label: {
-            HStack(spacing: 9) {
-                PathIcon(d: style.icon, size: 15, lineWidth: 1.8).foregroundStyle(style.color)
-                Text(name).lineLimit(1)
-                Spacer(minLength: 4)
-                if count > 0 { CountPill(n: count) }
+            // The tag swings once when a skill is added to it.
+            PlayOnRise(count: count) { plays in
+                HStack(spacing: 9) {
+                    GlyphIcon(glyph: .tag(style.icon), size: 15, lineWidth: 1.8, play: plays).foregroundStyle(style.color)
+                    Text(name).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if count > 0 { CountPill(n: count) }
+                }
+                .rowFrame(selected: model.selection == .tag(name))
             }
-            .rowFrame(selected: model.selection == .tag(name))
             // While skills are dragged over it: a soft wash in the tag's color.
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(style.color.opacity(targeted ? 0.16 : 0)))
             .animation(.easeOut(duration: 0.15), value: targeted)
         }
         .buttonStyle(HoverButtonStyle())
+        .accessibilityAddTraits(model.selection == .tag(name) ? .isSelected : [])
         .controlHint(count == 0 ? L("將 skill 拖到此處即可加上此標籤") : L("\(count) 個 skill"))
         .contextMenu {
             Button("重新命名…") { model.tagPrompt = TagPrompt(.rename(name)) }
@@ -283,5 +379,112 @@ struct SidebarTagRow: View {
             model.setTag(name, on: true, for: names)
             return true
         } isTargeted: { targeted = $0 }
+    }
+}
+
+/// The sidebar show/hide button. It sits in the title bar's height, where
+/// (built with the macOS 27 SDK) SwiftUI no longer receives clicks, so a small
+/// AppKit view on top takes the click and the hover; the look stays SwiftUI's.
+struct SidebarToggleButton: View {
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        PathIcon(d: "M2 3h12v10H2zM6 3v10", box: 16, size: 16, lineWidth: 1.3)
+            .frame(width: 26, height: 22)
+            .foregroundStyle(Theme.ink3)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Theme.hover : .clear))
+            .animation(Theme.hoverFade, value: hovering)
+            .overlay(TitlebarClickArea(action: action, hovering: $hovering))
+            .hint(help, wash: false)
+            .accessibilityElement()
+            .accessibilityLabel(help)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+}
+
+/// Takes clicks and hover in the title bar's height for the SwiftUI view under it.
+/// The window keeps mouse-downs there for itself unless the view that should get
+/// them lives in the title bar, so this places a transparent AppKit view over the
+/// same spot inside the title bar and keeps it aligned.
+private struct TitlebarClickArea: NSViewRepresentable {
+    let action: () -> Void
+    @Binding var hovering: Bool
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.target.action = action
+        view.target.hover = { hovering = $0 }
+        view.place()
+    }
+
+    static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.target.removeFromSuperview() }
+
+    /// Marks the spot in the SwiftUI layout; takes no events itself.
+    final class Anchor: NSView {
+        let target = ClickView()
+        private var observers: [NSObjectProtocol] = []
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func setFrameOrigin(_ newOrigin: NSPoint) { super.setFrameOrigin(newOrigin); place() }
+        override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); place() }
+        override func layout() { super.layout(); place() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { target.removeFromSuperview(); return }
+            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.place() }
+                })
+            }
+            DispatchQueue.main.async { self.place() }
+        }
+
+        /// The title bar view that holds the traffic lights.
+        private var titlebar: NSView? { window?.standardWindowButton(.closeButton)?.superview }
+
+        func place() {
+            // In full screen the title bar moves to a window of its own; clicks reach SwiftUI there.
+            guard let titlebar, let window, titlebar.window === window, !isHiddenOrHasHiddenAncestor else {
+                target.removeFromSuperview(); return
+            }
+            if target.superview !== titlebar { titlebar.addSubview(target) }
+            target.frame = titlebar.convert(bounds, from: self)
+        }
+    }
+
+    final class ClickView: NSView {
+        var action: () -> Void = {}
+        var hover: (Bool) -> Void = { _ in }
+        private var pressed = false
+        private var tracking: NSTrackingArea?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            tracking = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { hover(true) }
+        override func mouseExited(with event: NSEvent) { hover(false) }
+        override func mouseDown(with event: NSEvent) { pressed = true }
+
+        override func mouseUp(with event: NSEvent) {
+            defer { pressed = false }
+            guard pressed, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            hover(false)
+            action()
+        }
     }
 }

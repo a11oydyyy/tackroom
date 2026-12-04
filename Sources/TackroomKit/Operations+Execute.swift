@@ -110,7 +110,8 @@ extension Operations {
         verification: while pending.done < pending.plan.steps.count {
             switch pending.plan.steps[pending.done] {
             case .verifyLocal, .verifyHash, .verifyUpdateSource, .verifyEntry, .verifyProjectRoot, .verifyInstallation,
-                 .verifyRemovedInstallation, .verifyRemovalFingerprint, .verifyText, .verifyMCPSecrets:
+                 .verifyRemovedInstallation, .verifyRemovalFingerprint, .verifyText, .verifyMCPSecrets,
+                 .verifyNotLink, .verifyUnchanged:
                 try perform(pending.plan.steps[pending.done], plan: pending.plan, at: pending.done, replay: false)
                 pending.done += 1
             default: break verification
@@ -405,6 +406,8 @@ extension Operations {
             try tags.renameSkill(old, to: new)
             var pins = Pins(url: base.appendingPathComponent("pins.json"))
             try pins.renameSkill(old, to: new)
+            var notes = SkillNotes(url: base.appendingPathComponent("notes.json"))
+            try notes.renameSkill(old, to: new)
         case .createFromGit(let commit, let path):
             let temp = fm.temporaryDirectory.appendingPathComponent("tackroom-restore-" + UUID().uuidString)
             defer { try? fm.removeItem(at: temp) }
@@ -501,10 +504,8 @@ extension Operations {
             if FileManager.default.fileExists(atPath: path) {
                 throw TackroomError.conflict(L("預覽後 \(short(path)) 再次出現，請重新檢視。"))
             }
-        case .verifyUnchanged(let path, let hash):
-            guard Scanner.hashFolder(path).0 == hash else {
-                throw TackroomError.conflict(L("預覽之後 \(short(path)) 的內容有變動，請重新檢視。"))
-            }
+        case .verifyNotLink, .verifyUnchanged:
+            try checkEntry(step)
         case .verifyLocal(let path, let hash):
             guard Scanner.hashFolder(path).0 == hash else {
                 throw TackroomError.conflict(L("檢查更新之後，本機的檔案又有變更。請重新檢查更新，再審閱一次。"))
@@ -599,6 +600,22 @@ extension Operations {
             return
         }
         try store.git.run(["commit", "-q", "-m", message])
+    }
+
+    /// The checks a repair or delete opens with: the entry is still the
+    /// folder the preview saw.
+    private func checkEntry(_ step: Step) throws {
+        switch step {
+        case .verifyNotLink(let path):
+            guard !isSymlink(path), FileManager.default.fileExists(atPath: path) else {
+                throw TackroomError.conflict(L("入口已變更：\(short(path))"))
+            }
+        case .verifyUnchanged(let path, let hash):
+            guard Scanner.hashFolder(path).0 == hash else {
+                throw TackroomError.conflict(L("預覽之後 \(short(path)) 的內容有變動，請重新檢視。"))
+            }
+        default: break
+        }
     }
 
     func isSymlink(_ path: String) -> Bool {

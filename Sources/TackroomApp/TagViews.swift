@@ -50,7 +50,7 @@ struct TagChip: View {
                 .strokeBorder(style.color, lineWidth: state == .none ? 1.2 : 0)
                 .background(Circle().fill(state == .none ? .clear : style.color).opacity(state == .some ? 0.45 : 1))
                 .frame(width: 7, height: 7)
-            Text(name).font(.system(size: 11.5, weight: .medium))
+            Text(name).font(.system(size: 11.5))
                 .foregroundStyle(state == .none ? Theme.ink2 : Theme.ink)
             if removable && hovering {
                 Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.ink3)
@@ -60,7 +60,7 @@ struct TagChip: View {
         .padding(.horizontal, 9).frame(height: 24)
         .background(Capsule().fill(state == .none ? .clear : style.color.opacity(0.11)))
         .overlay(Capsule().strokeBorder(state == .none ? Theme.hair : .clear, lineWidth: 0.5))
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }
+        .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
 
         if let action {
             Button(action: action) { label }.buttonStyle(HoverTint(radius: 12))
@@ -78,6 +78,8 @@ struct SkillTagChip: View {
     let tag: String
     let primary: Bool
     var single = false
+    /// Text with a dot, no capsule: for the line of particulars under a skill's name.
+    var plain = false
     @State private var hovering = false
     @FocusState private var focused: Target?
 
@@ -91,14 +93,14 @@ struct SkillTagChip: View {
                 if !primary { model.makePrimaryTag(tag, for: skill) }
             } label: {
                 HStack(spacing: 5) {
-                    if primary && !single {
+                    if primary && !single && !plain {
                         PathIcon(d: style.icon, size: 11, lineWidth: 2).foregroundStyle(style.color)
                     } else {
-                        Circle().fill(style.color).frame(width: 7, height: 7)
+                        Circle().fill(style.color).frame(width: plain ? 6 : 7, height: plain ? 6 : 7)
                     }
-                    Text(tag).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink)
+                    Text(tag).font(plain ? Typeface.aux : .system(size: 11.5)).foregroundStyle(plain ? Theme.ink2 : Theme.ink)
                 }
-                .padding(.leading, 9).padding(.trailing, showsRemove ? 3 : 9).frame(height: 24)
+                .padding(.leading, plain ? 4 : 9).padding(.trailing, showsRemove ? 3 : plain ? 4 : 9).frame(height: plain ? 22 : 24)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -116,12 +118,12 @@ struct SkillTagChip: View {
                 .focused($focused, equals: .remove)
                 .accessibilityLabel(L("移除「\(tag)」"))
                 .hint(L("移除「\(tag)」"), focused: focused == .remove)
-                .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                .transition(Motion.pop(0.6))
             }
         }
-        .background(Capsule().fill(style.color.opacity(primary ? 0.16 : 0.09)))
-        .overlay(Capsule().strokeBorder(style.color.opacity(primary && !single ? 0.35 : 0), lineWidth: 0.8))
-        .onHover { h in withAnimation(.easeOut(duration: 0.14)) { hovering = h } }
+        .background(Capsule().fill(plain ? (hovering ? Theme.tint : .clear) : style.color.opacity(primary ? 0.16 : 0.09)))
+        .overlay(Capsule().strokeBorder(style.color.opacity(primary && !single && !plain ? 0.35 : 0), lineWidth: 0.8))
+        .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
     }
 }
 
@@ -129,47 +131,58 @@ struct SkillTagChip: View {
 struct SkillTagRow: View {
     @Environment(AppModel.self) private var model
     let name: String
+    /// Quiet text tags, set in a line of particulars.
+    var plain = false
     @State private var picking = false
     @State private var expanded = false
     /// More than this many tags fold into 「+N」, so the row stays one line.
     private let shownLimit = 4
 
     var body: some View {
-        FlowRow(spacing: 6) {
-            let tags = model.tags(of: name)
-            let folded = !expanded && tags.count > shownLimit + 1
-            let shown = folded ? Array(tags.prefix(shownLimit)) : tags
-            ForEach(Array(shown.enumerated()), id: \.element) { i, tag in
-                SkillTagChip(skill: name, tag: tag, primary: i == 0, single: tags.count == 1)
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-            }
-            if folded {
-                Button { withAnimation(Theme.spring) { expanded = true } } label: {
-                    Text("+\(tags.count - shownLimit)").font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Theme.ink2)
-                        .padding(.horizontal, 9).frame(height: 24)
-                        .background(Capsule().fill(Theme.pillBg))
-                }
-                .buttonStyle(PressScale())
-                .controlHint(tags.dropFirst(shownLimit).joined(separator: L("、")))
-            } else if tags.count > shownLimit + 1 {
-                Button(L("收起")) { withAnimation(Theme.spring) { expanded = false } }
-                    .buttonStyle(HoverTint(radius: 8, hPad: 6, height: 24))
-                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink3)
-            }
-            Button { picking = true } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus").font(.system(size: 9, weight: .semibold))
-                    Text(model.tags(of: name).isEmpty ? L("新增標籤") : L("標籤")).font(.system(size: 11.5, weight: .medium))
-                }
-                .foregroundStyle(Theme.ink3)
-                .padding(.horizontal, 6).frame(height: 24)
-            }
-            .buttonStyle(HoverTint(radius: 8))
-            // Line the text up with the page when it is the only item.
-            .padding(.leading, model.tags(of: name).isEmpty ? -6 : 0)
-            .popover(isPresented: $picking, arrowEdge: .bottom) { TagPicker(names: [name]).environment(model) }
+        // Plain, the chips join the surrounding row (a layout takes each one
+        // as its own item), so they wrap with the text before them.
+        if plain {
+            chips
+        } else {
+            FlowRow(spacing: 6) { chips }
         }
+    }
+
+    @ViewBuilder
+    private var chips: some View {
+        let tags = model.tags(of: name)
+        let folded = !expanded && tags.count > shownLimit + 1
+        let shown = folded ? Array(tags.prefix(shownLimit)) : tags
+        ForEach(Array(shown.enumerated()), id: \.element) { i, tag in
+            SkillTagChip(skill: name, tag: tag, primary: i == 0, single: tags.count == 1, plain: plain)
+                .transition(Motion.pop())
+        }
+        if folded {
+            Button { withAnimation(Theme.spring) { expanded = true } } label: {
+                Text("+\(tags.count - shownLimit)").font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Theme.ink2)
+                    .padding(.horizontal, 9).frame(height: 24)
+                    .background(Capsule().fill(Theme.pillBg))
+            }
+            .buttonStyle(PressScale())
+            .controlHint(tags.dropFirst(shownLimit).joined(separator: L("、")))
+        } else if tags.count > shownLimit + 1 {
+            Button(L("收起")) { withAnimation(Theme.spring) { expanded = false } }
+                .buttonStyle(HoverTint(radius: 8, hPad: 6, height: 24))
+                .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
+        }
+        Button { picking = true } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "plus").font(.system(size: 9, weight: .semibold))
+                Text(model.tags(of: name).isEmpty ? L("新增標籤") : L("標籤")).font(.system(size: 11.5))
+            }
+            .foregroundStyle(Theme.ink3)
+            .padding(.horizontal, 6).frame(height: plain ? 22 : 24)
+        }
+        .buttonStyle(HoverTint(radius: 8))
+        // Line the text up with the page when it is the only item.
+        .padding(.leading, model.tags(of: name).isEmpty && !plain ? -6 : 0)
+        .popover(isPresented: $picking, arrowEdge: .bottom) { TagPicker(names: [name]).environment(model) }
     }
 }
 
@@ -216,7 +229,7 @@ struct TagPicker: View {
                         Button { submit(query, exact: false) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
-                                Text("新增「\(query)」").font(.system(size: 12.5, weight: .medium))
+                                Text("新增「\(query)」").font(.system(size: 12.5))
                                 Spacer()
                             }
                             .foregroundStyle(Theme.brand)
@@ -257,7 +270,7 @@ struct BatchPanel: View {
                 Text("已選取 \(names.count) 個 skill")
                     .font(.system(size: 12)).foregroundStyle(Theme.ink2)
                 Text(L("批次編輯"))
-                    .font(.system(size: 30, weight: .bold, design: .serif)).tracking(-0.54)
+                    .font(Typeface.name()).tracking(-0.45)
                     .hint(L("⌘ 點選可加選或取消，⇧ 點選可連續選取；也可拖到左側標籤。"))
                     .padding(.top, 10)
                 Text(names.joined(separator: L("、")))
@@ -275,7 +288,7 @@ struct BatchPanel: View {
                     Button { model.openCreateTagPrompt(for: names) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "plus").font(.system(size: 9, weight: .semibold))
-                            Text("新增標籤").font(.system(size: 11.5, weight: .medium))
+                            Text("新增標籤").font(.system(size: 11.5))
                         }
                         .foregroundStyle(Theme.ink2)
                     }
@@ -286,7 +299,7 @@ struct BatchPanel: View {
                 .card()
 
                 sectionLabel(L("其他"))
-                HStack(spacing: 8) {
+                FlowRow(spacing: 8) {
                     if !adoptable.isEmpty {
                         PillButton(title: L("納入 Tackroom 管理（\(adoptable.count) 個）…"), primary: true) {
                             let groups = adoptable
@@ -301,6 +314,12 @@ struct BatchPanel: View {
                         PillButton(title: L("匯出分享清單…")) { model.exportSet(shown, suggestedName: L("Skill 清單")) }
                     }
                     PillButton(title: L("取消選取")) { model.clearMultiSelection() }
+                    let deletable = model.deletableGroups(names, in: item)
+                    if !deletable.isEmpty {
+                        PillButton(title: L("刪除 \(deletable.count) 個…"), destructive: true) {
+                            model.proposeDelete(deletable.map(\.name), in: item)
+                        }
+                    }
                 }
 
             }

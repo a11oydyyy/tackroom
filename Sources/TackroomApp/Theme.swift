@@ -11,7 +11,16 @@ enum Theme {
     static let side = dynamic(0xF3F3F1, 0x252423)
     static let card = dynamic(0xFFFFFF, 0x272625)
     static let soft = dynamic(0xEFEFEC, 0x2F2E2C)
-    static let paper = dynamic(0xFFFEFB, 0x2B2A28)
+    /// Warm paper, only for the three things drawn as documents: a skill's
+    /// own text, an update's change slip and the share card.
+    static let paper = dynamic(0xFFFDF8, 0x2B2A28)
+    /// The shade, crease and catch of light of a fold in an old receipt (see `ReceiptWear`).
+    static let foldShade = dynamicA(0x3A3226, 0.04, 0x000000, 0.16)
+    static let foldLine = dynamicA(0x3A3226, 0.09, 0x000000, 0.4)
+    static let foldLight = dynamicA(0xFFFFFF, 0.5, 0xFFFFFF, 0.03)
+    /// The light and shade in the grooves of the source seal.
+    static let embossLight = dynamicA(0xFFFFFF, 1, 0xFFFFFF, 0.16)
+    static let embossShade = dynamicA(0x3A3226, 0.36, 0x000000, 0.7)
     // Ink
     static let ink = dynamic(0x191917, 0xF0EFEB)
     // Secondary text keeps at least 4.5:1 against the window and panes (WCAG AA);
@@ -31,22 +40,38 @@ enum Theme {
     static let brand = dynamic(0xA4502A, 0xD9774F)
     // Terracotta for controls with white labels.
     static let brandFill = dynamic(0xA4502A, 0xA54F30)
+    /// Behind a row whose sibling has the pointer: a breath of the brand.
+    static let familyWash = dynamicA(0xA4502A, 0.055, 0xD9774F, 0.075)
     static let brandSoft = dynamicA(0xA4502A, 0.32, 0xD9774F, 0.45)
     static let solid = dynamic(0x191917, 0xF0EFEB)
     static let onSolid = dynamic(0xFFFFFF, 0x1B1B1A)
     static let amber = dynamic(0x8A5200, 0xE9AD5E)
     static let attentionWash = dynamicA(0x8A5200, 0.08, 0xE9AD5E, 0.14)
     static let red = dynamic(0xC0392B, 0xFF8D7E)
+    /// Fill behind white text on the delete button (≥ 4.5:1 in both modes).
+    static let danger = dynamic(0xB3372A, 0xB8412F)
     static let green = dynamic(0x22693A, 0x7FD39A)
+    /// Behind a white tick (the managed mark).
+    static let greenFill = dynamic(0x2E7D46, 0x3E9A5C)
     static let swOff = dynamic(0xE0DFDB, 0x45443F)
-    static let knob = dynamic(0xFFFFFF, 0xF3F2EE)
 
-    // Motion (round 9): quick, light, only what changed.
-    // With 「減少動態效果」 on, everything becomes a short plain fade.
+    // Motion: restrained and smooth, only what changed. Springs settle without a
+    // visible overshoot. Icons play once when touched (see MotionIcons.swift).
+    // Nothing sweeps, flashes or loops. With 「減少動態效果」 on, movement
+    // and scale give way to short cross-fades (see `Motion`).
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    static var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.74) }
-    static var ease: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.24) }
-    static var exit: Animation { reduceMotion ? .easeInOut(duration: 0.12) : .timingCurve(0.4, 0, 1, 1, duration: 0.12) }
+    /// Selection and things that glide to a new place.
+    static var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.34, bounce: 0.08) }
+    /// Content arriving: quick start, long soft landing.
+    static var ease: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26) }
+    /// The list closing a gap or opening room: no bounce, a little longer.
+    static var settle: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .smooth(duration: 0.42) }
+    /// Leaving: brief, accelerating away.
+    static var exit: Animation { reduceMotion ? .easeInOut(duration: 0.12) : .timingCurve(0.4, 0, 1, 1, duration: 0.14) }
+    /// Hover washes and tints (a color change, so the same with reduced motion).
+    static let hoverFade: Animation = .easeOut(duration: 0.14)
+    /// A pressed button sinking in, and coming back.
+    static let press: Animation = .easeOut(duration: 0.12)
 
     static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
         dynamicA(light, 1, dark, 1)
@@ -128,6 +153,51 @@ struct TagStyle {
     }
 }
 
+// MARK: - Type
+
+/// Three faces, each with one job: a serif to read (New York, with Songti for
+/// Chinese), the system face to operate, and SF Mono for data. Two weights
+/// only, regular and semibold; size and ink carry the hierarchy.
+enum Typeface {
+    /// A skill's name on its page; the conclusion on an update slip at 22.
+    static func name(_ size: CGFloat = 30) -> Font { reading(size, weight: .semibold) }
+    /// Section titles and the names in a list.
+    static let heading = Font.system(size: 14, weight: .semibold)
+    /// Descriptions, buttons, the sidebar.
+    static let body = Font.system(size: 13)
+    /// Source, scope, tag names (in the third ink).
+    static let aux = Font.system(size: 12)
+    /// Versions, times, paths, line numbers: digits always line up.
+    static func data(_ size: CGFloat = 11.5) -> Font { .system(size: size, design: .monospaced) }
+
+    /// The reading serif. New York has no Chinese, so Songti follows it
+    /// (Simplified first when the app is in Simplified Chinese).
+    /// Built once per size and style: making a font from descriptors costs more
+    /// than a view body should pay on every update.
+    static func reading(_ size: CGFloat, weight: NSFont.Weight = .regular, italic: Bool = false) -> Font {
+        let key = "\(size)|\(weight.rawValue)|\(italic)"
+        readingLock.lock()
+        defer { readingLock.unlock() }
+        if let font = readingCache[key] { return font }
+        let font = makeReading(size, weight: weight, italic: italic)
+        readingCache[key] = font
+        return font
+    }
+
+    private static let readingLock = NSLock()
+    nonisolated(unsafe) private static var readingCache: [String: Font] = [:]
+
+    private static func makeReading(_ size: CGFloat, weight: NSFont.Weight, italic: Bool) -> Font {
+        let bold = weight >= .semibold
+        let songti = (Locale.preferredLanguages.first ?? "").hasPrefix("zh-Hans") ? ["SC", "TC"] : ["TC", "SC"]
+        let cascade = songti.map { NSFontDescriptor(name: "STSongti-\($0)-\(bold ? "Bold" : "Regular")", size: size) }
+        let base = NSFont.systemFont(ofSize: size, weight: weight).fontDescriptor
+        var descriptor = (base.withDesign(.serif) ?? base).addingAttributes([.cascadeList: cascade])
+        if italic { descriptor = descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.italic)) }
+        return Font(NSFont(descriptor: descriptor, size: size) ?? .systemFont(ofSize: size, weight: weight))
+    }
+}
+
 // MARK: - Small components
 
 /// Draws an SVG-style path ("M x y L …", with C, Q, A, z) in a 20×20 (or given) box.
@@ -152,6 +222,23 @@ struct SVGPath: Shape {
 
     func path(in rect: CGRect) -> Path {
         let scale = min(rect.width, rect.height) / box
+        // Parsed once per icon at unit size, then only moved and scaled: rows
+        // used to read the same text again on every frame they drew.
+        return Self.unitPath(d).applying(CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: rect.minX, ty: rect.minY))
+    }
+
+    // NSCache locks internally, so drawing on any thread may share it.
+    nonisolated(unsafe) private static let cache = NSCache<NSString, UnitPath>()
+    private final class UnitPath { let path: Path; init(_ path: Path) { self.path = path } }
+
+    private static func unitPath(_ d: String) -> Path {
+        if let hit = cache.object(forKey: d as NSString) { return hit.path }
+        let path = parse(d, in: CGRect(x: 0, y: 0, width: 1, height: 1), scale: 1)
+        cache.setObject(UnitPath(path), forKey: d as NSString)
+        return path
+    }
+
+    private static func parse(_ d: String, in rect: CGRect, scale: CGFloat) -> Path {
         var p = Path()
         var tokens = tokenize(d)[...]
         var cur = CGPoint.zero, start = CGPoint.zero
@@ -192,7 +279,7 @@ struct SVGPath: Shape {
         return p
     }
 
-    private func tokenize(_ d: String) -> [String] {
+    private static func tokenize(_ d: String) -> [String] {
         var out: [String] = []
         var cur = ""
         for ch in d {
@@ -214,7 +301,7 @@ struct SVGPath: Shape {
     }
 
     /// Circular-arc approximation (icons only use circles).
-    private func addArc(_ p: inout Path, from a: CGPoint, to b: CGPoint, r: CGFloat, large: Bool, sweep: Bool,
+    private static func addArc(_ p: inout Path, from a: CGPoint, to b: CGPoint, r: CGFloat, large: Bool, sweep: Bool,
                         map: (CGPoint) -> CGPoint) {
         let dx = b.x - a.x, dy = b.y - a.y
         let d = max(hypot(dx, dy), 0.0001)
@@ -231,53 +318,41 @@ struct SVGPath: Shape {
     }
 }
 
-/// Agent mark: a small rounded square with two letters, as in the mockup.
+/// Agent mark: the agent's own icon (see `AgentIcons`). Only an agent
+/// Tackroom has no icon for, one added in adapters.toml, gets a square with
+/// two letters.
 struct AgentLogo: View {
     let adapter: HarnessAdapter
     var size: CGFloat = 16
+    /// Names the agent on hover; off where the surrounding control has its own hint.
+    var hinted = true
 
     var body: some View {
         Group {
             if let icon = AgentIcons.icon(for: adapter) {
-                // Margins are trimmed (see AgentIcons), so every icon fills
-                // the same box the letters did.
+                // Margins are trimmed (see AgentIcons), so every icon fills the same box.
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(width: size, height: size)
             } else {
-                Text(Self.letters(adapter))
-                    .font(.system(size: size * 0.5, weight: .bold))
+                Text(String(adapter.shortName.prefix(2)))
+                    .font(.system(size: size * 0.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: size, height: size)
-                    .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Color(hex: Self.color(adapter))))
+                    .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Color(hex: adapter.accentHex)))
                     .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                         .strokeBorder(Theme.dynamicA(0x000000, 0.12, 0xFFFFFF, 0.28), lineWidth: 0.5))
             }
         }
-        .hint(adapter.name)
+        .hint(hinted ? adapter.name : nil)
         .accessibilityLabel(adapter.name)
     }
 
-    static func letters(_ a: HarnessAdapter) -> String {
-        switch a.id {
-        case "claude-code": return "CC"
-        case "codex": return "Cx"
-        case "antigravity": return "AG"
-        case "deepseek": return "DS"
-        case "cursor": return "Cu"
-        case "opencode": return "OC"
-        case "gemini-cli": return "Ge"
-        case "copilot": return "Co"
-        case "devin": return "Dv"
-        default: return String(a.shortName.prefix(2))
-        }
-    }
-
+    /// The agent's colour for its name in text.
     static func color(_ a: HarnessAdapter) -> String {
         switch a.id {
-        case "claude-code": return "#D97757"
         case "codex": return "#2A2A2A"
         case "antigravity": return "#4A78D8"
         case "deepseek": return "#5163D6"
@@ -286,9 +361,9 @@ struct AgentLogo: View {
     }
 }
 
-/// Each agent's own app icon, from the app on this Mac. Agents without an
-/// app of their own borrow their maker's (Gemini CLI → Gemini); with nothing
-/// installed, the two-letter square stays.
+/// Each agent's icon: its app's own icon when the app is on this Mac, else
+/// the one that comes with Tackroom (Resources/AgentIcons, from each maker's
+/// official sources; see SOURCES.md there).
 @MainActor
 enum AgentIcons {
     private static var cache: [String: NSImage?] = [:]
@@ -301,15 +376,33 @@ enum AgentIcons {
         "deepseek": ["com.deepseek.dsh"],
         "cursor": ["com.todesktop.230313mzl4w4u92"],
         "opencode": ["ai.opencode.desktop"],
-        "gemini-cli": ["com.google.GeminiMacOS"],
     ]
 
     static func icon(for adapter: HarnessAdapter) -> NSImage? {
         if let hit = cache[adapter.id] { return hit }
-        let image = find(adapter).map(trimmed)
+        let image = installed(adapter).map(trimmed) ?? bundled(adapter.id)
         cache[adapter.id] = image
         return image
     }
+
+    /// The icon that comes with Tackroom, already trimmed and square.
+    static func bundled(_ id: String) -> NSImage? {
+        folder.flatMap { NSImage(contentsOf: $0.appendingPathComponent("\(id).png")) }
+    }
+
+    /// The app's AgentIcons folder; for a build run straight from `.build`
+    /// (screen checks), the one in the source folder it was built from.
+    private static let folder: URL? = {
+        if let inApp = Bundle.main.url(forResource: "AgentIcons", withExtension: nil) { return inApp }
+        var dir = Bundle.main.executableURL?.deletingLastPathComponent()
+        for _ in 0..<6 {
+            guard let here = dir else { break }
+            let candidate = here.appendingPathComponent("Resources/AgentIcons")
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            dir = here.deletingLastPathComponent()
+        }
+        return nil
+    }()
 
     /// Apps leave different margins around their icon; cut each down to the
     /// visible shape so they all line up at the same size.
@@ -328,20 +421,21 @@ enum AgentIcons {
                 minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
             }
         }
-        guard maxX > minX, maxY > minY else { return image }
+        guard maxX > minX, maxY > minY, let cgImage = rep.cgImage else { return image }
         // Square, around the visible part.
         let w = maxX - minX + 1, h = maxY - minY + 1, edge = max(w, h)
         let crop = NSRect(x: CGFloat(minX) - CGFloat(edge - w) / 2, y: CGFloat(side - 1 - maxY) - CGFloat(edge - h) / 2,
                           width: CGFloat(edge), height: CGFloat(edge))
         let out = NSImage(size: NSSize(width: edge, height: edge))
         out.lockFocus()
-        NSImage(cgImage: rep.cgImage!, size: NSSize(width: side, height: side))
+        NSImage(cgImage: cgImage, size: NSSize(width: side, height: side))
             .draw(in: NSRect(x: 0, y: 0, width: edge, height: edge), from: crop, operation: .copy, fraction: 1)
         out.unlockFocus()
         return out
     }
 
-    private static func find(_ adapter: HarnessAdapter) -> NSImage? {
+    /// The agent's app icon, when its app is on this Mac.
+    private static func installed(_ adapter: HarnessAdapter) -> NSImage? {
         var apps: [URL] = []
         if let path = adapter.appPath, FileManager.default.fileExists(atPath: path) { apps.append(URL(fileURLWithPath: path)) }
         for id in bundleIDs[adapter.id] ?? [] {
@@ -372,15 +466,15 @@ struct CountPill: View {
     @State private var shown = false
 
     var body: some View {
-        Text("\(n)")
-            .font(.system(size: 10.5, weight: hot ? .bold : .regular).monospacedDigit())
+        Odometer(n)
+            .font(.system(size: 10.5, weight: hot ? .semibold : .regular).monospacedDigit())
             .foregroundStyle(hot ? Color.white : Theme.ink2)
             .padding(.horizontal, 5)
             .frame(minWidth: 22, minHeight: 17)
             .background(RoundedRectangle(cornerRadius: 5).fill(hot ? Theme.brandFill : Theme.pillBg))
-            .scaleEffect(hot && !shown ? 0.01 : 1)
-            .contentTransition(.numericText())
-            .onAppear { withAnimation(Theme.spring.delay(0.3)) { shown = true } }
+            .scaleEffect(hot && !shown && !Theme.reduceMotion ? 0.7 : 1)
+            .opacity(hot && !shown ? 0 : 1)
+            .onAppear { withAnimation(Theme.ease.delay(0.3)) { shown = true } }
     }
 }
 
@@ -410,34 +504,6 @@ struct TwoTone: View {
             .tracking(-0.012 * size)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// The mockup's switch: brand when on, springy knob; read-only shakes.
-struct BrandSwitch: View {
-    let isOn: Bool
-    var readOnly = false
-    /// What VoiceOver reads, e.g. the agent's name.
-    var label: String = ""
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule().fill(isOn ? Theme.brand : Theme.swOff)
-                Circle().fill(Theme.knob)
-                    .frame(width: 15, height: 15)
-                    .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
-                    .padding(2)
-            }
-            .frame(width: 32, height: 19)
-            .opacity(readOnly ? 0.38 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.62), value: isOn)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityValue(readOnly ? (isOn ? L("開啟，唯讀") : L("關閉，唯讀")) : (isOn ? L("開啟") : L("關閉")))
-        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -487,32 +553,38 @@ enum When {
         default: return L("\(days / 365) 年前")
         }
     }
+
+    /// The list's column of ages: no 「前」, so the numbers line up quietly
+    /// (「5 天」「4 個月」).
+    static func short(_ date: Date?) -> String {
+        guard let date else { return "" }
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: date),
+                                                   to: Calendar.current.startOfDay(for: Date())).day ?? 0
+        switch days {
+        case ..<1: return L("今天")
+        case 1: return L("昨天")
+        case 2...6: return L("\(days) 天")
+        case 7...29: return L("\(days / 7) 週")
+        case 30...364: return L("\(days / 30) 個月")
+        default: return L("\(days / 365) 年")
+        }
+    }
 }
 
 // MARK: Scroll-aware top fade
 
-/// How far a pane's scroll content has moved up.
-struct ScrollOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 extension View {
-    /// On the content inside a ScrollView that has `.tracksScroll`.
-    func scrollProbe() -> some View {
-        background(GeometryReader { g in
-            Color.clear.preference(key: ScrollOffsetKey.self, value: g.frame(in: .named("paneScroll")).minY)
-        })
+    /// On the content inside a ScrollView that has `.tracksScroll`: `scrolled`
+    /// turns true once the content has moved up. Only the change from at rest
+    /// to moved is reported, not every scrolled point.
+    func scrollProbe(_ scrolled: Binding<Bool>) -> some View {
+        onGeometryChange(for: Bool.self) { $0.frame(in: .named("paneScroll")).minY < -2 } action: { moved in
+            if scrolled.wrappedValue != moved { scrolled.wrappedValue = moved }
+        }
     }
 
-    /// On the ScrollView: `scrolled` turns true once the content has moved up.
-    func tracksScroll(_ scrolled: Binding<Bool>) -> some View {
-        coordinateSpace(name: "paneScroll")
-            .onPreferenceChange(ScrollOffsetKey.self) { y in
-                let moved = y < -2
-                if scrolled.wrappedValue != moved { scrolled.wrappedValue = moved }
-            }
-    }
+    /// On the ScrollView whose content has `.scrollProbe`.
+    func tracksScroll() -> some View { coordinateSpace(name: "paneScroll") }
 }
 
 /// The fade under a pane's top buttons. It only shows once the content has
@@ -531,6 +603,45 @@ struct TopFade: View {
 }
 
 // MARK: Column resizing
+
+/// Sizes its content to exactly the width offered, whatever the content would
+/// like. Without it, a row too wide for a column made the whole window's
+/// content wider than the window, and everything slid sideways. In a
+/// stand-in home it logs any content asking for more, to find such rows.
+struct TakesProposedWidth: Layout {
+    var name: String
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        // With both sides offered the answer is the offer; asking the child
+        // would lay out a whole scrolling column just to throw the result away.
+        if let width = proposal.width, let height = proposal.height { return CGSize(width: width, height: height) }
+        let size = child.sizeThatFits(proposal)
+        return CGSize(width: proposal.width ?? size.width, height: proposal.height ?? size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let fixed = ProposedViewSize(width: bounds.width, height: bounds.height)
+        if Self.reporting, bounds.width > 0 {
+            let wanted = child.sizeThatFits(fixed).width
+            if wanted > bounds.width + 0.5 { NSLog("Layout: %@ content wants %.1f, has %.1f", name, wanted, bounds.width) }
+        }
+        child.place(at: bounds.origin, proposal: fixed)
+    }
+
+    // A column takes its place from the column beside it, never from its own
+    // content: without these, a stack asking where this column's top or first
+    // baseline is would lay out the whole scrolling column to find out.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+                           subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+                           subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+
+    // Off while timing frames: the extra measuring pass would skew the count.
+    private static let reporting = Paths.standInHome() != nil
+        && !UserDefaults.standard.bool(forKey: "tourMeter")
+}
 
 /// An invisible strip on a column edge: drag to resize, double-click to reset.
 /// On hover the cursor changes and a thin line shows where the edge is.
@@ -554,7 +665,7 @@ struct ColumnResizer: View {
         .frame(width: 9)
         .contentShape(Rectangle())
         .modifier(ResizeCursor())
-        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering = inside } }
+        .onHover { inside in withAnimation(Theme.hoverFade) { hovering = inside } }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { v in
@@ -608,7 +719,7 @@ struct ListColumnFrame: ViewModifier {
         // Never wider than leaves the detail pane its minimum.
         let room = model.windowWidth - (model.sidebarShown ? model.sidebarWidth + 8 : 0) - AppModel.detailMin
         let upper = max(AppModel.listRange.lowerBound, min(AppModel.listRange.upperBound, room))
-        content
+        TakesProposedWidth(name: "list") { content }
             .frame(width: model.listColumnWidth)
             .overlay(alignment: .trailing) {
                 // Inside the list's own edge, clear of the detail pane's text.
@@ -657,11 +768,11 @@ private struct HoverTintBody: View {
             .background(shape.fill(base))
             .overlay(shape.fill(hovering && enabled ? Theme.tint : .clear).allowsHitTesting(false))
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !Theme.reduceMotion ? 0.97 : 1)
             .opacity(enabled ? 1 : 0.5)
             .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .animation(Theme.hoverFade, value: hovering)
+            .animation(Theme.press, value: configuration.isPressed)
     }
 }
 
@@ -674,10 +785,55 @@ struct HoverWash<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .overlay(shape.fill(hovering ? color : .clear).allowsHitTesting(false))
-            .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }
+            .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
     }
 }
 
 extension View {
     func hoverWash<S: Shape>(_ shape: S, color: Color = Theme.tint) -> some View { modifier(HoverWash(shape: shape, color: color)) }
+}
+
+
+/// Transitions that move or scale only when motion is welcome; with
+/// 「減少動態效果」 on, each is a plain cross-fade.
+enum Motion {
+    /// Arriving from just below (rows, notices): a few points, never a slide.
+    static func rise(_ y: CGFloat = 4) -> AnyTransition {
+        Theme.reduceMotion ? .opacity : .opacity.combined(with: .offset(y: y))
+    }
+
+    /// Something that floats over the page (a confirmation, a toast, the palette):
+    /// it grows a little from where it is anchored and lifts into place.
+    static func float(from anchor: UnitPoint, lift: CGFloat = 10) -> AnyTransition {
+        guard !Theme.reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: anchor)).combined(with: .offset(y: lift)),
+            removal: .opacity.combined(with: .scale(scale: 0.98, anchor: anchor)).animation(Theme.exit))
+    }
+
+    /// Rows of a section folding away or opening: leaving rows are gone before
+    /// the rows below slide up over them; arriving rows fade in once there is room.
+    static var fold: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(Theme.ease.delay(Theme.reduceMotion ? 0 : 0.2)),
+                    removal: .opacity.animation(.easeOut(duration: 0.1)))
+    }
+
+    /// A small mark or chip appearing in place.
+    static func pop(_ scale: CGFloat = 0.85) -> AnyTransition {
+        Theme.reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: scale))
+    }
+
+    /// A row leaving the list: it fades and draws in slightly while the rows
+    /// below close the gap.
+    static var leave: AnyTransition {
+        Theme.reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96))
+    }
+}
+
+extension View {
+    /// A pane's content arriving: it fades in and lifts the last few points
+    /// (fades only, with reduced motion).
+    func arrives(_ shown: Bool) -> some View {
+        opacity(shown ? 1 : 0).offset(y: shown || Theme.reduceMotion ? 0 : 6)
+    }
 }
