@@ -158,6 +158,7 @@ struct FolderWatcherTests {
         let events = Counter()
         let watcher = FolderWatcher { Task { await events.increment() } }
         #expect(watcher.watch([], projectRoots: [skills.path], home: project))
+        #expect(watcher.needsCatchUp)
         #expect(!watcher.watch([], projectRoots: [skills.path], home: project))
         func received(after prior: Int) async throws -> Bool {
             for _ in 0..<80 {
@@ -173,5 +174,6 @@ struct FolderWatcherTests {
         try fm.removeItem(at: skills)
         #expect(try await received(after: before))
         #expect(watcher.watch([], projectRoots: [], home: project) == false)
+        #expect(!watcher.needsCatchUp)
     }
 }

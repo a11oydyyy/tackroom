@@ -33,7 +33,9 @@ cp "$BIN/tackroom" "$APP/Contents/Resources/tackroom"
 MIN_OS=$(sed -n 's/.*\.macOS(\.v\([0-9]*\)).*/\1/p' Package.swift).0
 for f in "$APP/Contents/MacOS/Tackroom" "$APP/Contents/Resources/tackroom"; do
     xcrun vtool -set-build-version macos "$MIN_OS" "$SDK_OS" -replace -output "$f.tmp" "$f" 2>/dev/null
-    mv "$f.tmp" "$f"
+    # Remove the linker's debug map, which includes absolute paths on the build Mac.
+    xcrun strip -S -o "$f" "$f.tmp"
+    rm "$f.tmp"
 done
 cp -R skills/tackroom "$APP/Contents/Resources/tackroom-skill"
 # Text in 繁體中文 (the source), 简体中文 and English.
@@ -53,7 +55,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key><string>Tackroom</string>
   <key>CFBundleExecutable</key><string>Tackroom</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.2</string>
+  <key>CFBundleShortVersionString</key><string>0.2.3</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hant</string>
   <key>CFBundleLocalizations</key><array><string>zh-Hant</string><string>zh-Hans</string><string>en</string></array>

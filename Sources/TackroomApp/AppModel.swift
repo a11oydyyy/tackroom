@@ -112,6 +112,7 @@ final class AppModel {
         }
     }
     var updateSelection: UpdateScopeKey?
+    var updateSelectionPinned = false
     var updateRequest: ProposalUpdateReview?
     var selectedSkill: String?
     /// Several skills picked with ⌘/⇧-click; empty or one means normal single selection.
@@ -143,6 +144,7 @@ final class AppModel {
     /// A plan waiting for the user to look at and confirm.
     var proposal: Plan? {
         didSet {
+            if proposal != nil { updateBatch = nil }
             mcpInputs = [:]
             createDraft.keepPreview(for: proposal)
             if undoBatchReview?.confirmation != proposal { undoBatchReview = nil }
@@ -162,6 +164,8 @@ final class AppModel {
     }
     func revisitRecovery() { recoveryDeferred = false }
     var isWriting = false
+    var updateBatch: UpdateBatchReview?
+    @ObservationIgnored var openedUpdateBatchForScreenCheck = false
     var undoBatchReview: BatchUndoReview?
     var deleteReview: DeleteReview?
     /// The next scan's list changes animate (set after a confirmed change).
@@ -291,11 +295,12 @@ final class AppModel {
         updateTimerStarted = true
         checkUpdates()
         _ = detachedInHome(priority: .background) { TempSweep.run() }
-        Task {
-            while true {
-                try? await Task.sleep(for: .seconds(600))
-                if let last = lastUpdateCheck, Date().timeIntervalSince(last) < Self.checkInterval { continue }
-                checkUpdates()
+        Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(600)) } catch { return }
+                guard let self else { return }
+                if let last = self.lastUpdateCheck, Date().timeIntervalSince(last) < Self.checkInterval { continue }
+                self.checkUpdates()
             }
         }
     }
@@ -342,6 +347,9 @@ final class AppModel {
         welcomeShown = defaults?.bool(forKey: "welcomeSeen") != true
         let screenCheck = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
         let arguments = defaults?.volatileDomain(forName: UserDefaults.argumentDomain)
+        if screenCheck, let raw = arguments?["mockListWidth"] as? String, let width = Double(raw), width.isFinite {
+            listWidth = min(Self.listRange.upperBound, max(Self.listRange.lowerBound, width))
+        }
         let sortSettings = screenCheck ? arguments : nil
         let savedSections = arguments?["sidebarCollapsed"] == nil ? defaults?.stringArray(forKey: "sidebarCollapsed")
             : defaults?.persistentDomain(forName: Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)?["sidebarCollapsed"] as? [String]
@@ -796,12 +804,7 @@ final class AppModel {
     /// Plans from the app are marked (`made(with:)`); unmarked ones are
     /// checked by the operations themselves.
     func planUsesOldFolders(_ plan: Plan) -> Bool {
-        let configured = Paths.$scopedHome.withValue(home) {
-            AdapterConfig.load(from: home.appendingPathComponent(".tackroom/adapters.toml"))
-        }
-        if configured != adapters { return true }
-        if let key = plan.adaptersKey, key != operations.adaptersKey { return true }
-        return false
+        operations.planUsesOldFolders(plan)
     }
 
     /// Shows a plan for the user to confirm.
@@ -831,7 +834,7 @@ final class AppModel {
         }
         if plans.contains(where: { planUsesOldFolders($0) }) {
             proposal = nil
-            let message = L("Agent 的資料夾在這項變更之後改過了，請重新檢視再確認。")
+            let message = Operations.agentFoldersChangedMessage
             errorMessage = message
             done?(TackroomError.conflict(message))
             Task { await refresh() }
@@ -839,7 +842,16 @@ final class AppModel {
         }
         isWriting = true
         proposal = nil
+        updateBatch = nil
+        releaseUpdatePin(for: plans)
         return true
+    }
+
+    /// Acting on the pinned update ends the pin: once applied it gives way to the next one.
+    func releaseUpdatePin(for plans: [Plan]) {
+        if let pinned = updateSelection?.name, plans.contains(where: { $0.op.actsOnUpdate(named: pinned) }) {
+            updateSelectionPinned = false
+        }
     }
 
     /// Runs a plan right away (switches flip without a confirm step).
@@ -1066,4 +1078,16 @@ final class AppModel {
     @ObservationIgnored var explainExpiryTask: Task<Void, Never>?
     @ObservationIgnored var explanationWatchedPath: String?
     private(set) var launchProposalID: String?
+}
+
+private extension JournalOp {
+    /// Applying, merging, skipping or pinning this skill's pending update.
+    func actsOnUpdate(named name: String) -> Bool {
+        switch self {
+        case .update(let n, _), .setting(let n), .pin(let n, _), .projectUpdate(let n, _, _, _, _), .projectSetting(let n, _):
+            return n == name
+        default:
+            return false
+        }
+    }
 }

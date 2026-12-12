@@ -92,6 +92,16 @@ public extension Plan {
 }
 
 public extension Operations {
+    /// The plan and the current on-disk settings must both match this writer's folders.
+    func planUsesOldFolders(_ plan: Plan) -> Bool {
+        let configured = Paths.$scopedHome.withValue(home) { AdapterConfig.load() }
+        return configured != adapters || plan.adaptersKey.map { $0 != adaptersKey } == true
+    }
+
+    static var agentFoldersChangedMessage: String {
+        L("Agent 的資料夾在這項變更之後改過了，請重新檢視再確認。")
+    }
+
     /// Identifies the agents and folders these operations work with.
     var adaptersKey: Int {
         var h = Hasher()

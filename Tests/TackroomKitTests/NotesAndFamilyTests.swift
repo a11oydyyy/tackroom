@@ -4,8 +4,7 @@ import Testing
 
 struct NotesTests {
     private func book() -> (SkillNotes, URL) {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tk-notes-\(UUID().uuidString)/notes.json")
+        let url = Sandbox.temporaryRoot("tk-notes").appendingPathComponent("notes.json")
         return (SkillNotes(url: url), url)
     }
 

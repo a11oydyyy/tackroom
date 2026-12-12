@@ -55,6 +55,12 @@ enum Words {
         }
     }
 
+    /// A git commit as its first seven characters; anything that isn't a hash stays whole.
+    static func shortCommit(_ commit: String) -> String {
+        guard (8...64).contains(commit.count), commit.allSatisfy(\.isHexDigit) else { return commit }
+        return String(commit.prefix(7))
+    }
+
     /// Few words for the inspector's agent rows.
     static func shortState(_ placement: Placement) -> String {
         switch placement.state {

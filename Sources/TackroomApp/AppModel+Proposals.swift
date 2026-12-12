@@ -176,11 +176,12 @@ extension AppModel {
             if case .found(let candidate) = updateRequest.state { return candidate }
             return nil
         }
-        if let selected = updateSelection,
-           let candidate = updates.first(where: { $0.name == selected.name && $0.project?.id == selected.project?.id }) {
-            return candidate
+        if let selected = updateSelection {
+            if let candidate = updates.first(where: { $0.key == selected }) { return candidate }
+            // Opened from 全部更新: show that it is gone rather than another skill.
+            if updateSelectionPinned { return nil }
         }
-        if Paths.standInHome() != nil, updateSelection == nil,
+        if Paths.standInHome() != nil,
            let name = UserDefaults.standard.string(forKey: "selectUpdate") {
             let projectName = UserDefaults.standard.string(forKey: "selectUpdateProject")
             if let candidate = updates.first(where: { $0.name == name && $0.project?.name == projectName }) {
@@ -206,11 +207,14 @@ extension AppModel {
         updateRequest?.state = state
     }
 
-    func selectUpdate(_ candidate: UpdateCandidate) {
+    /// `pinned` keeps the choice when it leaves the list (an update opened
+    /// from 全部更新). Otherwise the next pending update takes its place.
+    func selectUpdate(_ candidate: UpdateCandidate, pinned: Bool = false) {
         recordInteraction()
         if case .found(let requested)? = updateRequest?.state, requested.id == candidate.id { return }
         updateRequest = nil
         updateSelection = candidate.key
+        updateSelectionPinned = pinned
     }
 
     func toggle(_ name: String, harness: String, on: Bool, in item: SidebarItem) {

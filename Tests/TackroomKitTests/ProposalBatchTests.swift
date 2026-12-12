@@ -896,6 +896,7 @@ import Testing
         zip.waitUntilExit()
         try #require(zip.terminationStatus == 0)
         let extracted = try SkillFinder.unzip(archive)
+        defer { try? FileManager.default.removeItem(at: extracted) }
         let install = Proposal.Kind.install(source: archive.path, skills: [], agents: ["codex"], projectPath: nil)
         let adopt = Proposal.Kind.adopt(name: "unmanaged")
         let items = try f.submit(installFirst ? install : adopt, installFirst ? adopt : install,

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+- Skill list icons no longer overlap. On crowded rows, open the +N menu to jump to another agent with the same skill selected. The menu adapts as you resize the list.
+- Review pending updates together, choose which to apply, and restore the batch from History. Local edits and higher-risk changes stay separate for individual review.
+- Compare copies side by side with matching lines aligned. Update previews show more of the surrounding text and use shorter revision IDs.
+- The install sheet waits for risk checks and keeps the preview in sync with the selected project, agents and skills. If multiple sources offer the same skill name, choose which copy to install.
+- Merging updates preserves ordinary files and existing output folders. Conflicting file and folder paths stop the merge before writing. Agent explanations omit symbolic link targets.
+- Faster folder scans and comparisons, with fewer repeated file checks and less memory used for large line-by-line comparisons.
+
 ## 0.2.2
 
 - Every agent is shown with its own icon. When the agent's app is not installed, Tackroom uses the official mark that ships with it instead of a two-letter square.

@@ -177,7 +177,7 @@ struct ActivityView: View {
             let who = actorInfo(e.actor)
             TileRow(icon: icon(for: e.op), color: who.color, isSelected: isSelected, namespace: ns) {
                 HStack {
-                    Text(e.title).font(.system(size: 13, weight: .semibold)).strikethrough(e.undone).lineLimit(1)
+                    Text(e.displayTitle).font(.system(size: 13, weight: .semibold)).strikethrough(e.undone).lineLimit(1)
                     Spacer()
                     Text(e.date.formatted(date: .omitted, time: .shortened)).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink3)
                 }
@@ -241,8 +241,9 @@ struct ActivityDetail: View {
                     case .commit(let e):
                         Text(who(e.actor) + " · " + e.date.formatted(date: .long, time: .shortened))
                             .font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                        Text(e.title).font(Typeface.name()).tracking(-0.45)
+                        Text(e.displayTitle).font(Typeface.name()).tracking(-0.45)
                             .fixedSize(horizontal: false, vertical: true)
+                            .hint(e.displayTitle == e.title ? nil : e.title)
                         if e.undone || !e.canUndo {
                             Text(e.undone ? L("此紀錄已恢復。") : L("此紀錄無法恢復。"))
                                 .font(.system(size: 13.5)).foregroundStyle(Theme.ink2)
@@ -281,5 +282,21 @@ struct ActivityDetail: View {
         if actor == "gui" { return L("你") }
         if actor.hasPrefix("cli:") { return model.adapter(String(actor.dropFirst(4)))?.name ?? String(actor.dropFirst(4)) }
         return L("來源未知")
+    }
+}
+
+extension ActivityEntry {
+    /// 只簡寫更新標題末尾的兩個版本，保留原文供搜尋與檢視。
+    var displayTitle: String {
+        switch op {
+        case .update, .projectUpdate:
+            var parts = title.components(separatedBy: " ")
+            let end = parts.count
+            guard end >= 3, parts[end - 2] == "→" else { return title }
+            parts[end - 3] = Words.shortCommit(parts[end - 3])
+            parts[end - 1] = Words.shortCommit(parts[end - 1])
+            return parts.joined(separator: " ")
+        default: return title
+        }
     }
 }

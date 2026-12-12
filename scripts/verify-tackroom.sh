@@ -43,6 +43,8 @@ Usage: scripts/verify-tackroom.sh <command> [args...]
 Commands:
   doctor                          Read-only check of build binaries, isolation, and seeded state
   seed                            Reset and populate isolated TACKROOM_HOME, fixtures, and project
+  seed-row-agents                 Add many-agents to seven global agent folders in the stand-in home
+  seed-updates                    Add four managed skills with pending local Git updates
   cli [--] <args...>              Run tackroom CLI inside isolated TACKROOM_HOME
   snapshot <out.png> [-- args...] Launch TackroomApp in isolated home, capture PNG, stop PID
   spotlight-frames <dir> [-- args...]
@@ -61,7 +63,14 @@ Screen checks:
   collapsed sidebar              -sidebarCollapsed browse,projects,agents,tags
   dock drag                      -dockDragDemo YES (add -dockFrames <dir> to record)
   row agent icons                -mockAgentHover <skill>[:<agent>]
+  narrow row with overflow       seed-row-agents, then -selectSkill many-agents -mockListWidth 300
+  compare copies                 -selectSkill shared-diff -openCompare YES -welcomeSeen YES
+  install sheet                  -showInstall <folder> -snapshotWindow sheet -welcomeSeen YES
+  same-name choices              -showInstall "$TACKROOM_VERIFY_DIR/fixtures/duplicates" -snapshotWindow sheet -welcomeSeen YES
   many agents in detail          -mockAgents Windsurf,Kiro,Cline -agentRowExpanded YES|NO
+  update batch review            seed-updates, then -selectUpdates 1 -showUpdateBatch YES
+  update batch activity          add -autoConfirmUpdateBatch 1 -afterUpdateBatch activity
+                                 Use a distinct stand-in home for all batch screen flags.
   spotlight-frames flags          -mockSpotlight alpha-skill,beta-skill -spotlightDelay 4 -spotlightSlow 1
 EOF
     exit 2
@@ -254,6 +263,12 @@ description: Local fixture skill for install preview verification
 ---
 Installable fixture body.
 EOF
+        for source in alpha beta; do
+            dir="$FIXTURES_DIR/duplicates/$source/demo"
+            mkdir -p "$dir"
+            printf '%s\n' '---' 'name: demo' 'description: Same description' '---' "$source" > "$dir/SKILL.md"
+        done
+        echo 'echo hello' > "$FIXTURES_DIR/duplicates/beta/demo/run.sh"
 
         cat > "$PROJECT_DIR/.claude/skills/proj-skill/SKILL.md" <<'EOF'
 ---
@@ -268,6 +283,76 @@ EOF
         echo "  FIXTURES_DIR=$FIXTURES_DIR"
         echo "  PROJECT_DIR=$PROJECT_DIR"
         echo "  ARTIFACTS_DIR=$ARTIFACTS_DIR"
+        ;;
+
+    seed-row-agents)
+        require_seeded
+        for root in .claude .codex .gemini/config .cursor .config/opencode .gemini .dsh; do
+            dir="$HOME_DIR/$root/skills/many-agents"
+            mkdir -p "$dir"
+            ( set -C; printf '%s\n' '---' 'name: many-agents' 'description: One skill enabled for many agents' '---' 'Test fixture.' > "$dir/SKILL.md" )
+        done
+        ;;
+
+    seed-updates)
+        require_seeded
+        store="$HOME_DIR/.tackroom/store"
+        upstream="$FIXTURES_DIR/update-upstream"
+        if [[ -e "$store" || -L "$store" || -e "$upstream" || -L "$upstream" ]]; then
+            echo "verify-tackroom: seed-updates requires a freshly seeded home" >&2
+            exit 1
+        fi
+        (
+            export HOME="$HOME_DIR" CFFIXED_USER_HOME="$HOME_DIR" TACKROOM_HOME="$HOME_DIR"
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+            git init -q --template= "$upstream"
+            git init -q --template= "$store"
+            for name in batch-direct batch-caution batch-individual batch-edited; do
+                mkdir -p "$upstream/$name"
+                printf '%s\n' '---' "name: $name" 'description: Update review fixture' '---' 'First version.' > "$upstream/$name/SKILL.md"
+            done
+            git -C "$upstream" add .
+            git -C "$upstream" -c user.name=Tackroom -c user.email=fixture@example.test commit -qm "First versions"
+            base="$(git -C "$upstream" rev-parse HEAD)"
+            mkdir -p "$store/skills" "$store/.tackroom"
+            printf '%s\n' '/.tackroom/' > "$store/.gitignore"
+            python3 -I - "$upstream" "$store" "$base" <<'PY'
+import hashlib
+import json
+import pathlib
+import shutil
+import sys
+
+upstream, store = map(pathlib.Path, sys.argv[1:3])
+commit = sys.argv[3]
+lock = ["version = 1"]
+for folder in sorted(upstream.glob("batch-*")):
+    shutil.copytree(folder, store / "skills" / folder.name)
+    content = b"SKILL.md\0" + (folder / "SKILL.md").read_bytes() + b"\0"
+    digest = "sha256:" + hashlib.sha256(content).hexdigest()
+    lock.extend([
+        "",
+        f"[skills.{json.dumps(folder.name)}]",
+        f"source = {json.dumps('git:' + upstream.as_uri())}",
+        f"path = {json.dumps(folder.name)}",
+        f"commit = {json.dumps(commit)}",
+        f"content_hash = {json.dumps(digest)}",
+        f"upstream_hash = {json.dumps(digest)}",
+        "harnesses = []",
+        'installed_at = "2026-01-01T00:00:00Z"',
+    ])
+(store / "tackroom.lock").write_text("\n".join(lock) + "\n")
+PY
+            git -C "$store" add .
+            git -C "$store" -c user.name=Tackroom -c user.email=fixture@example.test commit -qm "Installed versions"
+            echo 'Clarify the workflow.' >> "$upstream/batch-direct/SKILL.md"
+            echo 'Reference: https://example.com/guide' >> "$upstream/batch-caution/SKILL.md"
+            echo 'The parameter is called EXAMPLE_TOKEN.' >> "$upstream/batch-individual/SKILL.md"
+            echo 'Clarify the workflow.' >> "$upstream/batch-edited/SKILL.md"
+            echo 'Local workflow notes.' >> "$store/skills/batch-edited/SKILL.md"
+            git -C "$upstream" add .
+            git -C "$upstream" -c user.name=Tackroom -c user.email=fixture@example.test commit -qm "Updated versions"
+        )
         ;;
 
     cli)

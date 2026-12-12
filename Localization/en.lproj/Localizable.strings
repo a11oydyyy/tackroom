@@ -182,6 +182,7 @@
 "專案：%@" = "Project: %@";
 "安裝" = "Install";
 "選擇…" = "Choose…";
+"同名的 skill 只能安裝一份，請依來源選擇。" = "Only one copy of each skill can be installed. Choose the source you want.";
 "未找到 skill（需包含 SKILL.md 的資料夾）。" = "No skill found (a folder containing SKILL.md is needed).";
 "連結失效" = "Broken link";
 "參數 %@" = "Argument %@";
@@ -912,7 +913,6 @@
 "MCP" = "MCP";
 "Tackroom 不會自行修改任何檔案，每項變更都會先預覽，並可恢復。" = "Tackroom never changes files on its own. Every change is previewed first and can be undone.";
 "Tackroom 僅顯示，不會修改，也不檢查更新。" = "Tackroom lists these skills without changing them or checking for updates.";
-"Tackroom 目前僅能檢視 %@" = "Tackroom has read-only access to %@";
 "可在該 skill 頁面恢復，或保留目前內容。" = "You can restore it on the skill’s page or keep the current content.";
 "於下方開啟任一 agent 即可恢復。" = "Turn it on for any agent below to make it available again.";
 "在此 Mac 上找到 %lld 個 agent、%lld 個 skill。" = "Found %lld agents and %lld skills on this Mac.";
@@ -1182,7 +1182,6 @@
 /* Design language (2026-12) */
 "%@ 唯讀" = "%@ is read-only";
 "%@ 字" = "%@ words";
-"%@納入" = "Added %@";
 "上下文" = "Context";
 "存放" = "Stored at";
 "已開啟" = "On";
@@ -1251,3 +1250,23 @@
 "%@ 仍會從 Tackroom 無法修改的資料夾載入此 skill" = "%@ will still load this skill from a folder Tackroom cannot change";
 "%@ 透過捷徑使用這個資料夾，移走會使其失效。請改為刪除整個 skill，或先處理那些捷徑。" = "%@ use this folder through a link, which would stop working if the folder were moved. Delete the whole skill instead, or deal with those links first.";
 "資料夾內還有另一個 skill（%@），移走會一併帶走它。請先另行處理。" = "This folder contains another skill (%@), which would be moved with it. Deal with that skill separately first.";
+
+"全部更新…" = "Update All…";
+"一次審閱並套用可批次更新的項目。" = "Review and apply eligible updates together.";
+"可直接更新" = "Ready to Update";
+"需留意" = "Needs Attention";
+"需逐一審閱" = "Review Individually";
+"開啟單項更新審閱" = "Open individual update review";
+"更新 %lld 個" = "Update %lld";
+"已更新 %lld 個" = "Updated %lld";
+"已更新 %lld 個，%lld 個未完成" = "Updated %lld, %lld incomplete";
+"審閱後內容有變，請逐一審閱" = "Content changed after review. Review this update individually.";
+"需完成中斷的更新" = "The interrupted update needs to be completed.";
+"需同步已安裝版本的名稱" = "The installed version’s name needs to be synchronized.";
+"本機已修改" = "Locally modified";
+"無法比對" = "Unable to compare";
+"全部更新" = "Update All";
+"名稱僅大小寫不同，請逐一審閱" = "Only the capitalization changed. Review this update individually.";
+"這個更新已不在待審清單。" = "This update is no longer pending.";
+"新版改了名稱，請逐一審閱" = "The new version renames this skill. Review it individually.";
+"待審的更新已改變，請重新開啟「全部更新…」。" = "The pending updates changed. Open Update All… again.";

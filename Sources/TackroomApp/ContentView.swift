@@ -106,18 +106,23 @@ struct ContentView: View {
         .quickLookPreview(Binding(get: { model.previewURL }, set: { if $0 == nil { model.previewedSkill = nil } }))
         // Confirmations rise from the bottom right, inside the window: no pop-up.
         .overlay(alignment: .bottomTrailing) {
-            if let plan = model.proposal {
-                Group {
-                    if plan.mcpFiles != nil { MCPPreviewSheet(plan: plan) }
-                    else if let review = model.deleteReview, review.confirmation == plan { DeleteSheet(review: review) }
-                    else { PlanSheet(plan: plan) }
-                }
-                    .padding(20)
-                    .transition(Motion.float(from: .bottomTrailing))
+            Group {
+                if let plan = model.proposal {
+                    Group {
+                        if plan.mcpFiles != nil { MCPPreviewSheet(plan: plan) }
+                        else if let review = model.deleteReview, review.confirmation == plan { DeleteSheet(review: review) }
+                        else { PlanSheet(plan: plan) }
+                    }
                     .id(IdentifiedPlan(plan: plan).id)
+                } else if let review = model.updateBatch {
+                    UpdateBatchSheet(review: review).id(review.id)
+                }
             }
+            .padding(20)
+            .transition(Motion.float(from: .bottomTrailing))
         }
         .animation(Theme.spring, value: model.proposal.map { IdentifiedPlan(plan: $0).id })
+        .animation(Theme.spring, value: model.updateBatch?.id)
         .sheet(isPresented: Binding(get: { model.showingInstall }, set: { model.showingInstall = $0 })) {
             InstallSheet().environment(model)
         }

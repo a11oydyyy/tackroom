@@ -272,7 +272,7 @@ enum MCPStdio {
                         clientName = agentID(fromClient: name)
                     }
                     reply["result"] = ["protocolVersion": supported.contains(version) ? version : supported[0],
-                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.2"]] as Object
+                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.3"]] as Object
                     initialized = true
                 case "ping": reply["result"] = Object()
                 case "tools/list" where initialized: reply["result"] = ["tools": definitions]

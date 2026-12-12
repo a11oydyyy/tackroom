@@ -5,6 +5,72 @@ import Testing
 
 @MainActor
 struct UpdateAndTagReviewTests {
+    @Test(arguments: [true, false])
+    func individualUpdateSelectionSurvivesAPendingListRefresh(removedBeforeClick: Bool) throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let model = AppModel(home: sandbox.root, adapters: [], defaults: nil)
+        defer { model.toastDismissal?.cancel() }
+        func candidate(_ name: String) -> UpdateCandidate {
+            UpdateCandidate(name: name, fromCommit: "old", toCommit: "new", newPath: sandbox.root.path,
+                            oldPath: sandbox.root.path, newHash: "new", upstreamReceiptHash: "new",
+                            localHash: "old", reviewedLocal: "old", local: .none)
+        }
+        let first = candidate("first"), target = candidate("target")
+        model.updates = [first, target]
+        #expect(model.currentUpdate == first)
+        let review = UpdateBatchReview()
+        model.updateBatch = review
+        if removedBeforeClick { model.updates = [first] }
+        model.openIndividualUpdate(target, from: review.id)
+        if removedBeforeClick {
+            #expect(model.toast == L("這個更新已不在待審清單。"))
+            #expect(model.toastPlain)
+        } else {
+            #expect(model.currentUpdate == target)
+            model.updates = [first]
+        }
+        #expect(model.selection == .updates)
+        #expect(model.updateSelection == target.key)
+        #expect(model.currentUpdate == nil)
+        model.selectUpdate(first)
+        #expect(model.currentUpdate == first)
+    }
+
+    /// A row picked in the list (not from 全部更新) gives way to the next
+    /// pending update once it is applied, skipped or pinned.
+    @Test func aNormallySelectedUpdateThatLeavesFallsBackToTheNextOne() throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let model = AppModel(home: sandbox.root, adapters: [], defaults: nil)
+        defer { model.toastDismissal?.cancel() }
+        func candidate(_ name: String) -> UpdateCandidate {
+            UpdateCandidate(name: name, fromCommit: "old", toCommit: "new", newPath: sandbox.root.path,
+                            oldPath: sandbox.root.path, newHash: "new", upstreamReceiptHash: "new",
+                            localHash: "old", reviewedLocal: "old", local: .none)
+        }
+        let first = candidate("first"), second = candidate("second")
+        model.updates = [first, second]
+        model.selectUpdate(first)
+        #expect(!model.updateSelectionPinned)
+        model.updates = [second]
+        #expect(model.currentUpdate == second)
+
+        let review = UpdateBatchReview()
+        model.updates = [first, second]
+        model.updateBatch = review
+        model.openIndividualUpdate(second, from: review.id)
+        #expect(model.updateSelectionPinned)
+        // A write on another skill keeps the pin; one on the pinned update ends it.
+        func plan(_ op: JournalOp) -> Plan { Plan(title: "t", op: op, actor: "test", preview: [], steps: [], blocker: nil) }
+        model.releaseUpdatePin(for: [plan(.toggle(name: "first", harness: "codex", on: false))])
+        #expect(model.updateSelectionPinned)
+        model.releaseUpdatePin(for: [plan(.update(name: "second"))])
+        #expect(!model.updateSelectionPinned)
+        model.updates = [first]
+        #expect(model.currentUpdate == first)
+    }
+
     @Test func autoTagUsesTheUntaggedPageAndUndoesOnlyTheCheckedSuggestions() throws {
         let sandbox = try AppTestSandbox()
         defer { sandbox.remove() }
@@ -111,7 +177,8 @@ struct UpdateAndTagReviewTests {
         model.projects = [project]
         model.projectScans[project.id] = ProjectScan(access: .ok, results: [HarnessResult(adapter: agent, placements: [placement], roots: [])])
         model.lock.skills[name] = LockEntry(source: "local:", contentHash: "test", harnesses: [])
-        model.storedCopies[name] = try #require(Scanner.readEntry(storedCopy.path, name: name, acceptFlatMarkdown: false))
+        let stored = try #require(Scanner.readEntry(storedCopy.path, name: name, acceptFlatMarkdown: false))
+        model.storedCopies[name] = stored
         model.selection = .project(project.id)
         #expect(model.detailGroup(named: name, in: .project(project.id))?.description == "Project copy")
 
@@ -154,7 +221,8 @@ struct UpdateAndTagReviewTests {
         var entry = LockEntry(source: "local:", contentHash: "test", harnesses: [codex.id])
         entry.installationID = UUID().uuidString
         model.lock.skills[name] = entry
-        model.storedCopies[name] = try #require(model.operations.store.storedCopy(of: name, entry: entry))
+        let stored = try #require(model.operations.store.storedCopy(of: name, entry: entry))
+        model.storedCopies[name] = stored
         let before = try #require(model.detailGroup(named: name, in: .overview))
         let oldCopy = try #require(model.shownCopy(of: before))
         #expect(oldCopy.description == "Claude original")

@@ -31,7 +31,12 @@ public extension Operations {
         entry.contentHash = update.upstreamReceiptHash
         entry.upstreamHash = update.upstreamReceiptHash
         entry.skipped.removeAll()
-        let changes = Differ.compare(old: update.oldPath, new: update.newPath)
+        let changes: [(path: String, kind: FileChange.Kind)]
+        do { changes = try Differ.changedFiles(old: update.oldPath, new: update.newPath) }
+        catch {
+            return Plan(title: title, op: .update(name: update.name), actor: actor, preview: [], steps: [],
+                        blocker: L("無法核對檔案：\(error.localizedDescription)"))
+        }
         var preview = [PreviewLine(kind: .change, text: L("替換 \(update.name) 的 \(changes.count) 個檔案"))]
         if dropsEdits {
             preview.append(PreviewLine(kind: .warning, text: L("本機版本與上游不同的地方會被新版取代；可在「紀錄」退回")))

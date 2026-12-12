@@ -62,8 +62,8 @@ public enum Diagnostics {
     private static func machine() -> String {
         var size = 0
         sysctlbyname("hw.machine", nil, &size, nil, 0)
-        var buffer = [CChar](repeating: 0, count: max(size, 1))
+        var buffer = [UInt8](repeating: 0, count: max(size, 1))
         sysctlbyname("hw.machine", &buffer, &size, nil, 0)
-        return String(cString: buffer)
+        return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
     }
 }

@@ -1,12 +1,32 @@
 import Foundation
+import Darwin
 import Testing
 @testable import TackroomKit
 
 /// Builds a throwaway home with skill folders, so tests never touch the real ones.
 struct Sandbox {
+    // Some fixtures retain only a URL. Keep it valid until this test process exits.
+    static func temporaryRoot(_ prefix: String) -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        let owner = getpid()
+        let status = atexit_b {
+            guard getpid() == owner else { return }
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch CocoaError.fileNoSuchFile {
+                // A test may already have removed its fixture.
+            } catch {
+                print("Failed to clean test fixture \(url.path): \(error)")
+            }
+        }
+        precondition(status == 0, "Could not register test fixture cleanup")
+        return url
+    }
+
     let root: URL
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("tackroom-tests-\(UUID().uuidString)")
+        root = Self.temporaryRoot("tackroom-tests")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
     func path(_ rel: String) -> String { root.appendingPathComponent(rel).path }

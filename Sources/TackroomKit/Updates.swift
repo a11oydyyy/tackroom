@@ -64,7 +64,7 @@ public struct UpdateCandidate: Sendable, Hashable, Identifiable {
     init(name: String, fromCommit: String?, toCommit: String, newPath: String, oldPath: String, newHash: String,
          upstreamReceiptHash: String, basePath: String? = nil, baseHash: String? = nil, baseFingerprint: String? = nil, localHash: String,
          reviewedLocal: String, local: LocalChange, renamedTo: String? = nil,
-         project: Project? = nil, projectReview: ProjectUpdateReview? = nil, projectRecoveryID: UUID? = nil) {
+         project: Project? = nil, projectReview: ProjectUpdateReview? = nil, projectRecoveryID: UUID? = nil, versionKey: String? = nil) {
         self.project = project
         self.projectReview = projectReview
         self.projectRecoveryID = projectRecoveryID
@@ -74,7 +74,7 @@ public struct UpdateCandidate: Sendable, Hashable, Identifiable {
         self.newPath = newPath
         self.oldPath = oldPath
         self.newHash = newHash
-        versionKey = Scanner.hashFolder(newPath, forUpdate: true).0
+        self.versionKey = versionKey ?? Scanner.hashFolder(newPath, forUpdate: true).0
         self.basePath = basePath
         self.baseHash = baseHash
         self.baseFingerprint = baseFingerprint
@@ -346,11 +346,17 @@ public struct UpdateChecker: Sendable {
         L("無法開啟專案 \(project.name)，略過檢查")
     }
 
-    private func visitLocks(globalLock: Lockfile, includeProjects: Bool, unavailable: (Project) -> Void,
+    /// Recheck one installation against the latest cached upstream, without fetching.
+    func recheck(_ update: UpdateCandidate) -> UpdateCheckResult {
+        runChecks(fetch: false, only: update.name, requireStoredDirectory: update.project == nil,
+                  includeProjects: update.project != nil, globalLock: store.readLock(), scope: update.key)
+    }
+
+    private func visitLocks(globalLock: Lockfile, includeProjects: Bool, scope: UpdateScopeKey?, unavailable: (Project) -> Void,
                             scan: (Lockfile, Project?) -> Void) {
-        scan(globalLock, nil)
+        if scope?.project == nil { scan(globalLock, nil) }
         guard includeProjects else { return }
-        for project in projectList.load() {
+        for project in projectList.load() where scope == nil || project.id == scope?.project?.id {
             do {
                 try project.withResolvedAccess { current in scan(store.readProjectLock(current), current) }
             } catch { unavailable(project) }
@@ -358,12 +364,13 @@ public struct UpdateChecker: Sendable {
     }
 
     private func runChecks(fetch: Bool, only skill: String? = nil, requireStoredDirectory: Bool = false,
-                           includeProjects: Bool = false, globalLock: Lockfile, lockedSource: URL? = nil) -> UpdateCheckResult {
+                           includeProjects: Bool = false, globalLock: Lockfile, lockedSource: URL? = nil,
+                           scope: UpdateScopeKey? = nil) -> UpdateCheckResult {
         var result = UpdateCheckResult()
         var fetched: [URL: Result<String, Error>] = [:]
         let treesFromSkillsSh = SkillsShLock.folderTrees(url: skillsShLock)
 
-        visitLocks(globalLock: globalLock, includeProjects: includeProjects, unavailable: { project in
+        visitLocks(globalLock: globalLock, includeProjects: includeProjects, scope: scope, unavailable: { project in
             result.scopedStatus[UpdateScopeKey(name: nil, project: project)] = .failed(Self.unavailableProject(project))
         }) { lock, project in
             for name in lock.skills.keys.sorted() where skill == nil || name == skill {
@@ -413,7 +420,7 @@ public struct UpdateChecker: Sendable {
                     if lockedSource == dir { try checkSource() }
                     // A busy project source should not hold up a combined offline query.
                     else {
-                        let wait: FileLock.Wait = fetch ? .blocking : offlineWait(project == nil ? offlineLockWait : .zero)
+                        let wait: FileLock.Wait = fetch ? .blocking : offlineWait(project == nil || scope != nil ? offlineLockWait : .zero)
                         try withSourceLock(dir, wait: wait, checkSource)
                     }
                 } catch {
@@ -519,7 +526,7 @@ public struct UpdateChecker: Sendable {
             result.updates.append(UpdateCandidate(name: name, fromCommit: entry.commit, toCommit: commit,
                 newPath: newPath, oldPath: localPath, newHash: fullHash, upstreamReceiptHash: receiptHash,
                 localHash: localHash, reviewedLocal: localFingerprint, local: projectReview?.hasEditedCopies == true ? localChange() : .none,
-                renamedTo: renamed, project: project, projectReview: projectReview))
+                renamedTo: renamed, project: project, projectReview: projectReview, versionKey: newVersion))
             result.scopedStatus[key] = .update
             return
         }
@@ -548,7 +555,7 @@ public struct UpdateChecker: Sendable {
             name: name, fromCommit: base?.commit, toCommit: commit, newPath: newPath, oldPath: localPath,
             newHash: fullHash, upstreamReceiptHash: receiptHash, basePath: base?.path, baseHash: base?.hash,
             baseFingerprint: baseFullHash, localHash: localHash,
-            reviewedLocal: localFingerprint, local: localChange(), renamedTo: renamed, project: project, projectReview: projectReview))
+            reviewedLocal: localFingerprint, local: localChange(), renamedTo: renamed, project: project, projectReview: projectReview, versionKey: newVersion))
         result.scopedStatus[key] = .update
     }
 

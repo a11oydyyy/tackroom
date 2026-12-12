@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public enum Paths {
     /// Scope file services to a model's home without modifying process environment.
@@ -16,6 +17,36 @@ public enum Paths {
         let value = environment.map { $0["TACKROOM_HOME"] } ?? getenv("TACKROOM_HOME").map { String(cString: $0) }
         guard let override = value, !override.isEmpty else { return nil }
         return URL(fileURLWithPath: override, isDirectory: true)
+    }
+
+    /// Launch flags that can confirm writes require a stand-in for this model's home.
+    public static func isIsolatedStandInHome(_ directory: URL) -> Bool {
+        guard let override = standInHome(), override.path == directory.path,
+              let accountHome else { return false }
+        return isDifferentDirectory(directory, from: accountHome)
+    }
+
+    // Look up the account home independently of HOME and CFFIXED_USER_HOME,
+    // which the isolated verification harness also sets to the test directory.
+    private static let accountHome: URL? = {
+        var record = passwd()
+        var found: UnsafeMutablePointer<passwd>?
+        var buffer = [CChar](repeating: 0, count: 16_384)
+        return buffer.withUnsafeMutableBufferPointer { bytes in
+            guard getpwuid_r(getuid(), &record, bytes.baseAddress, bytes.count, &found) == 0,
+                  found != nil, let path = record.pw_dir, path.pointee != 0 else { return nil }
+            return URL(fileURLWithPath: String(cString: path), isDirectory: true)
+        }
+    }()
+
+    static func isDifferentDirectory(_ directory: URL, from other: URL) -> Bool {
+        guard directory.standardizedFileURL.path != other.standardizedFileURL.path,
+              let firstPath = realpath(directory.path), let secondPath = realpath(other.path),
+              firstPath != secondPath else { return false }
+        var first = stat(), second = stat()
+        guard stat(firstPath, &first) == 0, stat(secondPath, &second) == 0,
+              first.st_mode & S_IFMT == S_IFDIR, second.st_mode & S_IFMT == S_IFDIR else { return false }
+        return first.st_dev != second.st_dev || first.st_ino != second.st_ino
     }
 
     static func isStandInHome(_ directory: URL) -> Bool {

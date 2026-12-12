@@ -102,61 +102,57 @@ public enum Inventory {
     }
 
     private static func scanOnce(adapters: [HarnessAdapter], project: Project?, codexDisabled: Set<String>, forReading: Bool) -> [HarnessResult] {
-        func key(_ path: String, _ flat: Bool, _ depth: SkillSearchDepth) -> String { path + (flat ? "|flat|" : "|") + depth.rawValue }
-        // Every folder any agent reads, scanned once and side by side.
-        var jobs: [(key: String, path: String, flat: Bool, depth: SkillSearchDepth)] = []
-        var queued: Set<String> = []
-        for adapter in adapters {
-            for root in adapter.roots {
-                for path in absolutePaths(for: root, adapter: adapter, project: project) {
-                    let depth = root.searchDepth ?? .direct, k = key(path, adapter.acceptsFlatMarkdown, depth)
-                    if queued.insert(k).inserted { jobs.append((k, path, adapter.acceptsFlatMarkdown, depth)) }
+        struct Job: Hashable {
+            let path: String
+            let flat: Bool
+            let depth: SkillSearchDepth
+        }
+        // 展開路徑只做一次，掃描與報告共用同一次外掛清單和目錄快照。
+        let roots = adapters.map { adapter in
+            adapter.roots.sorted { $0.rank < $1.rank }.flatMap { root in
+                absolutePaths(for: root, adapter: adapter, project: project).map { path in
+                    (root, Job(path: path, flat: adapter.acceptsFlatMarkdown, depth: root.searchDepth ?? .direct))
                 }
             }
         }
+        let jobs = Array(Set(roots.flatMap { $0.map(\.1) }))
         let memo = FolderHashMemo.current ?? FolderHashMemo()
         let lock = NSLock()
-        nonisolated(unsafe) var scanned: [String: RootScan] = [:]
+        nonisolated(unsafe) var scanned: [Job: RootScan] = [:]
         DispatchQueue.concurrentPerform(iterations: jobs.count) { i in
             let job = jobs[i]
             let result = FolderHashMemo.$current.withValue(memo) {
                 Scanner.scanRoot(job.path, acceptFlatMarkdown: job.flat, depth: job.depth, forReading: forReading)
             }
-            lock.lock(); scanned[job.key] = result; lock.unlock()
+            lock.lock(); scanned[job] = result; lock.unlock()
         }
-        let cache = scanned
-        func scanCached(_ path: String, flat: Bool, depth: SkillSearchDepth) -> RootScan {
-            cache[key(path, flat, depth)] ?? Scanner.scanRoot(path, acceptFlatMarkdown: flat, depth: depth, forReading: forReading)
-        }
-
-        return adapters.map { adapter in
+        return zip(adapters, roots).map { adapter, expanded in
             let trusted = adapter.id != DefaultAdapters.geminiCLI.id || project.map { GeminiTrust.allows($0.path) } != false
             var reports: [RootReport] = []
             var placements: [Placement] = []
             var seenReal: [String: String] = [:]
 
-            for root in adapter.roots.sorted(by: { $0.rank < $1.rank }) {
-                for path in absolutePaths(for: root, adapter: adapter, project: project) {
-                    let scan = scanCached(path, flat: adapter.acceptsFlatMarkdown, depth: root.searchDepth ?? .direct)
-                    var report = RootReport(harnessID: adapter.id, root: root, path: path, exists: scan.exists,
-                                            error: scan.error, sameFolderAs: nil, skillCount: scan.copies.count)
-                    if let real = scan.realPath {
-                        if let first = seenReal[real] {
-                            report.sameFolderAs = first
-                            reports.append(report)
-                            continue
-                        }
-                        seenReal[real] = path
+            for (root, job) in expanded {
+                let path = job.path
+                guard let scan = scanned[job] else { continue }
+                var report = RootReport(harnessID: adapter.id, root: root, path: path, exists: scan.exists,
+                                        error: scan.error, sameFolderAs: nil, skillCount: scan.copies.count)
+                if let real = scan.realPath {
+                    if let first = seenReal[real] {
+                        report.sameFolderAs = first
+                        reports.append(report)
+                        continue
                     }
-                    reports.append(report)
-                    // Claude Code names a plugin's skills `plugin:skill`, apart from the user's own.
-                    let prefix = ClaudePlugins.isPluginRoot(root) ? Self.pluginName(ofSkillsRoot: path).map { $0 + ":" } : nil
-                    for var copy in scan.copies {
-                        if let prefix { copy.name = prefix + copy.name }
-                        placements.append(Placement(harnessID: adapter.id, copy: copy, root: root, rootPath: path,
-                                                 state: root.scope == .project && !trusted ? .notLoadable(L("Gemini 尚未信任此專案")) : .loaded,
-                                                 projectID: root.scope == .project ? project?.id : nil))
-                    }
+                    seenReal[real] = path
+                }
+                reports.append(report)
+                // Claude Code names a plugin's skills `plugin:skill`, apart from the user's own.
+                let prefix = ClaudePlugins.isPluginRoot(root) ? Self.pluginName(ofSkillsRoot: path).map { $0 + ":" } : nil
+                for var copy in scan.copies {
+                    if let prefix { copy.name = prefix + copy.name }
+                    placements.append(Placement(harnessID: adapter.id, copy: copy, root: root, rootPath: path,
+                                             state: root.scope == .project && !trusted ? .notLoadable(L("Gemini 尚未信任此專案")) : .loaded,
+                                             projectID: root.scope == .project ? project?.id : nil))
                 }
             }
             resolve(&placements, adapter: adapter, codexDisabled: codexDisabled)

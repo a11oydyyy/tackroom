@@ -218,38 +218,39 @@ public enum Scanner {
            let hash = hashFile(rootURL.path) {
             return (hash, 1, false)
         }
-        var files: [(String, URL)] = []
-        if let walker = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        var files: [(relative: String, url: URL, link: Bool, size: Int)] = []
+        let prefixLength = rootURL.path.count + 1
+        if let walker = fm.enumerator(at: rootURL, includingPropertiesForKeys: Array(keys),
                                       options: [], errorHandler: { _, _ in true }) {
             for case let url as URL in walker {
-                let rel = String(url.path.dropFirst(rootURL.path.count + 1))
+                let rel = String(url.path.dropFirst(prefixLength))
                 if isIgnored(url.lastPathComponent) || excluded.contains(rel) {
                     walker.skipDescendants()
                     continue
                 }
-                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                if values?.isRegularFile == true || values?.isSymbolicLink == true {
-                    files.append((rel, url))
-                }
+                guard let values = try? url.resourceValues(forKeys: keys),
+                      values.isRegularFile == true || values.isSymbolicLink == true else { continue }
+                files.append((rel, url, values.isSymbolicLink == true, values.fileSize ?? 0))
             }
         }
-        files.sort { $0.0 < $1.0 }
-        let scripts = files.contains { rel, url in
+        files.sort { $0.relative < $1.relative }
+        let scripts = files.contains { _, url, _, _ in
             scriptExtensions.contains(url.pathExtension.lowercased()) || fm.isExecutableFile(atPath: url.path)
         }
         var hasher = SHA256()
-        for (rel, url) in files {
-            if forUpdate, (try? fm.attributesOfItem(atPath: url.path)[.type]) as? FileAttributeType == .typeRegular,
-               let mode = try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber,
-               mode.intValue & 0o100 != 0 {
+        for (rel, url, link, size) in files {
+            if forUpdate, !link, Differ.executable(rootURL.path, rel) == true {
                 // Git tracks the owner execute bit independently of file bytes.
                 hasher.update(data: Data([0, 0x78, 0]))
             }
             hasher.update(data: Data(rel.utf8))
             hasher.update(data: Data([0]))
-            if let link = try? fm.destinationOfSymbolicLink(atPath: url.path) {
-                hasher.update(data: Data(("link:" + link).utf8))
-            } else if !forUpdate, let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > maxHashedFileSize {
+            if link {
+                if let target = try? fm.destinationOfSymbolicLink(atPath: url.path) {
+                    hasher.update(data: Data(("link:" + target).utf8))
+                }
+            } else if !forUpdate, size > maxHashedFileSize {
                 hasher.update(data: Data("size:\(size)".utf8))
             } else if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
                 hasher.update(data: data)

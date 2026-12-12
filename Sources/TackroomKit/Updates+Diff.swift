@@ -34,29 +34,62 @@ public enum Differ {
     /// inside a skill count as entries too (shown as 「捷徑 → 目標」), so
     /// a new link to a private file can't slip through as「沒有變更」.
     public static func compare(old: String, new: String) -> [FileChange] {
-        let oldFiles = files(in: old, includingIgnored: true), newFiles = files(in: new, includingIgnored: true)
-        return compare(paths: Set(oldFiles.keys).union(newFiles.keys), audience: .app) { path in
-            let a = oldFiles[path].map {
-                ReviewFile(content: .bytes($0), executable: executable(old, path))
-            }
-            let b = newFiles[path].map {
-                ReviewFile(content: .bytes($0), executable: executable(new, path), runnable: linkTarget($0) == nil
-                           && FileManager.default.isExecutableFile(atPath: (new as NSString).appendingPathComponent(path)))
-            }
-            return (a, b)
+        do {
+            return try compare(files(in: old), files(in: new), audience: .app)
+        } catch {
+            let risk = RiskFinding(severity: .high, text: L("無法核對檔案：\(error.localizedDescription)"))
+            return [FileChange(path: L("未分析"), kind: .modified, lines: nil, risks: [risk])]
         }
     }
 
-    struct ReviewFile {
+    public static func installRisks(at path: String) throws -> [RiskFinding] {
+        try compare([:], files(in: path), audience: .app).flatMap(\.risks)
+    }
+
+    // 確認頁只列檔案，不再重跑逐行比對與風險規則。
+    static func changedFiles(old: String, new: String) throws -> [(path: String, kind: FileChange.Kind)] {
+        try changes(files(in: old), files(in: new))
+    }
+
+    private static func changes(_ old: [String: ReviewFile], _ new: [String: ReviewFile]) -> [(path: String, kind: FileChange.Kind)] {
+        Set(old.keys).union(new.keys).sorted().compactMap { path in
+            let a = old[path], b = new[path]
+            guard a != b else { return nil }
+            return (path, a == nil ? .added : b == nil ? .removed : .modified)
+        }
+    }
+
+    struct ReviewFile: Equatable {
+        // 與 Git 一致，只比較內容、檔案類型和擁有者的執行位元。
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.executable == rhs.executable && lhs.content == rhs.content
+        }
+
         enum Content: Equatable {
             case bytes(Data)
+            case link(String)
             case digest(String)
             case withheld
         }
 
         let content: Content
-        var executable: Bool? = nil
-        var runnable = false
+        var mode: Int?
+        var executable: Bool? { mode.map { $0 & 0o100 != 0 } }
+        var runnable: Bool { (mode ?? 0) & 0o111 != 0 }
+
+        var text: String? {
+            if case .link(let target) = content { return L("捷徑 → ") + target }
+            return bytes.flatMap(Differ.readable)
+        }
+
+        // 即使捷徑的顯示文字可讀，也不能把目標路徑放入提供給 AI 的內容。
+        var withheldFromExplanation: Bool {
+            switch content {
+            case .link, .withheld: return true
+            case .bytes(let data): return !SkillReader.isText(data)
+            case .digest: return false
+            }
+        }
 
         var bytes: Data? {
             if case .bytes(let bytes) = content { return bytes }
@@ -67,22 +100,19 @@ public enum Differ {
     static func compareForExplanation(old: String, new: String, oldStoreRoot: URL?) throws -> [FileChange] {
         let newFiles = try SkillReader.diffFiles(at: new)
         let oldFiles = try SkillReader.diffFiles(at: old, storeRoot: oldStoreRoot)
-        return compare(paths: Set(oldFiles.keys).union(newFiles.keys), audience: .explanation) { (oldFiles[$0], newFiles[$0]) }
+        return compare(oldFiles, newFiles, audience: .explanation)
     }
 
     private enum Audience { case app, explanation }
 
-    private static func compare(paths: Set<String>, audience: Audience,
-                                lookup: (String) -> (ReviewFile?, ReviewFile?)) -> [FileChange] {
+    private static func compare(_ old: [String: ReviewFile], _ new: [String: ReviewFile],
+                                audience: Audience) -> [FileChange] {
         var changes: [FileChange] = []
-        for path in paths.sorted() {
-            let (a, b) = lookup(path)
+        for (path, kind) in Self.changes(old, new) {
+            let a = old[path], b = new[path]
             let oldMode = a?.executable, newMode = b?.executable
             let modeChanged = oldMode != nil && newMode != nil && oldMode != newMode
-            if let a, let b, a.content == b.content, !modeChanged { continue }
-            let kind: FileChange.Kind = a == nil ? .added : (b == nil ? .removed : .modified)
-            let oldBytes = a?.bytes, newBytes = b?.bytes
-            let oldText = oldBytes.flatMap(readable), newText = newBytes.flatMap(readable)
+            let oldText = a?.text, newText = b?.text
             let privatePath = audience == .explanation ? SkillPrivacy.privatePrefix(in: path) : nil
             if audience == .explanation, SkillPrivacy.hasPrivateKey(oldText) || SkillPrivacy.hasPrivateKey(newText) {
                 changes.append(withheldChange(path: privatePath ?? path, kind: kind, risks: [(.high, .secrets)]))
@@ -102,13 +132,11 @@ public enum Differ {
             if modeChanged, newMode == true {
                 risks.insert(RiskFinding(severity: .high, topic: .addsProgram, text: L("新增會執行的程式：\(path)"), line: "100644 → 100755"), at: 0)
             }
-            if let target = newBytes.flatMap(linkTarget), pointsOutside(target, from: path) {
+            if case .link(let target) = b?.content, pointsOutside(target, from: path) {
                 risks.insert(RiskFinding(severity: .high, text: L("捷徑指向 skill 以外的位置：\(path)"), line: "→ " + target), at: 0)
             }
             if audience == .explanation,
-               privatePath != nil || a?.content == .withheld || b?.content == .withheld
-                || (oldText != nil && oldBytes.map(SkillReader.isText) == false)
-                || (newText != nil && newBytes.map(SkillReader.isText) == false) {
+               privatePath != nil || a?.withheldFromExplanation == true || b?.withheldFromExplanation == true {
                 changes.append(withheldChange(path: privatePath ?? path, kind: kind, risks: risks.map { ($0.severity, $0.topic) }))
                 continue
             }
@@ -136,15 +164,14 @@ public enum Differ {
 
     /// Ignore generated local entries unless they were part of the installed upstream tree.
     static func localChange(base: String, local: String) -> LocalChange {
-        let a = files(in: base, includingIgnored: true)
-        let b = files(in: local, includingIgnored: true).filter { a[$0.key] != nil || !isIgnoredPath($0.key) }
+        guard let a = try? files(in: base), let localFiles = try? files(in: local) else { return .unknown }
+        let b = localFiles.filter { a[$0.key] != nil || !isIgnoredPath($0.key) }
         guard Set(a.keys) == Set(b.keys) else { return .edited(whitespaceOnly: false) }
         var edited = false
         for (path, x) in a {
-            guard executable(base, path) == executable(local, path) else { return .edited(whitespaceOnly: false) }
-            guard let y = b[path], x != y else { continue }
-            guard linkTarget(x) == nil, linkTarget(y) == nil,
-                  let s = readable(x), let t = readable(y),
+            guard let y = b[path], x.executable == y.executable else { return .edited(whitespaceOnly: false) }
+            if x.content == y.content { continue }
+            guard x.bytes != nil, y.bytes != nil, let s = x.text, let t = y.text,
                   s.filter({ !$0.isWhitespace }) == t.filter({ !$0.isWhitespace }) else { return .edited(whitespaceOnly: false) }
             edited = true
         }
@@ -153,42 +180,38 @@ public enum Differ {
 
     static func executable(_ root: String, _ path: String) -> Bool? {
         let file = (root as NSString).appendingPathComponent(path)
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file),
-              attrs[.type] as? FileAttributeType == .typeRegular, let mode = attrs[.posixPermissions] as? NSNumber else { return nil }
-        return mode.intValue & 0o100 != 0
+        var info = stat()
+        guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return info.st_mode & 0o100 != 0
     }
 
-    static let linkMark = Data("\u{1}tackroom-link\u{1}".utf8)
-
-    /// Every file and link in a skill folder: files by their bytes, links as
-    /// a marked entry holding their target.
-    static func files(in root: String, includingIgnored: Bool = false) -> [String: Data] {
-        var result: [String: Data] = [:]
+    // 同時讀取類型、權限與內容。捷徑目標獨立儲存，任何檔案內容都不能改變檔案類型。
+    static func files(in root: String) throws -> [String: ReviewFile] {
+        var result: [String: ReviewFile] = [:]
         let fm = FileManager.default
         let base = Paths.realpath(root) ?? root
-        guard let walker = fm.enumerator(atPath: base) else { return result }
-        for case let rel as String in walker {
-            if !includingIgnored && Scanner.isIgnored((rel as NSString).lastPathComponent) { walker.skipDescendants(); continue }
-            let path = (base as NSString).appendingPathComponent(rel)
-            // attributesOfItem looks at the link itself, not where it points.
-            let type = (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType
-            if type == .typeSymbolicLink {
-                if let target = try? fm.destinationOfSymbolicLink(atPath: path) { result[rel] = linkMark + Data(target.utf8) }
-            } else if type == .typeRegular {
-                result[rel] = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+        func visit(_ path: String, _ relative: String) throws {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            switch info.st_mode & S_IFMT {
+            case S_IFDIR:
+                for name in try fm.contentsOfDirectory(atPath: path) {
+                    try visit(path + "/" + name, relative.isEmpty ? name : relative + "/" + name)
+                }
+            case S_IFLNK:
+                result[relative] = ReviewFile(content: .link(try fm.destinationOfSymbolicLink(atPath: path)))
+            case S_IFREG:
+                let data = try Data(contentsOf: URL(fileURLWithPath: path, isDirectory: false), options: .mappedIfSafe)
+                result[relative.isEmpty ? "SKILL.md" : relative] = ReviewFile(content: .bytes(data), mode: Int(info.st_mode & 0o777))
+            default:
+                throw TackroomError.invalid(L("無法核對檔案：\(path)"))
             }
         }
+        try visit(base, "")
         return result
     }
 
-    static func linkTarget(_ data: Data) -> String? {
-        guard data.starts(with: linkMark) else { return nil }
-        return String(decoding: data.dropFirst(linkMark.count), as: UTF8.self)
-    }
-
-    /// Text to show for an entry: the file's text, or 「捷徑 → 目標」.
     static func readable(_ data: Data) -> String? {
-        if let target = linkTarget(data) { return L("捷徑 → ") + target }
         guard data.count <= maxReviewBytes, !data.contains(0) else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -213,14 +236,32 @@ public enum Differ {
         while head < allA.count, head < allB.count, allA[head] == allB[head] { head += 1 }
         var tail = 0
         while tail < allA.count - head, tail < allB.count - head, allA[allA.count - 1 - tail] == allB[allB.count - 1 - tail] { tail += 1 }
-        let a = Array(allA[head..<(allA.count - tail)]), b = Array(allB[head..<(allB.count - tail)])
-        guard a.count <= maxLines, b.count <= maxLines else { return nil }
-        let n = a.count, m = b.count
-        var table = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
+        let n = allA.count - head - tail, m = allB.count - head - tail
+        guard n <= maxLines, m <= maxLines else { return nil }
+        let a = Array(allA[head..<(head + n)]), b = Array(allB[head..<(head + m)])
+        // 每個位置只記下回溯方向，長度只需一列。同長時仍優先列出新增行。
+        var add = [Bool](repeating: false, count: n * m)
         if n > 0 && m > 0 {
-            for i in stride(from: n - 1, through: 0, by: -1) {
-                for j in stride(from: m - 1, through: 0, by: -1) {
-                    table[i][j] = a[i] == b[j] ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
+            var ids: [String: Int] = [:]
+            let left = a.map { line in
+                if let id = ids[line] { return id }
+                let id = ids.count
+                ids[line] = id
+                return id
+            }
+            let right = b.map { ids[$0] ?? -1 }
+            var lengths = [Int](repeating: 0, count: m + 1)
+            for i in (0..<n).reversed() {
+                var diagonal = 0
+                for j in (0..<m).reversed() {
+                    let below = lengths[j]
+                    if left[i] == right[j] {
+                        lengths[j] = diagonal + 1
+                    } else if lengths[j + 1] >= below {
+                        lengths[j] = lengths[j + 1]
+                        add[i * m + j] = true
+                    }
+                    diagonal = below
                 }
             }
         }
@@ -229,7 +270,7 @@ public enum Differ {
         while i < n || j < m {
             if i < n, j < m, a[i] == b[j] {
                 out.append(LineDiff(kind: .same, text: a[i], oldNumber: head + i + 1, newNumber: head + j + 1)); i += 1; j += 1
-            } else if j < m, i == n || table[i][j + 1] >= table[i + 1][j] {
+            } else if j < m, i == n || add[i * m + j] {
                 out.append(LineDiff(kind: .added, text: b[j], oldNumber: nil, newNumber: head + j + 1)); j += 1
             } else {
                 out.append(LineDiff(kind: .removed, text: a[i], oldNumber: head + i + 1, newNumber: nil)); i += 1

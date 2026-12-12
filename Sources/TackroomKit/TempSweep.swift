@@ -8,14 +8,15 @@ public enum TempSweep {
     /// Deletes only folders whose names Tackroom chose and that nobody touched
     /// for `age` (a day for downloads, a week for merge previews).
     @discardableResult
-    public static func run(temporary: URL = FileManager.default.temporaryDirectory,
+    public static func run(temporary: URL? = nil,
                            caches: URL = Paths.home.appendingPathComponent("Library/Caches/Tackroom", isDirectory: true),
                            now: Date = Date()) -> Int {
-        var removed = 0
-        removed += sweep(temporary, olderThan: 86_400, now: now) { name in
+        // 替身家目錄仍可能共用 macOS 暫存區。除非明確傳入隔離位置，否則不清理。
+        guard temporary != nil || !Paths.isStandInHome(Paths.home) else { return 0 }
+        var removed = sweep(temporary ?? FileManager.default.temporaryDirectory, olderThan: 86_400, now: now) { name in
             prefixes.contains { name.hasPrefix($0) && UUID(uuidString: String(name.dropFirst($0.count))) != nil }
         }
-        removed += sweep(caches.appendingPathComponent("merges"), olderThan: 7 * 86_400, now: now) { _ in true }
+        removed += sweep(caches.appendingPathComponent("merges"), olderThan: 7 * 86_400, now: now) { UUID(uuidString: $0) != nil }
         return removed
     }
 

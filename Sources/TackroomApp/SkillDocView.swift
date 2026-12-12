@@ -14,8 +14,6 @@ struct SkillDocument: View {
     let entryFile: String?
     /// 「共 3 個檔案 · 0 個程式」: the start of the receipt's foot.
     var fileSummary: String = ""
-    /// The second line of the foot (version and date), when there is one.
-    var stamp: String?
     /// Scrolls the detail pane to a line id ("L12").
     var scrollTo: (String) -> Void = { _ in }
     /// The skill's particulars, at the head of the receipt.
@@ -190,16 +188,14 @@ struct SkillDocument: View {
         .padding(.leading, -2)
     }
 
-    /// 「共 3 個檔案 · 0 個程式 · 1,204 字 · 約 5 分鐘」, then the version line.
+    /// 「共 3 個檔案 · 0 個程式 · 1,204 字 · 約 5 分鐘」.
     private func footer(_ doc: Doc) -> some View {
         let count = (latin: doc.latin, cjk: doc.cjk)
         let minutes = max(1, Int((Double(count.latin) / 230 + Double(count.cjk) / 400).rounded()))
         let words = [fileSummary.isEmpty ? nil : fileSummary, L("\((count.latin + count.cjk).formatted()) 字"), L("約 \(minutes) 分鐘")]
             .compactMap { $0 }.joined(separator: " · ")
-        return VStack(spacing: 2) {
-            Text(words)
-            if let stamp { Text(stamp) }
-        }
+        // One line: a count never splits from its unit (「約 1 / 分鐘」).
+        return Text(words).lineLimit(1).minimumScaleFactor(0.8)
         .font(Typeface.data(10.5)).monospacedDigit().foregroundStyle(Theme.ink3)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
@@ -523,10 +519,13 @@ struct LeaderItem: Identifiable {
     var key: String
     var value: String
     var tone: Color = Theme.ink
+    var keepsValue = false
     /// The whole row is a button (a contents entry).
     var action: (() -> Void)? = nil
     /// A small brown link after the value, such as 「恢復」.
     var link: (title: String, run: () -> Void)? = nil
+    /// The whole value for the hint, when the row shows a shorter one.
+    var full: String? = nil
     var id: String { key }
 }
 
@@ -536,18 +535,23 @@ struct LeaderRow: View {
     @Environment(\.receiptFade) private var fade
 
     var body: some View {
-        let row = HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let row = HStack(alignment: .firstTextBaseline, spacing: item.keepsValue ? 6 : 8) {
             Text(item.key).foregroundStyle(item.action != nil && hovering ? Theme.ink : Theme.ink3)
-                .lineLimit(1).layoutPriority(item.action == nil ? 2 : 0)
+                .lineLimit(1).truncationMode(.tail)
+                // With keepsValue the value is fixed, so the key takes what the dotted leader leaves.
+                .layoutPriority(item.keepsValue ? 1 : item.action == nil ? 2 : 0)
+                .hint(item.keepsValue ? item.key : nil)
             RuleLine()
                 .stroke(Theme.selStroke, style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [0.5, 3]))
-                .frame(minWidth: 10).frame(height: 1)
+                .frame(minWidth: item.keepsValue ? 6 : 10).frame(height: 1)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
             Text(item.value).foregroundStyle(item.tone)
                 // Only values in full ink fade, so every value stays well above 4.5:1.
                 .opacity(item.tone == Theme.ink ? 1 - ReceiptAge.fade(fade, line: item.key) : 1)
-                .lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                .hint(item.value)
+                .lineLimit(1).truncationMode(.middle)
+                .fixedSize(horizontal: item.keepsValue, vertical: false)
+                .layoutPriority(1)
+                .hint(item.full ?? item.value)
             if let link = item.link {
                 Button(link.title, action: link.run).buttonStyle(.plain).foregroundStyle(Theme.brand).fixedSize()
             }

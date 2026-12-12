@@ -228,15 +228,14 @@ public enum SkillReader {
                 case .withheld:
                     files[path] = .init(content: .withheld)
                 case .link(let target):
-                    files[path] = .init(content: .bytes(Differ.linkMark + Data(target.utf8)))
+                    files[path] = .init(content: .link(target))
                 case .file(let child, let info):
                     let handle = FileHandle(fileDescriptor: child, closeOnDealloc: false)
                     let limit = Differ.maxReviewBytes
                     let initial = try handle.read(upToCount: limit + 1) ?? Data()
                     let content: Differ.ReviewFile.Content = initial.count <= limit
                         ? .bytes(initial) : .digest(try digestFile(handle, leading: initial))
-                    files[path] = .init(content: content, executable: info.st_mode & 0o100 != 0,
-                                        runnable: info.st_mode & 0o111 != 0)
+                    files[path] = .init(content: content, mode: Int(info.st_mode & 0o777))
                 }
             }
             // Reject a root replaced during enumeration, even though its open descriptor

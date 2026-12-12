@@ -5,8 +5,7 @@ import Testing
 
 struct TagsTests {
     private func book() -> (TagBook, URL) {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tk-tags-\(UUID().uuidString)/tags.json")
+        let url = Sandbox.temporaryRoot("tk-tags").appendingPathComponent("tags.json")
         return (TagBook(url: url), url)
     }
 

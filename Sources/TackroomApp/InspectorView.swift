@@ -141,15 +141,30 @@ struct SkillDetail: View {
     @State private var shakeReason: String?
     @State private var comparing = false
     @State private var scrolled = false
-    @State private var compareChanges: [FileChange]?
+    private struct Comparison: Equatable, Sendable {
+        let old: String
+        let new: String
+        let scan: Date?
+    }
+    @State private var copies = ReviewLoader<Comparison, [FileChange]>()
     @State private var showingDrift = false
-    @State private var driftChanges: [FileChange]?
-    @State private var driftWhitespaceOnly: Bool?
+    private struct Drift: Equatable, Sendable {
+        let name: String
+        let current: String
+        let scan: Date?
+        let expanded: Bool
+    }
+    private struct DriftReview: Sendable {
+        let whitespaceOnly: Bool
+        let changes: [FileChange]?
+    }
+    @State private var drift = ReviewLoader<Drift, DriftReview>()
     @State private var health: [HealthFinding]?
     @State private var explainSubject: ExplainRequest.Subject?
 
     var body: some View {
         if let group = model.detailGroup(named: name, in: item) {
+            let input = driftInput(group)
             // The fade and buttons float over the page as overlays, so sizing the
             // pane never has to measure the scrolling page against them.
             ScrollViewReader { proxy in
@@ -181,22 +196,23 @@ struct SkillDetail: View {
                 let result = await Task.detached(priority: .utility) { SkillHealth.check(copy) }.value
                 if !Task.isCancelled { health = result }
             }
-            .task(id: group.issues.contains(.drifted)) {
-                guard group.issues.contains(.drifted) else { driftWhitespaceOnly = nil; return }
-                let store = Store(), name = group.name
-                let current = store.location(of: name, entry: model.lock.skills[name] ?? LockEntry(source: "", contentHash: "", harnesses: []))
-                driftWhitespaceOnly = await Task.detached {
-                    guard let recorded = store.recordedCopy(of: name) else { return nil }
+            .task(id: input) {
+                let store = model.operations.store
+                await drift.load(input) { query in
+                    guard let recorded = store.recordedCopy(of: query.name) else {
+                        return DriftReview(whitespaceOnly: false, changes: nil)
+                    }
                     defer { try? FileManager.default.removeItem(at: recorded) }
-                    return Differ.whitespaceOnly(old: recorded.path, new: current)
-                }.value
+                    return DriftReview(whitespaceOnly: Differ.whitespaceOnly(old: recorded.path, new: query.current),
+                                       changes: query.expanded ? Differ.compare(old: recorded.path, new: query.current) : nil)
+                }
             }
             .onAppear {
                 withAnimation(Theme.ease.speed(0.92)) { appeared = true }
                 DispatchQueue.main.async { settled = true }
                 // Screen check in a stand-in home: `-openCompare YES`.
                 if Paths.standInHome() != nil, UserDefaults.standard.bool(forKey: "openCompare"),
-                   differingPair(group) != nil { compare(group) }
+                   differingPair(group) != nil { comparing = true }
             }
         }
     }
@@ -229,7 +245,7 @@ struct SkillDetail: View {
                 Button { NSWorkspace.shared.open(url) } label: { Label(L("開啟來源網頁"), systemImage: "safari") }
             }
             if differingPair(group) != nil {
-                Button { compare(group) } label: { Label(L("比較兩份副本"), systemImage: "rectangle.split.2x1") }
+                Button { toggleComparison() } label: { Label(L("比較兩份副本"), systemImage: "rectangle.split.2x1") }
             }
             if let subject = explainSubject {
                 if let waiting = model.explanation(for: subject, status: .waiting) {
@@ -344,7 +360,7 @@ struct SkillDetail: View {
             SkillDocument(copyPath: copy?.entryPath, folder: copy?.isFlatFile == true ? nil : copy?.resolvedPath,
                           entryFile: copy?.skillFile,
                           fileSummary: L("共 \(copy?.fileCount ?? 0) 個檔案") + " · " + L("\(scripts) 個程式"),
-                          stamp: stamp(entry), scrollTo: scrollTo,
+                          scrollTo: scrollTo,
                           header: AnyView(receiptHeader(group, entry: entry, copy: copy)),
                           margin: { AnyView(MarginNote(skill: group.name, headHovered: $0)) },
                           sourceStamp: postmark(group.name, entry: entry),
@@ -358,7 +374,8 @@ struct SkillDetail: View {
 
     /// 「✓ 已管理 · GitHub · 全域 · ● 開發工具 ＋」: management, source, scope and tags as one line.
     private func metaLine(_ group: SkillGroup, entry: LockEntry?) -> some View {
-        let parts = scopeText(group, entry: entry)
+        // A managed skill's source is on the receipt; the line keeps its state and scope.
+        let parts = entry != nil ? Array(scopeText(group, entry: entry).dropFirst()) : scopeText(group, entry: entry)
         let origin = model.provenance(of: group)
         return FlowRow(spacing: 6) {
             if !group.isHarnessOwned {
@@ -383,7 +400,8 @@ struct SkillDetail: View {
                 }
                 .frame(height: 22)
             }
-            separator.frame(height: 22)
+            // Tags are a group of their own: set apart by space, not by a dot.
+            Color.clear.frame(width: 6, height: 22)
             SkillTagRow(name: group.name, plain: true)
         }
         .font(Typeface.aux).foregroundStyle(Theme.ink3)
@@ -490,7 +508,7 @@ struct SkillDetail: View {
             let high = model.severity(of: update) == .high
             let text: String
             switch update.local {
-            case .none: text = high ? L("新版有高風險的改動。") : L("\(update.fromCommit ?? L("本機版")) → \(update.toCommit)")
+            case .none: text = high ? L("新版有高風險的改動。") : L("\(update.fromCommit.map(Words.shortCommit) ?? L("本機版")) → \(Words.shortCommit(update.toCommit))")
             case .edited: text = L("上游有新版本，且此 skill 已在本機修改。")
             case .unknown: text = L("上游版本與本機版本不同。")
             }
@@ -503,15 +521,15 @@ struct SkillDetail: View {
             case .versionsDiffer:
                 let names = group.activeHarnessIDs.compactMap { model.adapter($0)?.name }.joined(separator: L("、"))
                 out.append(Notice(head: L("各 agent 使用的版本不同"), text: L("\(names) 各有一份，內容不一致。"),
-                                  action: differingPair(group).map { _ in (comparing ? L("收起比較") : L("並排比較"), { compare(group) }) },
+                                  action: differingPair(group).map { _ in (comparing ? L("收起比較") : L("並排比較"), { toggleComparison() }) },
                                   why: L("Tackroom 逐一比對各份的所有檔案後發現內容不同，其中可能有較舊的版本。若為刻意保留，可選擇「忽略」。"),
                                   dismiss: quiet))
             case .drifted:
                 let n = group.name
                 out.append(Notice(head: L("在 Tackroom 外部被修改"),
-                                  text: driftWhitespaceOnly == true ? L("只有空格或換行不同。") : L("檔案與上次記錄的內容不同。"),
+                                  text: drift.value(for: driftInput(group))?.whitespaceOnly == true ? L("只有空格或換行不同。") : L("檔案與上次記錄的內容不同。"),
                                   action: (L("保留修改…"), { model.propose { $0.planAcceptDrift(n) } }),
-                                  secondary: (showingDrift ? L("收起修改") : L("查看修改"), { toggleDrift(group) }),
+                                  secondary: (showingDrift ? L("收起修改") : L("查看修改"), { withAnimation(Theme.ease) { showingDrift.toggle() } }),
                                   why: L("檔案內容與 Tackroom 上次記錄的不同，可能由使用者或 agent 修改。選擇「保留」會記為本機版本，日後上游更新時將分別列出本機修改與作者修改；若要捨棄，請在比較下方選擇「還原」。")))
             case .duplicate(let id):
                 let loaded = group.placements.filter { $0.harnessID == id && $0.state.isActive }
@@ -604,13 +622,12 @@ struct SkillDetail: View {
             } trailing: {
                 onCount(on)
             }
-            readOnlyNote(adapters)
         }
     }
 
     private func switchIcon(_ group: SkillGroup, _ sw: AgentSwitch, keep: @escaping () -> Void) -> some View {
         AgentSwitchIcon(adapter: sw.adapter, isOn: sw.isOn, via: sw.via != nil, warning: sw.warning,
-                        fixed: sw.locked || sw.readOnly, hint: sw.detail,
+                        fixed: sw.locked || sw.readOnly, lockMark: sw.adapter.writeDir == nil, hint: sw.detail,
                         shake: shaking == group.name + sw.id ? shakeCount : 0, busy: model.isWriting) {
             keep()
             tap(group, sw)
@@ -711,6 +728,12 @@ struct SkillDetail: View {
             .onChange(of: skill) { kept = [] }
         }
 
+        /// The folded agents Tackroom only shows, as a second line of the chip's hint.
+        private func readOnlyLine(_ folded: [AgentSwitch]) -> String {
+            let n = folded.filter { $0.adapter.writeDir == nil }.count
+            return n == 0 ? "" : "\n" + L("其中 \(n) 個 agent 目前僅能檢視")
+        }
+
         /// 「+N」 with the folded agents' faces, small and grey; 「收起」 once opened.
         private func chip(_ folded: [AgentSwitch]) -> some View {
             Button {
@@ -742,7 +765,8 @@ struct SkillDetail: View {
             }
             .buttonStyle(.plain)
             .controlHint(folded.isEmpty ? L("只顯示開啟中的 agent")
-                         : L("其他未開啟的 agent：\(folded.map(\.adapter.name).joined(separator: L("、")))"), wash: false)
+                         : L("其他未開啟的 agent：\(folded.map(\.adapter.name).joined(separator: L("、")))")
+                            + readOnlyLine(folded), wash: false)
             .accessibilityLabel(folded.isEmpty ? L("收起") : L("另外 \(folded.count) 個 agent"))
         }
     }
@@ -792,71 +816,107 @@ struct SkillDetail: View {
                       path ?? placements.first.map { Words.shortState($0) },
                       globalSwitch == .missingEntrance ? L("未掃描到全域入口，開啟可重新建立") : nil,
                       configOff ? L("已在 \(adapter.name) 自己的設定中關閉，Tackroom 不會改動設定檔") : nil,
-                      readOnly ? L("唯讀") : (!managed ? L("納入管理後才能在這裡開關") : nil)]
+                      readOnly ? L("唯讀") : (!managed ? L("納入管理後才能在這裡開關") : nil),
+                      adapter.writeDir == nil ? Self.readOnlyWhy : nil]
             .compactMap { $0 }.joined(separator: "\n")
         return AgentSwitch(adapter: adapter, isOn: isOn, via: via, warning: globalSwitch == .missingEntrance || configOff,
                            locked: locked, readOnly: readOnly, detail: detail)
     }
 
-    @ViewBuilder
-    private func readOnlyNote(_ adapters: [HarnessAdapter]) -> some View {
-        let names = adapters.filter { $0.writeDir == nil }.map(\.name)
-        let why = L("Tackroom 僅寫入已實際驗證的 agent 資料夾。這些 agent 的資料夾尚未在 Mac 上驗證，因此僅顯示、不修改。")
-        if names.count > 3 {
-            // A long list of names would outgrow the icons above it; they are in the hint.
-            Text(L("其中 \(names.count) 個 agent 目前僅能檢視"))
-                .font(Typeface.aux).foregroundStyle(Theme.ink3)
-                .hint(names.joined(separator: L("、")) + "\n" + why)
-        } else if !names.isEmpty {
-            Text(L("Tackroom 目前僅能檢視 \(names.joined(separator: L("、")))"))
-                .font(Typeface.aux).foregroundStyle(Theme.ink3)
-                .hint(why)
-        }
+    private static var readOnlyWhy: String {
+        L("Tackroom 僅寫入已實際驗證的 agent 資料夾。這些 agent 的資料夾尚未在 Mac 上驗證，因此僅顯示、不修改。")
     }
 
     // MARK: Receipt head
 
-    /// The skill's particulars, printed at the head of its receipt: short
-    /// values in two columns, long ones (update state, ignored reminders,
-    /// where it is kept) on full rows below.
+    /// The skill's particulars, printed at the head of its receipt. What needs
+    /// a look comes first, in colour; then 來源, 更新 and 上下文 in full ink;
+    /// the rest is kept for reference as a stub grid below a perforation, with
+    /// where the skill is kept in its hint.
     private func receiptHeader(_ group: SkillGroup, entry: LockEntry?, copy: SkillCopy?) -> some View {
-        // GitHub as owner/repo on the receipt; the folder inside it is in the hint.
         let origin = model.provenance(of: group)
         let source = entry.flatMap { $0.source.hasPrefix("github:") ? String($0.source.dropFirst(7)) : nil }
             ?? origin.map(model.provenanceDetail) ?? sourceLong(entry)
-        // A source too long for half the receipt gets a full row of its own.
-        var sourceItem = LeaderItem(key: L("來源"), value: source)
+        // The row shows the short form (「upstream/batch-direct」), the hint the whole address.
+        let shortSource = Self.compactSource(source)
+        var sourceItem = LeaderItem(key: L("來源"), value: shortSource, full: shortSource == source ? nil : source)
         if entry == nil, let url = origin?.url { sourceItem.link = (L("打開"), { NSWorkspace.shared.open(url) }) }
         let hasSource = entry != nil || origin != nil
-        let sourceFits = source.count <= 14 && sourceItem.link == nil
-        var short: [LeaderItem] = hasSource && sourceFits ? [sourceItem] : []
-        if let day = origin?.installedAt { short.append(LeaderItem(key: L("安裝"), value: Self.day(day))) }
-        if case .unknown(let seen?) = origin { short.append(LeaderItem(key: L("出現"), value: Self.day(seen))) }
-        if let commit = entry?.commit { short.append(LeaderItem(key: L("版本"), value: String(commit.prefix(7)))) }
-        if let date = installedDate(entry) { short.append(LeaderItem(key: L("納入"), value: Self.day(date))) }
-        if let date = model.updatedDate(of: group) { short.append(LeaderItem(key: L("修改"), value: Self.day(date))) }
-        short.append(LeaderItem(key: L("副本"), value: L("\(group.distinctCopies.count) 份")))
-        if let health {
-            short.append(LeaderItem(key: L("健檢"), value: health.isEmpty ? L("沒有發現問題") : L("\(health.count) 項建議"),
-                                    tone: health.isEmpty ? Theme.ink : Theme.amber))
-        }
-        var long: [LeaderItem] = hasSource && !sourceFits ? [sourceItem] : []
-        long.append(LeaderItem(key: L("上下文"), value: model.contextCharacters(of: group).map {
+        let context = LeaderItem(key: L("上下文"), value: model.contextCharacters(of: group).map {
             $0 == 0 ? L("僅限指定，不佔用") : L("每次對話大約 \($0.formatted()) 字元")
-        } ?? L("未開啟，不佔用")))
-        if group.projectOwner == nil, let line = model.upstreamLine(group.name) {
-            long.append(LeaderItem(key: L("更新"), value: line.text, tone: line.tone))
-        }
+        } ?? L("未開啟，不佔用"))
+        let upstream = group.projectOwner == nil ? model.upstreamLine(group.name) : nil
+        let updateNeedsLook = upstream.map { $0.tone == Theme.brand || $0.tone == Theme.amber } ?? false
+        let copies = group.distinctCopies.count
+        let stored = copy.map { Paths.abbreviate($0.resolvedPath ?? $0.entryPath) } ?? "—"
+
+        // Needs a look: first, in colour.
+        var attention: [LeaderItem] = []
+        if let upstream, updateNeedsLook { attention.append(LeaderItem(key: L("更新"), value: upstream.text, tone: upstream.tone)) }
+        if let health, !health.isEmpty { attention.append(LeaderItem(key: L("健檢"), value: L("\(health.count) 項建議"), tone: Theme.amber)) }
+        if copies > 1 { attention.append(LeaderItem(key: L("副本"), value: L("\(copies) 份"), tone: Theme.amber)) }
         let quiet = group.issues.filter { model.dismissed.contains(group, $0) }
         if !quiet.isEmpty {
-            long.append(LeaderItem(key: L("提醒"), value: L("已忽略：") + quiet.map(Words.issueName).joined(separator: L("、")),
-                                   link: (L("恢復提醒"), { withAnimation(Theme.ease) { quiet.forEach { model.setDismissed(group, $0, false) } } })))
+            attention.append(LeaderItem(key: L("提醒"), value: L("已忽略：") + quiet.map(Words.issueName).joined(separator: L("、")),
+                                        link: (L("恢復提醒"), { withAnimation(Theme.ease) { quiet.forEach { model.setDismissed(group, $0, false) } } })))
         }
-        long.append(LeaderItem(key: L("存放"), value: copy.map { Paths.abbreviate($0.resolvedPath ?? $0.entryPath) } ?? "—"))
+        // What one reads every time.
+        var main: [LeaderItem] = hasSource ? [sourceItem] : []
+        if let upstream, !updateNeedsLook { main.append(LeaderItem(key: L("更新"), value: upstream.text, tone: Theme.ink)) }
+        main.append(context)
+        // Kept for reference.
+        var minor: [LeaderItem] = []
+        if let day = origin?.installedAt { minor.append(LeaderItem(key: L("安裝"), value: Self.day(day))) }
+        if case .unknown(let seen?) = origin { minor.append(LeaderItem(key: L("出現"), value: Self.day(seen))) }
+        if let commit = entry?.commit { minor.append(LeaderItem(key: L("版本"), value: Words.shortCommit(commit))) }
+        if let date = installedDate(entry) { minor.append(LeaderItem(key: L("納入"), value: Self.day(date))) }
+        if let date = model.updatedDate(of: group) { minor.append(LeaderItem(key: L("修改"), value: Self.day(date))) }
+        if let health, health.isEmpty { minor.append(LeaderItem(key: L("健檢"), value: L("沒有發現問題"))) }
+
         return VStack(alignment: .leading, spacing: 0) {
-            LeaderColumns(rows: short)
-            ForEach(long) { LeaderRow(item: $0) }
+            ForEach(attention) { LeaderRow(item: $0) }
+            ForEach(main) { LeaderRow(item: $0) }
+            // The reference part, as a ticket's stub: below a perforation,
+            // small names over their values in even columns.
+            if !minor.isEmpty {
+                RuleLine()
+                    .stroke(Theme.selStroke, style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [0.5, 3]))
+                    .frame(height: 1)
+                    .padding(.top, 14).padding(.bottom, 12)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading),
+                                         count: Self.stubColumns(minor.count)),
+                          alignment: .leading, spacing: 10) {
+                    ForEach(minor) { m in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(m.key).font(.system(size: 10.5)).foregroundStyle(Theme.ink3)
+                            Text(m.value).font(Typeface.data(11)).monospacedDigit().foregroundStyle(Theme.ink2)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                }
+                .contentShape(Rectangle())
+                .hint(L("存放") + L("：") + stored)
+                .padding(.bottom, 6)
+            }
         }
+    }
+
+    /// 「git https://gitlab.com/team/skills.git · tools/pdf」 → 「gitlab.com/team/skills」;
+    /// 「git file:///…/upstream/batch-direct」 → 「batch-direct」. The subfolder and the
+    /// full address stay in the hover hint. Anything else is left as it is.
+    nonisolated static func compactSource(_ source: String) -> String {
+        var head = source.components(separatedBy: " · ")[0]
+        if head.hasPrefix("git ") { head = String(head.dropFirst(4)) }
+        guard let url = URL(string: head), let scheme = url.scheme, !url.path.isEmpty else { return source }
+        var folders = url.path.split(separator: "/").map(String.init)
+        if let last = folders.last, last.hasSuffix(".git") { folders[folders.count - 1] = String(last.dropLast(4)) }
+        if scheme == "file" {
+            head = folders.last ?? ""
+        } else {
+            head = ([url.host].compactMap { $0 } + folders).joined(separator: "/")
+        }
+        return head.isEmpty ? source : head
     }
 
     /// A skill installed from the web is stamped with the site and the day it arrived.
@@ -865,11 +925,10 @@ struct SkillDetail: View {
         return AnyView(Postmark(site: site, date: date, seed: name))
     }
 
-    /// 「85a7f2e · 2026 年 10 月 19 日納入」 under the receipt.
-    private func stamp(_ entry: LockEntry?) -> String? {
-        guard let date = installedDate(entry) else { return nil }
-        return ([entry?.commit.map { String($0.prefix(7)) }, L("\(date.formatted(date: .long, time: .omitted))納入")]
-            .compactMap { $0 }).joined(separator: " · ")
+    /// Columns for the receipt's stub, so no row is left with one lone item:
+    /// four make two by two, otherwise rows of up to three.
+    private static func stubColumns(_ count: Int) -> Int {
+        count == 4 ? 2 : min(max(count, 1), 3)
     }
 
     private func installedDate(_ entry: LockEntry?) -> Date? {
@@ -928,48 +987,31 @@ struct SkillDetail: View {
         return names.isEmpty ? Paths.abbreviate(copy.entryPath) : L("\(names.joined(separator: L("、"))) 用的")
     }
 
-    /// Opens or closes the side-by-side comparison inside the pane.
-    private func compare(_ group: SkillGroup) {
+    private func toggleComparison() {
         withAnimation(Theme.ease) { comparing.toggle() }
-        guard comparing, compareChanges == nil, let pair = differingPair(group),
-              let a = pair.a.resolvedPath, let b = pair.b.resolvedPath else { return }
-        Task {
-            let changes = await Task.detached { Differ.compare(old: a, new: b) }.value
-            withAnimation(Theme.ease) { compareChanges = changes }
-        }
     }
 
-    /// Recorded version next to the files now.
-    private func toggleDrift(_ group: SkillGroup) {
-        withAnimation(Theme.ease) { showingDrift.toggle() }
-        guard showingDrift, driftChanges == nil, let entry = model.lock.skills[group.name] else { return }
-        let store = Store(), name = group.name
-        let current = store.location(of: name, entry: entry)
-        Task {
-            let changes = await Task.detached { () -> [FileChange] in
-                guard let recorded = store.recordedCopy(of: name) else { return [] }
-                defer { try? FileManager.default.removeItem(at: recorded) }
-                return Differ.compare(old: recorded.path, new: current)
-            }.value
-            withAnimation(Theme.ease) { driftChanges = changes }
-        }
+    private func driftInput(_ group: SkillGroup) -> Drift? {
+        guard group.issues.contains(.drifted), let entry = model.lock.skills[group.name] else { return nil }
+        let current = model.operations.store.location(of: group.name, entry: entry)
+        return Drift(name: group.name, current: current, scan: model.lastScan, expanded: showingDrift)
     }
 
     @ViewBuilder
     private func driftComparison(_ group: SkillGroup) -> some View {
-        if showingDrift, group.issues.contains(.drifted) {
+        if showingDrift, let input = driftInput(group) {
             VStack(alignment: .leading, spacing: 0) {
-                label(L("外部修改"), trailing: L("左：上次記錄　右：現在"))
-                if let changes = driftChanges {
-                    VStack(spacing: 10) {
-                        ForEach(changes) { change in DiffCard(change: change, left: L("上次記錄"), right: L("現在")) }
-                    }
+                label(L("外部修改"))
+                if let changes = drift.value(for: input)?.changes {
+                    DiffReceipt(changes: changes, left: L("上次記錄"), right: L("現在"))
                     HStack(spacing: 8) {
                         Spacer()
                         PillButton(title: L("還原成上次記錄…")) { let n = group.name; model.propose { $0.planRestoreDrift(n) } }
                         PillButton(title: L("保留修改…"), primary: true) { let n = group.name; model.propose { $0.planAcceptDrift(n) } }
                     }
                     .padding(.top, 10)
+                } else if drift.value(for: input) != nil {
+                    Text(L("無法核對檔案：\(group.name)")).font(Typeface.aux).foregroundStyle(Theme.amber)
                 } else {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
                 }
@@ -980,30 +1022,27 @@ struct SkillDetail: View {
 
     @ViewBuilder
     private func comparison(_ group: SkillGroup) -> some View {
-        if comparing, let pair = differingPair(group) {
+        if comparing, let pair = differingPair(group), let a = pair.a.resolvedPath, let b = pair.b.resolvedPath {
+            let input = Comparison(old: a, new: b, scan: model.lastScan)
             VStack(alignment: .leading, spacing: 0) {
-            label(L("並排比較"), hint: L("唯讀，不會修改檔案"))
-            if let changes = compareChanges {
-                VStack(spacing: 10) {
-                    ForEach(changes) { change in
-                        DiffCard(change: change, left: users(of: pair.a, in: group), right: users(of: pair.b, in: group))
-                    }
-                    if changes.isEmpty {
-                        Text("檔案內容相同，僅權限或連結不同。").font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                    }
-                    if let a = pair.a.resolvedPath, let b = pair.b.resolvedPath {
+                label(L("並排比較"), hint: L("唯讀，不會修改檔案"))
+                if let changes = copies.value(for: input) {
+                    VStack(spacing: 10) {
+                        DiffReceipt(changes: changes, left: users(of: pair.a, in: group), right: users(of: pair.b, in: group),
+                                    empty: L("檔案內容相同，僅權限或連結不同。"))
                         HStack(spacing: 8) {
                             Spacer()
-                            let g = group
-                            PillButton(title: L("統一使用 \(users(of: pair.a, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(g, keepPath: a) } }
-                            PillButton(title: L("統一使用 \(users(of: pair.b, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(g, keepPath: b) } }
+                            PillButton(title: L("統一使用 \(users(of: pair.a, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(group, keepPath: a) } }
+                            PillButton(title: L("統一使用 \(users(of: pair.b, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(group, keepPath: b) } }
                         }
-                        .padding(.top, 4)
+                        .padding(.top, 12)
                     }
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
                 }
-            } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
             }
+            .task(id: input) {
+                await copies.load(input) { Differ.compare(old: $0.old, new: $0.new) }
             }
             .transition(Motion.rise(-8))
         }
@@ -1108,6 +1147,8 @@ struct AgentSwitchIcon: View {
     var warning = false
     /// Tackroom cannot change this one; it shakes and says why instead.
     var fixed = false
+    /// A small lock: Tackroom only shows this agent's skills.
+    var lockMark = false
     let hint: String
     var shake: CGFloat = 0
     var busy = false
@@ -1136,6 +1177,10 @@ struct AgentSwitchIcon: View {
                     if via || warning {
                         Circle().fill(Theme.pane).frame(width: 10, height: 10)
                             .overlay(Circle().strokeBorder(warning ? Theme.amber : Theme.ink3, lineWidth: 1.5))
+                            .offset(x: 3, y: 3)
+                    } else if lockMark {
+                        Circle().fill(Theme.pane).frame(width: 12, height: 12)
+                            .overlay(Image(systemName: "lock.fill").font(.system(size: 6.5, weight: .semibold)).foregroundStyle(Theme.ink3))
                             .offset(x: 3, y: 3)
                     }
                 }

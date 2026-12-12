@@ -39,67 +39,83 @@ public enum Merger {
             guard (try? Scanner.removalFingerprint(at: base)) == baseFingerprint,
                   (try? Scanner.removalFingerprint(at: new)) == newFingerprint else { throw UpdateVerificationUnavailable() }
         }
-        let b = Differ.files(in: base, includingIgnored: true)
-        let n = Differ.files(in: new, includingIgnored: true)
-        let l = Differ.files(in: local, includingIgnored: true).filter { path, _ in
+        let b = try Differ.files(in: base)
+        let n = try Differ.files(in: new)
+        let l = try Differ.files(in: local).filter { path, _ in
             b[path] != nil || n[path] != nil || !Differ.isIgnoredPath(path)
         }
-        let fm = FileManager.default
-        try? fm.removeItem(at: out)
-        try fm.createDirectory(at: out, withIntermediateDirectories: true)
         var conflicts: [String] = [], fromUpstream: [String] = [], kept: [String] = []
-        var merged: [String: Data] = [:]
-        var executable: [String: Bool] = [:]
+        var merged: [String: Differ.ReviewFile] = [:]
         for path in Set(b.keys).union(l.keys).union(n.keys).sorted() {
             let x = b[path], y = l[path], z = n[path]
-            let originalMode = Differ.executable(base, path)
-            let localMode = Differ.executable(local, path)
-            let newMode = Differ.executable(new, path)
-            if localMode == newMode { executable[path] = localMode }
-            else if localMode == originalMode { executable[path] = newMode }
-            else if newMode == originalMode { executable[path] = localMode }
+            if y == z { merged[path] = y; continue }
+            if y == x {
+                merged[path] = z
+                if y?.executable == z?.executable { merged[path]?.mode = y?.mode }
+                fromUpstream.append(path)
+                continue
+            }
+            if z == x { merged[path] = y; kept.append(path); continue }
+
+            // 同時修改時只合併三份普通檔案。刪除、改成捷徑或各自新增同名檔案都需手動處理。
+            guard let x, let y, let z, let original = x.bytes, let mine = y.bytes, let theirs = z.bytes else {
+                conflicts.append(path); continue
+            }
+            let data: Data
+            if mine == original { data = theirs }
+            else if theirs == original || mine == theirs { data = mine }
+            else if let text = mergeText(base: original, local: mine, new: theirs) { data = text }
             else { conflicts.append(path); continue }
-            if y == z { if let y { merged[path] = y }; continue }
-            if y == x { if let z { merged[path] = z }; fromUpstream.append(path); continue }
-            if z == x { if let y { merged[path] = y }; kept.append(path); continue }
-            // Both sides changed it.
-            guard let y, let z else { conflicts.append(path); continue }
-            guard let text = mergeText(base: x ?? Data(), local: y, new: z) else { conflicts.append(path); continue }
-            merged[path] = text
+            merged[path] = .init(content: .bytes(data), mode: y.executable != z.executable && y.executable == x.executable ? z.mode : y.mode)
             kept.append(path)
             fromUpstream.append(path)
         }
+
+        // 一邊新增目錄，另一邊新增同名檔案或捷徑。寫入前先找出全部衝突。
+        let directories = Set(merged.keys.flatMap { path -> [String] in
+            path.indices.filter { path[$0] == "/" }.map { String(path[..<$0]) }
+        })
+        conflicts += directories.filter { merged[$0] != nil }
         guard conflicts.isEmpty else {
             try verifyInputs()
             return MergeResult(path: out.path, hash: "", localFingerprint: localFingerprint,
                                baseFingerprint: baseFingerprint, newFingerprint: newFingerprint,
-                               conflicts: conflicts, fromUpstream: fromUpstream, kept: kept)
+                               conflicts: conflicts.sorted(), fromUpstream: fromUpstream, kept: kept)
         }
-        for (path, data) in merged {
-            let url = out.appendingPathComponent(path)
-            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // Links stay links, pointing where they pointed.
-            if let target = Differ.linkTarget(data) {
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: out, withIntermediateDirectories: false)
+        var finished = false
+        defer { if !finished { try? fm.removeItem(at: out) } }
+        // 先建完所有父目錄，避免在不分大小寫的磁碟上沿著新建捷徑寫出目錄。
+        for directory in directories {
+            try fm.createDirectory(at: out.appendingPathComponent(directory), withIntermediateDirectories: true)
+        }
+        for (path, file) in merged {
+            let url = out.appendingPathComponent(path, isDirectory: false)
+            switch file.content {
+            case .link(let target):
                 try fm.createSymbolicLink(atPath: url.path, withDestinationPath: target)
-                continue
-            }
-            try data.write(to: url)
-            // Keep programs runnable as they were on the side the file came from.
-            let source = [local, new].filter { Differ.executable($0, path) == executable[path] }.map { ($0 as NSString).appendingPathComponent(path) }.first { fm.fileExists(atPath: $0) }
-            if let source, let mode = (try? fm.attributesOfItem(atPath: source))?[.posixPermissions] {
-                try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            case .bytes(let data):
+                try data.write(to: url, options: .withoutOverwriting)
+                if let mode = file.mode { try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path) }
+            case .digest, .withheld:
+                throw FoundSkill.changed
             }
         }
         try verifyInputs()
-        return MergeResult(path: out.path, hash: Scanner.hashFolder(out.path).0, localFingerprint: localFingerprint,
-                           baseFingerprint: baseFingerprint, newFingerprint: newFingerprint,
-                           conflicts: [], reviewed: try Scanner.removalFingerprint(at: out.path), fromUpstream: fromUpstream, kept: kept)
+        let result = MergeResult(path: out.path, hash: Scanner.hashFolder(out.path).0, localFingerprint: localFingerprint,
+                                 baseFingerprint: baseFingerprint, newFingerprint: newFingerprint,
+                                 conflicts: [], reviewed: try Scanner.removalFingerprint(at: out.path),
+                                 fromUpstream: fromUpstream, kept: kept)
+        finished = true
+        return result
     }
 
     /// nil when the texts can't be merged cleanly (or aren't text).
     static func mergeText(base: Data, local: Data, new: Data) -> Data? {
-        guard [base, local, new].allSatisfy({ Differ.linkTarget($0) == nil }), String(data: base, encoding: .utf8) != nil, String(data: local, encoding: .utf8) != nil,
-              String(data: new, encoding: .utf8) != nil else { return nil }
+        guard [base, local, new].allSatisfy({ !$0.contains(0) && String(data: $0, encoding: .utf8) != nil }) else { return nil }
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("tackroom-merge-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }

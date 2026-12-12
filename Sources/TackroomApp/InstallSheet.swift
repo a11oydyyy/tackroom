@@ -10,26 +10,35 @@ struct InstallSheet: View {
 
     @State private var address = ""
     @State private var loading = false
-    @State private var found: [FoundSkill] = []
-    @State private var chosen: Set<String> = []
+    @State private var choices = InstallChoices([])
     @State private var agents: Set<String> = []
     @State private var source = ""
     @State private var commit: String?
     @State private var error: String?
     @State private var picking = false
-    @State private var plan: Plan?
+    @State private var preview = ReviewLoader<InstallSelection, Plan>()
     /// nil = global; otherwise a registered project.
     @State private var target: UUID?
-    @State private var risks: [String: RiskSeverity] = [:]
-    @State private var riskTexts: [String: [String]] = [:]
+    @State private var findings: [String: [RiskFinding]] = [:]
     /// A skill list from a friend: where each skill comes from, and notes.
     @State private var origins: [String: SkillOrigin] = [:]
     @State private var notes: [String] = []
     @FocusState private var focusedSkill: String?
 
+    private var selection: InstallSelection? {
+        InstallSelection(skills: choices.selected,
+                         harnesses: model.adapters.map(\.id).filter { agents.contains($0) },
+                         target: target, project: target.flatMap(model.project), source: source, commit: commit, origins: origins)
+    }
+
     var body: some View {
+        let found = choices.skills
+        let chosen = choices.chosen
+        let request = selection
+        let plan = preview.value(for: request)
+        let canInstall = plan != nil && plan?.blocker == nil
         VStack(alignment: .leading, spacing: 16) {
-            TwoTone(strong: found.isEmpty ? L("安裝 skill") : L("安裝 \(chosen.count) 個"),
+            TwoTone(strong: chosen.isEmpty ? L("安裝 skill") : L("安裝 \(chosen.count) 個"),
                     rest: "", size: 20,
                     hint: found.isEmpty ? L("貼上 GitHub 網址，或拖入資料夾、.zip 檔。") : L("請先檢視內容與風險，按「安裝」後才會安裝。"))
 
@@ -62,26 +71,31 @@ struct InstallSheet: View {
                     }
 
                     if !found.isEmpty {
+                        if !choices.duplicates.isEmpty {
+                            Text(L("同名的 skill 只能安裝一份，請依來源選擇。"))
+                                .font(.system(size: 12)).foregroundStyle(Theme.amber)
+                        }
                         VStack(spacing: 0) {
                             ForEach(Array(found.enumerated()), id: \.element.id) { i, skill in
-                                let risk = risks[skill.name] ?? .none
-                                let hint = ((riskTexts[skill.name] ?? []) + [Words.riskMethod]).joined(separator: "\n\n")
+                                let risks = findings[skill.id] ?? []
+                                let risk = risks.map(\.severity).max() ?? .none
+                                let hint = (risks.map(\.text) + [Words.riskMethod]).joined(separator: "\n\n")
                                 Button {
-                                    if chosen.contains(skill.name) { chosen.remove(skill.name) } else { chosen.insert(skill.name) }
+                                    choices.toggle(skill)
                                 } label: {
                                     HStack(spacing: 12) {
-                                        Image(systemName: chosen.contains(skill.name) ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 16)).foregroundStyle(chosen.contains(skill.name) ? Theme.brand : Theme.ink3)
+                                        Image(systemName: choices.contains(skill) ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 16)).foregroundStyle(choices.contains(skill) ? Theme.brand : Theme.ink3)
                                         VStack(alignment: .leading, spacing: 1) {
-                                            Text(skill.name).font(.system(size: 13, weight: .semibold))
+                                            Text(label(for: skill)).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                                             Text(skill.description).font(.system(size: 11.5)).foregroundStyle(Theme.ink2).lineLimit(1)
                                         }
                                         Spacer(minLength: 6)
-                                        Text(risk == .high ? L("有高風險") : risk == .medium ? L("需留意") : L("沒有發現風險"))
+                                        Text(risk == .high ? L("有高風險") : risk != .none ? L("需留意") : L("沒有發現風險"))
                                             .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(risk == .high ? Theme.red : risk == .medium ? Theme.amber : Theme.green)
+                                            .foregroundStyle(risk == .high ? Theme.red : risk != .none ? Theme.amber : Theme.green)
                                             .padding(.horizontal, 8).frame(height: 20)
-                                            .background(Capsule().fill((risk == .high ? Theme.red : risk == .medium ? Theme.amber : Theme.green).opacity(0.12)))
+                                            .background(Capsule().fill((risk == .high ? Theme.red : risk != .none ? Theme.amber : Theme.green).opacity(0.12)))
                                             .hint(hint, focused: focusedSkill == skill.id)
                                     }
                                     .padding(.horizontal, 14).frame(height: 50)
@@ -95,12 +109,12 @@ struct InstallSheet: View {
                         }
                         .card()
 
-                        let flagged = found.filter { !(riskTexts[$0.name] ?? []).isEmpty }
+                        let flagged = found.filter { findings[$0.id]?.isEmpty == false }
                         if !flagged.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(flagged, id: \.id) { skill in
-                                    ForEach(Array(Set(riskTexts[skill.name] ?? [])).sorted().prefix(3), id: \.self) { t in
-                                        riskLine(skill: skill.name, finding: t)
+                                    ForEach(Set(findings[skill.id]?.map(\.text) ?? []).sorted().prefix(3), id: \.self) { t in
+                                        riskLine(skill: label(for: skill), finding: t)
                                     }
                                 }
                             }
@@ -118,21 +132,29 @@ struct InstallSheet: View {
                             }
                             .labelsHidden().fixedSize()
                             .disabled(!origins.isEmpty)
-                            Text("套用於").font(.system(size: 12)).foregroundStyle(Theme.ink2).padding(.leading, 6)
-                            ForEach(choosableAgents) { adapter in
-                                Button {
-                                    if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        AgentLogo(adapter: adapter, size: 16)
-                                        Text(adapter.name).font(.system(size: 12))
+                        }
+                        HStack(alignment: .top, spacing: 10) {
+                            Text("套用於").font(.system(size: 12)).foregroundStyle(Theme.ink2).frame(height: 26)
+                            FlowRow(spacing: 8) {
+                                ForEach(choosableAgents) { adapter in
+                                    Button {
+                                        if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            AgentLogo(adapter: adapter, size: 16)
+                                            Text(adapter.name).font(.system(size: 12))
+                                        }
+                                        .padding(.leading, 4).padding(.trailing, 10).frame(height: 26)
+                                        .background(Capsule().fill(agents.contains(adapter.id) ? Theme.brand.opacity(0.14) : Theme.soft))
+                                        .overlay(Capsule().strokeBorder(agents.contains(adapter.id) ? Theme.brand : .clear, lineWidth: 1))
                                     }
-                                    .padding(.leading, 4).padding(.trailing, 10).frame(height: 26)
-                                    .background(Capsule().fill(agents.contains(adapter.id) ? Theme.brand.opacity(0.14) : Theme.soft))
-                                    .overlay(Capsule().strokeBorder(agents.contains(adapter.id) ? Theme.brand : .clear, lineWidth: 1))
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                        }
+                        if target != nil, target.flatMap(model.project) == nil {
+                            Label(L("無法讀取要安裝 skill 的專案。"), systemImage: "exclamationmark.triangle")
+                                .font(.system(size: 12.5)).foregroundStyle(Theme.amber)
                         }
                         if let plan, plan.blocker == nil { PreviewList(lines: plan.preview) }
                         if let blocker = plan?.blocker {
@@ -149,10 +171,11 @@ struct InstallSheet: View {
                 Spacer()
                 PillButton(title: L("取消")) { close() }.keyboardShortcut(.cancelAction)
                 PillButton(title: chosen.isEmpty ? L("安裝") : L("安裝 \(chosen.count) 個"), primary: true) {
-                    if let plan { model.run(plan); close() }
+                    if let current = preview.value(for: selection), current.blocker == nil { model.run(current); close() }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(plan == nil || plan?.blocker != nil || chosen.isEmpty || agents.isEmpty)
+                .disabled(!canInstall)
+                .opacity(canInstall ? 1 : 0.45)
             }
         }
         .padding(24)
@@ -168,10 +191,17 @@ struct InstallSheet: View {
         }
         .onChange(of: target) {
             agents = Set(choosableAgents.map(\.id))
-            replan()
         }
-        .onChange(of: chosen) { replan() }
-        .onChange(of: agents) { replan() }
+        .task(id: request) {
+            let ops = model.operations
+            await preview.load(request) { $0.plan(with: ops) }
+        }
+    }
+
+    private func label(for skill: FoundSkill) -> String {
+        guard choices.duplicates.contains(skill.name) else { return skill.name }
+        let path = skill.pathInSource ?? skill.name
+        return origins[skill.id].map { $0.source + "/" + path } ?? path
     }
 
     private func riskLine(skill: String, finding: String) -> some View {
@@ -211,11 +241,6 @@ struct InstallSheet: View {
         model.adapters.filter { target == nil ? $0.writeDir != nil : $0.projectWriteDir != nil }
     }
 
-    private func binding(_ id: String, in set: Binding<Set<String>>) -> Binding<Bool> {
-        Binding(get: { set.wrappedValue.contains(id) },
-                set: { on in if on { set.wrappedValue.insert(id) } else { set.wrappedValue.remove(id) } })
-    }
-
     private func fetch() {
         let spec = address
         start {
@@ -225,6 +250,7 @@ struct InstallSheet: View {
     }
 
     private func load(_ url: URL) {
+        guard !loading else { return }
         if url.pathExtension.lowercased() == SkillSet.fileExtension { return loadSet(url) }
         start {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -251,58 +277,33 @@ struct InstallSheet: View {
     }
 
     private func start(_ work: @escaping @Sendable () throws -> ([FoundSkill], String, String?, [String: SkillOrigin], [String])) {
+        guard !loading else { return }
         loading = true
         error = nil
-        found = []
-        plan = nil
-        origins = [:]
-        notes = []
         Task {
-            let result = await Task.detached { Result { try work() } }.value
+            let result = await Task.detached {
+                Result {
+                    let (skills, source, commit, origins, notes) = try work()
+                    let choices = InstallChoices(skills)
+                    let findings = try choices.skills.reduce(into: [String: [RiskFinding]]()) { results, skill in
+                        results[skill.id] = try Differ.installRisks(at: skill.path)
+                    }
+                    return (choices, source, commit, origins, notes, findings)
+                }
+            }.value
             loading = false
             switch result {
-            case .success(let (skills, source, commit, origins, notes)):
+            case .success(let (choices, source, commit, origins, notes, findings)):
                 self.origins = origins
                 self.notes = notes
-                found = skills
-                Task {
-                    let checked = await Task.detached {
-                        skills.map { skill -> (String, RiskSeverity, [String]) in
-                            let risks = Differ.compare(old: "/nonexistent-\(UUID().uuidString)", new: skill.path).flatMap(\.risks)
-                            return (skill.name, risks.map(\.severity).max() ?? .none, risks.map(\.text))
-                        }
-                    }.value
-                    for (name, sev, texts) in checked { risks[name] = sev; riskTexts[name] = texts }
-                }
+                self.findings = findings
+                self.choices = choices
                 self.source = source
                 self.commit = commit
-                chosen = Set(skills.map(\.name))
-                if skills.isEmpty { error = L("未找到 skill（需包含 SKILL.md 的資料夾）。") }
-                replan()
+                if choices.skills.isEmpty { error = L("未找到 skill（需包含 SKILL.md 的資料夾）。") }
             case .failure(let e):
                 error = e.localizedDescription
             }
-        }
-    }
-
-    private func replan() {
-        let picked = found.filter { chosen.contains($0.name) }
-        guard !picked.isEmpty else { plan = nil; return }
-        let ops = model.operations
-        let harnesses = model.adapters.map(\.id).filter { agents.contains($0) }
-        let source = self.source, commit = self.commit, origins = self.origins
-        let project = origins.isEmpty ? target.flatMap { model.project($0) } : nil
-        Task {
-            plan = await Task.detached {
-                if let project {
-                    return project.withAccess { path, _ in
-                        var p = project
-                        p.path = path
-                        return ops.planProjectAdd(picked, project: p, harnesses: harnesses, source: source, commit: commit)
-                    }
-                }
-                return ops.planAdd(picked, harnesses: harnesses, source: source, commit: commit, origins: origins)
-            }.value.made(with: ops)
         }
     }
 
@@ -310,5 +311,58 @@ struct InstallSheet: View {
         model.installSource = nil
         model.showingInstall = false
         dismiss()
+    }
+}
+
+/// 每個安裝名稱只有一個目的地，須由使用者指定要讀取的來源。
+struct InstallChoices: Sendable {
+    let skills: [FoundSkill]
+    let duplicates: Set<String>
+    private(set) var chosen: [String: String] = [:]
+
+    init(_ found: [FoundSkill]) {
+        var seen = Set<String>()
+        skills = found.filter { seen.insert($0.id).inserted }
+        let groups = Dictionary(grouping: skills, by: \.name)
+        duplicates = Set(groups.compactMap { $1.count > 1 ? $0 : nil })
+        for skill in skills where !duplicates.contains(skill.name) { chosen[skill.name] = skill.id }
+    }
+
+    var selected: [FoundSkill] { skills.filter(contains) }
+    func contains(_ skill: FoundSkill) -> Bool { chosen[skill.name] == skill.id }
+    mutating func toggle(_ skill: FoundSkill) {
+        chosen[skill.name] = contains(skill) ? nil : skill.id
+    }
+}
+
+struct InstallSelection: Equatable, Sendable {
+    let skills: [FoundSkill]
+    let harnesses: [String]
+    let project: Project?
+    let source: String
+    let commit: String?
+    let origins: [String: SkillOrigin]
+
+    init?(skills: [FoundSkill], harnesses: [String], target: UUID?, project: Project?,
+          source: String, commit: String?, origins: [String: SkillOrigin]) {
+        guard !skills.isEmpty, !harnesses.isEmpty, target == project?.id,
+              origins.isEmpty || target == nil else { return nil }
+        self.skills = skills
+        self.harnesses = harnesses
+        self.project = project
+        self.source = source
+        self.commit = commit
+        self.origins = origins
+    }
+
+    func plan(with ops: Operations) -> Plan {
+        if let project {
+            return project.withAccess { path, _ in
+                var current = project
+                current.path = path
+                return ops.planProjectAdd(skills, project: current, harnesses: harnesses, source: source, commit: commit)
+            }.made(with: ops)
+        }
+        return ops.planAdd(skills, harnesses: harnesses, source: source, commit: commit, origins: origins).made(with: ops)
     }
 }

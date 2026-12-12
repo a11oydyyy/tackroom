@@ -706,17 +706,81 @@ extension SkillRowView: Equatable {
     }
 }
 
-/// The agents a skill is on, overlapping at rest. They spread apart only when
-/// the pointer comes near them and slows down there: passing over the row, or
-/// across the icons on the way somewhere else, moves nothing. Resting on one
-/// icon lights it and greys the others, and a click opens that agent's page
-/// with this skill selected.
+/// 同一行最多四個圖示。超過時留一格給可直接跳轉的選單。
 struct RowAgentStack: View {
     @Environment(AppModel.self) private var model
     let skill: String
     let ids: [String]
     let rowHovering: Bool
     var select: () -> Void = {}
+
+    static func visibleCount(_ count: Int, width: CGFloat) -> Int {
+        let capacity = width < 350 ? 3 : 4
+        return count <= capacity ? count : capacity - 1
+    }
+
+    var body: some View {
+        let count = Self.visibleCount(ids.count, width: model.listColumnWidth)
+        let more = ids.dropFirst(count)
+        HStack(spacing: 5) {
+            RowAgentIcons(skill: skill, ids: ids.prefix(count), rowHovering: rowHovering,
+                          hasMenu: !more.isEmpty, select: select)
+            if !more.isEmpty {
+                Menu {
+                    ForEach(more, id: \.self) { id in
+                        if let agent = model.adapter(id) {
+                            Button(agent.name) { Self.open(id, skill: skill, model: model) }
+                        }
+                    }
+                } label: {
+                    Text("+\(more.count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.horizontal, 5)
+                        .frame(height: 17)
+                        .background(Capsule().fill(Theme.soft))
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .hoverWash(Capsule())
+                .accessibilityLabel(L("另外 \(more.count) 個 agent"))
+            }
+        }
+        .fixedSize()
+    }
+
+    /// Opens the agent's page, keeping this skill selected when it is listed there.
+    static func open(_ id: String, skill: String, model: AppModel) {
+        let page = SidebarItem.agent(id)
+        // The agent's whole list: no search or filter carried over from this page.
+        model.recordInteraction()
+        model.searchText = ""
+        model.listFilter = .all
+        model.manageFilter = .all
+        model.selectedSkills = []
+        model.selectedDoc = nil
+        // A skill kept only in a project isn't on the agent's (global) page.
+        let listed = model.groups(for: page, search: false).contains { $0.name == skill }
+        model.reveal = listed ? (skill, page) : nil
+        model.selection = page
+        // Every window shows the new page; each list scrolls before this clears.
+        if listed {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if model.reveal?.name == skill { model.reveal = nil }
+            }
+        }
+    }
+}
+
+private struct RowAgentIcons: View {
+    @Environment(AppModel.self) private var model
+    let skill: String
+    let ids: ArraySlice<String>
+    let rowHovering: Bool
+    let hasMenu: Bool
+    let select: () -> Void
     @State private var spread = false
     @State private var lit: String?
     /// The icon under the pointer, while there is one.
@@ -761,6 +825,8 @@ struct RowAgentStack: View {
         // Laid out as at rest; spreading slides each icon left by offset, so every
         // icon can move on its own spring and the row around them never reflows.
         let extra = isSpread ? spreadExtra : 0
+        // 右側有選單時，圖示的感應區不可蓋住 +N。
+        let trailing = hasMenu ? 0 : Self.reach.width
         HStack(spacing: Self.restSpacing) {
             ForEach(Array(ids.enumerated()), id: \.element) { index, id in
                 if let a = model.adapter(id) {
@@ -783,7 +849,7 @@ struct RowAgentStack: View {
         // The area that counts as near: a little around the icons, taking no room.
         // One hover and one click for the whole stack (not one per icon), so a
         // row in a scrolling list carries few pointer regions.
-        .padding(.leading, Self.reach.width + extra).padding(.trailing, Self.reach.width)
+        .padding(.leading, Self.reach.width + extra).padding(.trailing, trailing)
         .padding(.vertical, Self.reach.height)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
@@ -800,25 +866,21 @@ struct RowAgentStack: View {
         .gesture(SpatialTapGesture().onEnded { tap in
             // ⌘ and ⇧ clicks pick rows, as anywhere else on the row.
             if let id = icon(at: tap.location), NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) {
-                Self.open(id, skill: skill, model: model)
+                RowAgentStack.open(id, skill: skill, model: model)
             } else {
                 select()
             }
         }, including: isSpread ? .all : .none)
-        .padding(.leading, -(Self.reach.width + extra)).padding(.trailing, -Self.reach.width)
+        .padding(.leading, -(Self.reach.width + extra)).padding(.trailing, -trailing)
         .padding(.vertical, -Self.reach.height)
         .animation(Theme.hoverFade, value: shown)
+        .onChange(of: ids) { reset() }
         .onChange(of: rowHovering) { _, now in if !now { reset() } }
         .onDisappear { reset() }
     }
 
-    /// Apart by 3 pt, but never more than 20 pt wider than at rest, so many
-    /// agents in a narrow list still fit beside the row's status.
-    private var spreadSpacing: CGFloat {
-        ids.count < 2 ? 3 : min(3, Self.restSpacing + 20 / CGFloat(ids.count - 1))
-    }
-
-    static let restSpacing: CGFloat = -4
+    static let restSpacing: CGFloat = 3
+    private let spreadSpacing: CGFloat = 6
 
     /// How much further left the first icon sits once they are apart.
     private var spreadExtra: CGFloat {
@@ -846,7 +908,10 @@ struct RowAgentStack: View {
             do { try await Task.sleep(for: Self.spreadDelay) } catch { return }
             spread = true
             // The pointer may already rest on an icon: no move will tell us.
-            if let point = lastPoint { aim(at: icon(at: point)) }
+            if var point = lastPoint {
+                point.x += spreadExtra
+                aim(at: icon(at: point))
+            }
         }
     }
 
@@ -887,28 +952,6 @@ struct RowAgentStack: View {
             aiming = Task { @MainActor in
                 do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                 if over == nil { lit = nil }
-            }
-        }
-    }
-
-    /// Opens the agent's page, keeping this skill selected when it is listed there.
-    static func open(_ id: String, skill: String, model: AppModel) {
-        let page = SidebarItem.agent(id)
-        // The agent's whole list: no search or filter carried over from this page.
-        model.recordInteraction()
-        model.searchText = ""
-        model.listFilter = .all
-        model.manageFilter = .all
-        model.selectedSkills = []
-        model.selectedDoc = nil
-        // A skill kept only in a project isn't on the agent's (global) page.
-        let listed = model.groups(for: page, search: false).contains { $0.name == skill }
-        model.reveal = listed ? (skill, page) : nil
-        model.selection = page
-        // Every window shows the new page; each list scrolls before this clears.
-        if listed {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                if model.reveal?.name == skill { model.reveal = nil }
             }
         }
     }

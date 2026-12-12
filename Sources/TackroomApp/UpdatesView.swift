@@ -37,12 +37,14 @@ struct ListColumn<Content: View, Footer: View>: View {
 struct GroupHeader: View {
     let title: String
     let n: Int
+    var trailing: AnyView? = nil
 
     var body: some View {
         HStack(alignment: .lastTextBaseline, spacing: 6) {
             Text(title).fontWeight(.semibold)
             Text("\(n)").monospacedDigit()
             Spacer()
+            if let trailing { trailing }
         }
         .font(.system(size: 11))
         .foregroundStyle(Theme.ink3)
@@ -136,13 +138,23 @@ struct UpdatesView: View {
         return L("沒有新版本。")
     }
 
+    private var batchButton: some View {
+        Button(L("全部更新…")) {
+            model.proposeUpdateBatch()
+        }
+        .buttonStyle(HoverTint(radius: 12, base: Theme.soft, hPad: 9, height: 24))
+        .foregroundStyle(Theme.ink)
+        .controlHint(L("一次審閱並套用可批次更新的項目。"), wash: false)
+        .disabled(model.isWriting || model.proposal != nil || model.updateBatch != nil)
+    }
+
     var body: some View {
         let current = model.currentUpdate
         let rows = model.updateRows
         HStack(spacing: 0) {
             ListColumn(strong: L("更新"), rest: listSummary) {
                 if !rows.isEmpty {
-                    GroupHeader(title: L("待審"), n: rows.count)
+                    GroupHeader(title: L("待審"), n: rows.count, trailing: rows.count >= 2 ? AnyView(batchButton) : nil)
                     ForEach(rows) { u in
                         let sev = model.severity(of: u)
                         let tint = sev == .high ? Theme.red : model.tagStyle(for: u.name).color
@@ -201,6 +213,8 @@ struct UpdatesView: View {
                     } else {
                         EmptyDetail(title: L("檢查中…"))
                     }
+                } else if model.updateSelectionPinned, model.updateSelection != nil {
+                    EmptyDetail(title: L("這個更新已不在待審清單。"))
                 } else if model.isCheckingUpdates {
                     EmptyDetail(title: L("檢查中…"))
                 } else if !model.updateFailures.isEmpty {
@@ -211,6 +225,12 @@ struct UpdatesView: View {
                                 hint: L("已套用、略過或固定的版本，皆記錄於「紀錄」。"),
                                 action: (L("開啟紀錄"), { model.selection = .activity }))
                 }
+            }
+        }
+        .task(id: rows.count >= 2) {
+            if Paths.isIsolatedStandInHome(model.home), UserDefaults.standard.bool(forKey: "showUpdateBatch"),
+               !model.openedUpdateBatchForScreenCheck, model.proposeUpdateBatch() {
+                model.openedUpdateBatchForScreenCheck = true
             }
         }
     }

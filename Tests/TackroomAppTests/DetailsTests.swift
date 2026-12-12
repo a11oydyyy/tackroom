@@ -2,6 +2,18 @@ import Foundation
 import Testing
 @testable import TackroomApp
 
+@MainActor
+struct RowAgentStackTests {
+    @Test func reservesSpaceForOverflowOnlyWhenNeeded() {
+        for count in 0...20 {
+            let narrow = RowAgentStack.visibleCount(count, width: 300)
+            let normal = RowAgentStack.visibleCount(count, width: 392)
+            #expect(narrow == (count <= 3 ? count : 2))
+            #expect(normal == (count <= 4 ? count : 3))
+        }
+    }
+}
+
 struct ReceiptAgeTests {
     @Test func newForAWeekWornAtAYear() {
         #expect(ReceiptAge.wear(days: 0) == 0)

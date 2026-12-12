@@ -138,7 +138,7 @@ final class FolderWatcher {
             release: { pointer in Unmanaged<Subscription>.fromOpaque(pointer!).release() }, copyDescription: nil)
         let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
             | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer
-        let since = since ?? FSEventsGetCurrentEventId()
+        let startEvent = since ?? FSEventsGetCurrentEventId()
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let sub = Unmanaged<Subscription>.fromOpaque(info).takeUnretainedValue()
@@ -154,7 +154,7 @@ final class FolderWatcher {
             }
         }
         let newStream = withExtendedLifetime(subscription) {
-            FSEventStreamCreate(nil, callback, &context, Array(next.anchors) as CFArray, since, 0.5,
+            FSEventStreamCreate(nil, callback, &context, Array(next.anchors) as CFArray, startEvent, 0.5,
                                 FSEventStreamCreateFlags(flags))
         }
         guard let stream = newStream else { return false }
@@ -177,6 +177,7 @@ final class FolderWatcher {
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
         self.stream = nil
+        needsCatchUp = false
         locations = Locations()
     }
 

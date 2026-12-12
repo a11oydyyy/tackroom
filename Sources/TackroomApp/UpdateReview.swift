@@ -241,7 +241,8 @@ struct UpdateReview: View {
                         .foregroundStyle(color(f.severity))
                         .frame(width: 36, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(f.text).font(.system(size: 12.5)).lineLimit(1)
+                        Text(f.text).font(.system(size: 12.5)).lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
                         let why = Words.riskWhy(f.text)
                         if !why.isEmpty {
                             Text(why).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
@@ -251,7 +252,8 @@ struct UpdateReview: View {
                     Spacer(minLength: 4)
                     if let line = f.line {
                         Text(line).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink3)
-                            .lineLimit(1).truncationMode(.tail).frame(maxWidth: 180, alignment: .trailing)
+                            .lineLimit(1).truncationMode(.tail)
+                            .frame(minWidth: 64, maxWidth: 180, alignment: .trailing)
                             .hint(line)
                     }
                 }
@@ -267,11 +269,12 @@ struct UpdateReview: View {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(Theme.amber).padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(head).font(.system(size: 12.5, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(text).font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
+        .padding(.vertical, 12).padding(.horizontal, 16)
         .card()
         .padding(.top, 14)
     }
@@ -312,28 +315,33 @@ struct UpdateReview: View {
         let subject = Self.slipSubject(name: update.name, project: update.project?.name, agentCount: entry?.harnesses.count ?? 0)
         let stub = VStack(spacing: 3) {
             Text(L("目前")).font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
-            Text(update.fromCommit ?? L("本機版")).font(Typeface.data(15)).foregroundStyle(Theme.ink)
+            Text(update.fromCommit.map(Words.shortCommit) ?? L("本機版"))
+                .font(Typeface.data(15)).foregroundStyle(Theme.ink)
+                .hint(update.fromCommit)
             if let note {
                 Text(note).font(Typeface.data(10.5)).foregroundStyle(edited || unknownBase ? Theme.amber : Theme.ink3)
             }
             Text("↓").font(Typeface.data(12)).foregroundStyle(Theme.ink3).padding(.vertical, 2).accessibilityHidden(true)
             Text(L("新版本")).font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
-            Text(update.toCommit).font(Typeface.data(15)).foregroundStyle(Theme.ink)
+            Text(Words.shortCommit(update.toCommit)).font(Typeface.data(15)).foregroundStyle(Theme.ink)
+                .hint(update.toCommit)
         }
         .lineLimit(1).minimumScaleFactor(0.8)
         .multilineTextAlignment(.center)
-        .frame(width: 120)
-        .padding(.vertical, 16)
+        .frame(width: 72)
+        .padding(EdgeInsets(top: 22, leading: 24, bottom: 22, trailing: 16))
         let main = VStack(alignment: .leading, spacing: 8) {
             Text(headline(high: high, medium: medium))
-                .font(Typeface.name(22)).tracking(-0.2)
+                .font(Typeface.name(20)).tracking(-0.2)
                 .fixedSize(horizontal: false, vertical: true)
                 .hint(unknownBase || !high.isEmpty ? nil : lead(high: high, medium: medium))
             VStack(spacing: 0) {
-                LeaderRow(item: LeaderItem(key: subject.key, value: subject.value))
-                LeaderRow(item: LeaderItem(key: unknownBase ? L("不同的檔案") : L("作者修改的檔案"), value: "\(changes.count)"))
+                LeaderRow(item: LeaderItem(key: subject.key, value: subject.value, keepsValue: true))
+                LeaderRow(item: LeaderItem(key: unknownBase ? L("不同的檔案") : L("作者修改的檔案"),
+                                           value: "\(changes.count)", keepsValue: true))
                 LeaderRow(item: LeaderItem(key: L("高風險 / 需留意"), value: "\(high.count) / \(medium.count)",
-                                           tone: !high.isEmpty ? Theme.red : !medium.isEmpty ? Theme.amber : Theme.ink))
+                                           tone: !high.isEmpty ? Theme.red : !medium.isEmpty ? Theme.amber : Theme.ink,
+                                           keepsValue: true))
             }
             if isReady && findings.isEmpty {
                 HStack(spacing: 6) {
@@ -344,7 +352,7 @@ struct UpdateReview: View {
                 .padding(.top, 2)
             }
         }
-        .padding(EdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18))
+        .padding(EdgeInsets(top: 22, leading: 16, bottom: 22, trailing: 20))
         .frame(maxWidth: .infinity, alignment: .leading)
         return HStack(alignment: .center, spacing: 0) {
             stub
@@ -443,7 +451,7 @@ struct DiffCard: View {
                     if change.isUnanalysed {
                         Text(L("未分析")).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Theme.amber)
                     }
-                    Text(kind).font(.system(size: 10.5, weight: .semibold))
+                    Text(Self.kind(change)).font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(change.severity == .high ? Theme.red : Theme.ink2)
                         .padding(.horizontal, 6).frame(height: 19)
                         .background(RoundedRectangle(cornerRadius: 6).fill((change.severity == .high ? Theme.red : Theme.ink2).opacity(0.11)))
@@ -477,7 +485,7 @@ struct DiffCard: View {
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.ink2)
             .frame(height: 26)
             Theme.line.frame(height: 0.5)
-            ForEach(Array(Self.rows(visible(lines)).enumerated()), id: \.offset) { _, row in
+            ForEach(Array(Self.rows(lines).enumerated()), id: \.offset) { _, row in
                 if let row {
                     HStack(alignment: .top, spacing: 0) {
                         cell(row.0, removed: true)
@@ -498,7 +506,7 @@ struct DiffCard: View {
         let changed = line.map { $0.kind != .same } ?? false
         let tint = removed ? Theme.red : Theme.green
         return HStack(alignment: .top, spacing: 8) {
-            Text(line.map { "\((removed ? $0.oldNumber : $0.newNumber) ?? 0)" } ?? "")
+            Text((removed ? line?.oldNumber : line?.newNumber).map(String.init) ?? "")
                 .foregroundStyle(Theme.ink3).frame(width: 24, alignment: .trailing)
             Text(line?.text ?? "").fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -508,9 +516,9 @@ struct DiffCard: View {
         .background(changed ? tint.opacity(removed ? 0.08 : 0.09) : (line == nil ? Theme.ink3.opacity(0.04) : .clear))
     }
 
-    /// Pairs lines into (left, right) rows: same lines on both sides, a run
-    /// of removed lines next to the run of added lines that follows it.
-    static func rows(_ items: [LineDiff?]) -> [(LineDiff?, LineDiff?)?] {
+    /// Pairs lines into (left, right) rows: same lines on both sides, the
+    /// removed lines of a changed run next to its added lines.
+    static func rows(_ lines: [LineDiff], context: Int = 2) -> [(LineDiff?, LineDiff?)?] {
         var out: [(LineDiff?, LineDiff?)?] = []
         var removed: [LineDiff] = [], added: [LineDiff] = []
         func flush() {
@@ -519,38 +527,40 @@ struct DiffCard: View {
             }
             removed = []; added = []
         }
-        for item in items {
-            guard let line = item else { flush(); out.append(nil); continue }
-            switch line.kind {
-            case .removed: if !added.isEmpty { flush() }; removed.append(line)
-            case .added: added.append(line)
-            case .same: flush(); out.append((line, line))
+        var next = 0
+        for index in lines.indices where lines[index].kind != .same {
+            let start = max(index - context, 0)
+            if next > 0, start > next { flush(); out.append(nil) }
+            next = max(next, start)
+            while next < min(index + context + 1, lines.count) {
+                let line = lines[next]
+                switch line.kind {
+                case .removed: removed.append(line)
+                case .added: added.append(line)
+                case .same: flush(); out.append((line, line))
+                }
+                next += 1
             }
         }
         flush()
         return out
     }
 
-    private var kind: String {
+    static func summary(_ change: FileChange) -> String {
+        guard let lines = change.lines else { return kind(change) }
+        switch change.kind {
+        case .added: return L("新增檔案 · \(lines.count) 行")
+        case .removed: return L("刪除檔案 · \(lines.count) 行")
+        case .modified: return L("改了 \(ProseDiff.hunks(lines)) 處")
+        }
+    }
+
+    private static func kind(_ change: FileChange) -> String {
         switch change.kind {
         case .added: return L("新檔案")
         case .removed: return L("刪除")
         case .modified: return L("修改")
         }
-    }
-
-    /// Changed lines with two lines of context; nil marks a gap.
-    private func visible(_ lines: [LineDiff]) -> [LineDiff?] {
-        let changed = Set(lines.indices.filter { lines[$0].kind != .same })
-        var keep = Set<Int>()
-        for c in changed { for d in -2...2 where lines.indices.contains(c + d) { keep.insert(c + d) } }
-        var out: [LineDiff?] = []
-        var last = -1
-        for i in lines.indices where keep.contains(i) {
-            if last >= 0 && i > last + 1 { out.append(nil) }
-            out.append(lines[i]); last = i
-        }
-        return out
     }
 }
 
@@ -580,7 +590,6 @@ struct ProseDiff: View {
 
     var body: some View {
         let reading = ["md", "markdown", "txt", ""].contains((change.path as NSString).pathExtension.lowercased())
-        let lines = change.lines.map(Self.prose) ?? []
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(change.path).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
@@ -588,7 +597,7 @@ struct ProseDiff: View {
                     Text(L("未分析")).foregroundStyle(Theme.amber)
                 }
                 Spacer(minLength: 8)
-                Text(summary).foregroundStyle(change.severity == .high ? Theme.red : Theme.ink3)
+                Text(DiffCard.summary(change)).foregroundStyle(change.severity == .high ? Theme.red : Theme.ink3)
                 if change.lines != nil {
                     Button(sideBySide ? L("收起對照") : L("逐行對照")) { withAnimation(Theme.ease) { sideBySide.toggle() } }
                         .buttonStyle(HoverTint(radius: 12, base: Theme.soft, hPad: 10, height: 24))
@@ -603,7 +612,8 @@ struct ProseDiff: View {
             if sideBySide {
                 DiffCard(change: change, left: left, right: right)
                     .transition(Motion.rise(-4))
-            } else if change.kind == .modified, change.lines != nil, !change.isInIgnoredPath {
+            } else if change.kind == .modified, let raw = change.lines, !change.isInIgnoredPath {
+                let lines = Self.prose(raw)
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         if let line {
@@ -626,16 +636,6 @@ struct ProseDiff: View {
             } else if change.lines == nil {
                 Text(L("二進位檔或檔案過大，無法顯示")).font(Typeface.aux).foregroundStyle(Theme.ink3)
             }
-        }
-    }
-
-    /// 「改了 2 處」, 「新增檔案 · 12 行」, 「刪除檔案 · 8 行」.
-    private var summary: String {
-        let count = change.lines?.count ?? 0
-        switch change.kind {
-        case .added: return L("新增檔案 · \(count) 行")
-        case .removed: return L("刪除檔案 · \(count) 行")
-        case .modified: return change.lines.map { L("改了 \(Self.hunks($0)) 處") } ?? L("修改")
         }
     }
 
@@ -671,41 +671,20 @@ struct ProseDiff: View {
     /// A removed line followed by an added one is read as one line edited in
     /// place: only the words that differ are marked.
     static func prose(_ lines: [LineDiff]) -> [ProseLine?] {
-        func context(_ l: LineDiff) -> ProseLine? {
-            l.text.trimmingCharacters(in: .whitespaces).isEmpty ? nil
-                : ProseLine(number: l.newNumber ?? 0, pieces: [.init(text: l.text, mark: .same)], context: true)
-        }
         var out: [ProseLine?] = []
-        /// The last source line printed (or skipped as blank context).
-        var printedThrough = -1
-        var i = 0
-        while i < lines.count {
-            guard lines[i].kind != .same else { i += 1; continue }
-            let start = i
-            var removed: [LineDiff] = [], added: [LineDiff] = []
-            while i < lines.count, lines[i].kind != .same {
-                if lines[i].kind == .removed { removed.append(lines[i]) } else { added.append(lines[i]) }
-                i += 1
-            }
-            let first = start > 0 ? start - 1 : start
-            if printedThrough >= 0, first > printedThrough + 1 { out.append(nil) }
-            if start > 0, start - 1 > printedThrough, let c = context(lines[start - 1]) { out.append(c) }
-            for k in 0..<max(removed.count, added.count) {
-                let old = k < removed.count ? removed[k] : nil, new = k < added.count ? added[k] : nil
-                let number = new?.newNumber ?? old?.oldNumber ?? 0
-                if let old, let new {
+        for row in DiffCard.rows(lines, context: 1) {
+            guard let (old, new) = row else { out.append(nil); continue }
+            let number = new?.newNumber ?? old?.oldNumber ?? 0
+            if let old, let new {
+                if old.kind == .same {
+                    guard !old.text.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+                    out.append(ProseLine(number: number, pieces: [.init(text: old.text, mark: .same)], context: true))
+                } else {
                     out.append(ProseLine(number: number, pieces: words(old.text, new.text), context: false))
-                } else if let old {
-                    out.append(ProseLine(number: number, pieces: [.init(text: old.text, mark: .deleted)], context: false))
-                } else if let new {
-                    out.append(ProseLine(number: number, pieces: [.init(text: new.text, mark: .inserted)], context: false))
                 }
-            }
-            printedThrough = i - 1
-            // The line after, unless it is also the line before the next change.
-            if i < lines.count, lines[i].kind == .same {
-                if let c = context(lines[i]) { out.append(c) }
-                printedThrough = i
+            } else if let line = old ?? new {
+                let piece = ProseLine.Piece(text: line.text, mark: old == nil ? .inserted : .deleted)
+                out.append(ProseLine(number: number, pieces: [piece], context: false))
             }
         }
         return out
