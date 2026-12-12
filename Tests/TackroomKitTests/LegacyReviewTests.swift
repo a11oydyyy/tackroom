@@ -59,6 +59,31 @@ import Testing
         #expect(mode == 0o755)
     }
 
+    @Test func comparisonUsesOnlyActiveCopiesAndTheirActualAgents() throws {
+        let box = try Sandbox()
+        let root = try #require(DefaultAdapters.claudeCode.globalRoots.first)
+        func placement(_ folder: String, _ agent: String, _ state: LoadState) throws -> Placement {
+            let path = try box.skill(folder, "tk-compare", description: folder)
+            let copy = try #require(Scanner.readEntry(path, name: "tk-compare", acceptFlatMarkdown: false))
+            return Placement(harnessID: agent, copy: copy, root: root, rootPath: box.path(folder), state: state)
+        }
+        let left = try placement("one", "claude-code", .loaded)
+        let right = try placement("two", "codex", .loaded)
+        var cursor = left
+        cursor.harnessID = "cursor"
+        var hidden = right
+        hidden.harnessID = "cursor"
+        hidden.state = .shadowed(byEntry: left.copy.entryPath)
+        let disabled = try placement("ignored", "disabled", .disabledInConfig)
+        let group = try #require(Overview.groups(placements: [disabled, hidden, cursor, left, right],
+                                                 harnessOrder: ["disabled", "claude-code", "codex", "cursor"]).first)
+        let pair = try #require(group.differingPair)
+        #expect(pair.left.copy.resolvedPath == left.copy.resolvedPath)
+        #expect(pair.right.copy.resolvedPath == right.copy.resolvedPath)
+        #expect(pair.left.harnessIDs == ["claude-code", "cursor"])
+        #expect(pair.right.harnessIDs == ["codex"])
+    }
+
     @Test func twoProjectsWithTheirOwnVersionsAreNotAConflict() throws {
         let box = try Sandbox()
         let adapters = [box.adapt(DefaultAdapters.claudeCode)]
@@ -69,11 +94,15 @@ import Testing
             .flatMap(\.placements).filter { $0.scope == .project }
         let group = try #require(Overview.groups(placements: placements, harnessOrder: ["claude-code"]).first)
         #expect(!group.issues.contains(.versionsDiffer))
+        #expect(group.differingPair == nil)
 
         // A global copy that differs from a project's own one still counts.
         try box.skill(".claude/skills", "tk-each", description: "global")
         let withGlobal = Inventory.scan(adapters: adapters).flatMap(\.placements) + placements
         let mixed = try #require(Overview.groups(placements: withGlobal, harnessOrder: ["claude-code"]).first)
         #expect(mixed.issues.contains(.versionsDiffer))
+        let pair = try #require(mixed.differingPair)
+        #expect(pair.left.copy.description == "global")
+        #expect(["one", "two"].contains(pair.right.copy.description))
     }
 }

@@ -5,10 +5,9 @@ import TackroomKit
 /// agent's own folder), and the agent command line.
 struct SettingsView: View {
     @ObservedObject var updates: AppUpdates
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        @Bindable var model = model
         Form {
             Section("一般") {
                 LanguagePicker()
@@ -125,7 +124,7 @@ struct AppearancePicker: View {
         Picker("外觀", selection: $appearance) {
             ForEach(Appearance.choices, id: \.key) { Text($0.title).tag($0.key) }
         }
-        .onChange(of: appearance) { Appearance.apply(appearance) }
+        .whenChanged(of: appearance) { Appearance.apply(appearance) }
     }
 }
 
@@ -139,7 +138,7 @@ struct LanguagePicker: View {
         Picker("語言", selection: $chosen) {
             ForEach(AppLanguage.choices, id: \.code) { Text($0.name).tag($0.code) }
         }
-        .onChange(of: chosen) { AppLanguage.chosen = chosen }
+        .whenChanged(of: chosen) { AppLanguage.chosen = chosen }
         if chosen != atLaunch {
             HStack {
                 Text("重新開啟 Tackroom 後套用。").font(.caption).foregroundStyle(.secondary)
@@ -175,7 +174,7 @@ struct AppearanceMenu: View {
 /// One agent: the folders it reads, and its own global folder, which can be
 /// moved when the agent keeps its skills somewhere else.
 struct AgentFolderRow: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let adapter: HarnessAdapter
     @State private var picking = false
     @State private var showAll = false

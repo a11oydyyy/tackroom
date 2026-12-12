@@ -51,6 +51,17 @@ public struct SkillGroup: Sendable, Hashable, Identifiable {
     public var needsAttention: Bool { !issues.isEmpty }
     public var hasProjectCopy: Bool { placements.contains { $0.scope == .project } }
 
+    public struct ComparedCopy: Sendable {
+        public let copy: SkillCopy
+        public let harnessIDs: Set<String>
+    }
+
+    /// The same active copies that caused the warning, in display order.
+    public var differingPair: (left: ComparedCopy, right: ComparedCopy)? {
+        guard issues.contains(.versionsDiffer) else { return nil }
+        return versionPair(in: placements)
+    }
+
     /// Distinct copies on disk (one folder may be seen by several agents).
     public var distinctCopies: [SkillCopy] {
         var seen: Set<String> = []
@@ -81,6 +92,41 @@ private func underlyingCopy(_ copy: SkillCopy, flat: [String: SkillCopy]) -> Ski
     return flat[resolved] ?? copy
 }
 
+// Compare global copies first, then each project with the global copies.
+// A shadowed entry must never become a proposed replacement or a column label.
+private func versionPair(in placements: [Placement]) -> (SkillGroup.ComparedCopy, SkillGroup.ComparedCopy)? {
+    let active = placements.filter { $0.state.isActive && !$0.isHarnessOwned }
+    guard active.count > 1 else { return nil }
+    let flat = flatDocuments(in: placements)
+    func pair(_ candidates: [Placement]) -> (SkillGroup.ComparedCopy, SkillGroup.ComparedCopy)? {
+        guard candidates.count > 1 else { return nil }
+        let copies = candidates.compactMap { p -> (copy: SkillCopy, id: String)? in
+            let copy = underlyingCopy(p.copy, flat: flat)
+            guard copy.contentHash != nil, copy.resolvedPath != nil, !copy.isBrokenLink else { return nil }
+            return (copy, p.harnessID)
+        }
+        guard let a = copies.first, let b = copies.first(where: { $0.copy.contentHash != a.copy.contentHash }) else { return nil }
+        func side(_ copy: SkillCopy) -> SkillGroup.ComparedCopy {
+            let ids = copies.compactMap { $0.copy.contentHash == copy.contentHash ? $0.id : nil }
+            return .init(copy: copy, harnessIDs: Set(ids))
+        }
+        return (side(a.copy), side(b.copy))
+    }
+    let globals = active.filter { $0.projectID == nil }
+    if let conflict = pair(globals) { return conflict }
+    guard globals.count != active.count else { return nil }
+    var projects: [UUID: [Placement]] = [:]
+    for p in active {
+        if let id = p.projectID { projects[id, default: []].append(p) }
+    }
+    // Prefer the first project in scan order, independent of dictionary iteration.
+    for p in active {
+        guard let id = p.projectID, let local = projects.removeValue(forKey: id) else { continue }
+        if let conflict = pair(globals + local) { return conflict }
+    }
+    return nil
+}
+
 public enum Overview {
     public static func groups(from results: [HarnessResult]) -> [SkillGroup] {
         groups(placements: results.flatMap(\.placements), harnessOrder: results.map(\.adapter.id))
@@ -104,19 +150,7 @@ public enum Overview {
             for h in Set(sorted.filter { $0.state == .loadedDuplicate }.map(\.harnessID)).sorted() {
                 issues.append(.duplicate(harnessID: h))
             }
-            let flat = flatDocuments(in: sorted)
-            // Copies are compared where they meet: the global folders, and each
-            // project with the global folders. Two projects each keeping their
-            // own version is not a conflict.
-            let active = sorted.filter { $0.state.isActive && !$0.isHarnessOwned }
-            func differ(_ ps: [Placement]) -> Bool {
-                Set(ps.compactMap { underlyingCopy($0.copy, flat: flat).contentHash }).count > 1
-            }
-            let globals = active.filter { $0.projectID == nil }
-            let projects = Set(active.compactMap(\.projectID))
-            if differ(globals) || projects.contains(where: { id in differ(globals + active.filter { $0.projectID == id }) }) {
-                issues.append(.versionsDiffer)
-            }
+            if versionPair(in: sorted) != nil { issues.append(.versionsDiffer) }
             if let problem = sorted.first(where: { $0.copy.problem != nil && !$0.copy.isBrokenLink })?.copy.problem {
                 issues.append(.problem(problem))
             }

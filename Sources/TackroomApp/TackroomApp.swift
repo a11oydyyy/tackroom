@@ -32,7 +32,7 @@ private enum TackroomEntry {
 
 struct TackroomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel()
+    @StateObject private var model = AppModel()
     @StateObject private var updates = AppUpdates()
 
     var body: some Scene {
@@ -102,7 +102,7 @@ struct TackroomApp: App {
 
         Settings {
             SettingsView(updates: updates)
-                .environment(model)
+                .environmentObject(model)
                 .environment(\.locale, AppLanguage.locale)
         }
     }
@@ -114,7 +114,7 @@ private struct MainWindowContent: View {
 
     var body: some View {
         ContentView()
-            .environment(model)
+            .environmentObject(model)
             .environment(\.locale, AppLanguage.locale)
             .frame(minWidth: 900, minHeight: 540)
             .background(WindowHook())

@@ -129,7 +129,6 @@
 "查看更新" = "View Update";
 "無法判定本機版本對應的上游版本，因此無法區分差異來自本機修改或作者更新。" = "The upstream version the local copy is based on cannot be determined, so differences cannot be attributed to local edits or author updates.";
 "各 agent 使用的版本不同" = "Agents use different versions";
-"%@ 各有一份，內容不一致。" = "%@ each have a copy, and the contents differ.";
 "Tackroom 逐一比對各份的所有檔案後發現內容不同，其中可能有較舊的版本。若為刻意保留，可選擇「忽略」。" = "Tackroom compared every file in each copy and found differences; one of them may be an older version. If this is intentional, choose “Ignore”.";
 "在 Tackroom 外部被修改" = "Changed outside Tackroom";
 "只有空格或換行不同。" = "Only spaces or line breaks differ.";
@@ -747,7 +746,8 @@
 "貼上 GitHub 網址，或將資料夾、.zip 拖入視窗。安裝前會先顯示內容與風險。" = "Paste a GitHub URL, or drag a folder or .zip into the window. You see the contents and risks before installing.";
 "這幾份內容不同，Tackroom 不會自動選擇。請先並排比較。" = "These copies differ, and Tackroom won't pick one for you. Compare them side by side first.";
 "這是符號連結（symlink），但其目標位置不存在。移除的只是這個捷徑，之後可在紀錄裡恢復。" = "This is a symbolic link (symlink) whose target no longer exists. Only the link is removed, and it can be put back from History.";
-"統一使用 %@ 的版本…" = "Use the %@ Version Everywhere…";
+"採用左側版本…" = "Use Left Version…";
+"採用右側版本…" = "Use Right Version…";
 "Tackroom 診斷資料.txt" = "Tackroom Diagnostics.txt";
 "以下內容只有數量與資料夾位置，不含 skill 名稱、檔案內容或金鑰。確認後可以把這個檔案附在問題回報裡。" = "This file holds only counts and folder locations: no skill names, file contents or secrets. After checking it, you can attach it to a bug report.";
 "保持原樣：%@" = "Left as it is: %@";

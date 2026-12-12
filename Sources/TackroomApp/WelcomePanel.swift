@@ -4,7 +4,7 @@ import TackroomKit
 /// First launch: where things stand and three ways in, in the detail pane
 /// (no pop-up). Closes for good once a way is picked or it is dismissed.
 struct WelcomePanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         let groups = model.groups(for: .overview, search: false).filter { !$0.isHarnessOwned }

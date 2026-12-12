@@ -10,7 +10,7 @@ enum MCPWritable {
 // MARK: - Agent card on the detail page
 
 struct MCPAgentCard: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let group: MCPGroup
     @Binding var wishes: [String: MCPWish]
     let preview: () -> Void
@@ -133,7 +133,7 @@ struct MCPAgentCard: View {
 // MARK: - Change preview
 
 struct MCPPreviewSheet: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let plan: Plan
     private var secrets: [String] { plan.mcpKeyNames ?? [] }
     private var launches: [MCPKeychainPreview] { plan.mcpKeychainPreviews ?? [] }
@@ -243,7 +243,7 @@ struct MCPPreviewSheet: View {
 // MARK: - New MCP sheet
 
 struct MCPAddSheet: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let close: () -> Void
     @State private var pasted = ""
     @State private var name = ""
@@ -308,7 +308,7 @@ struct MCPAddSheet: View {
         .padding(24)
         .frame(width: 620)
         .planSheetSurface(Theme.win)
-        .onChange(of: pasted) { parse() }
+        .whenChanged(of: pasted) { parse() }
     }
 
     private func parsedCard(_ draft: MCPDraft) -> some View {

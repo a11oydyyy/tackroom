@@ -101,11 +101,11 @@ import TackroomKit
                 let mark = d.string(forKey: "tourMark")
                 later(0.5) {
                     let page = model.selection ?? .overview
-                    if mark == "open" { FrameMeter.shared.mark() }
+                    if #available(macOS 14, *), mark == "open" { FrameMeter.shared.mark() }
                     RowAgentDemo.shared.row = model.shownSkill(in: page)
                 }
                 later(1.0) {
-                    if mark == "close" { FrameMeter.shared.mark() }
+                    if #available(macOS 14, *), mark == "close" { FrameMeter.shared.mark() }
                     RowAgentDemo.shared.row = nil
                 }
                 at += 1.2
@@ -115,7 +115,13 @@ import TackroomKit
             default: break
             }
         }
-        if d.bool(forKey: "tourMeter") { FrameMeter.shared.run(from: start - 0.3, until: at + 0.5) }
+        if d.bool(forKey: "tourMeter") {
+            guard #available(macOS 14, *) else {
+                print("Frame timing requires macOS 14 or later.")
+                exit(1)
+            }
+            FrameMeter.shared.run(from: start - 0.3, until: at + 0.5)
+        }
         else if let dir = d.string(forKey: "tourFrames") { record(model, into: dir, until: at + 0.5) }
         else { DispatchQueue.main.asyncAfter(deadline: .now() + at + 1) { exit(0) } }
     }
@@ -131,7 +137,7 @@ import TackroomKit
         let order = model.visibleGroups(in: page).filter { !$0.isHarnessOwned }.map(\.name)
         guard !order.isEmpty else { return }
         let current = model.shownSkill(in: page).flatMap { order.firstIndex(of: $0) } ?? 0
-        FrameMeter.shared.mark()
+        if #available(macOS 14, *) { FrameMeter.shared.mark() }
         withAnimation(Theme.spring) { model.selectedSkill = order[min(max(current + step, 0), order.count - 1)] }
     }
 
@@ -174,6 +180,7 @@ import TackroomKit
     }
 
     /// Times each frame the window's screen draws; prints a summary and quits.
+    @available(macOS 14, *)
     @MainActor final class FrameMeter: NSObject {
         static let shared = FrameMeter()
         private var link: CADisplayLink?

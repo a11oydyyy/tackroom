@@ -128,7 +128,7 @@ struct PaneToolbarDivider: View {
 }
 
 struct SkillDetail: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let name: String
     let item: SidebarItem
     @State private var appeared = false
@@ -146,7 +146,7 @@ struct SkillDetail: View {
         let new: String
         let scan: Date?
     }
-    @State private var copies = ReviewLoader<Comparison, [FileChange]>()
+    @StateObject private var copies = ReviewLoader<Comparison, [FileChange]>()
     @State private var showingDrift = false
     private struct Drift: Equatable, Sendable {
         let name: String
@@ -158,7 +158,7 @@ struct SkillDetail: View {
         let whitespaceOnly: Bool
         let changes: [FileChange]?
     }
-    @State private var drift = ReviewLoader<Drift, DriftReview>()
+    @StateObject private var drift = ReviewLoader<Drift, DriftReview>()
     @State private var health: [HealthFinding]?
     @State private var explainSubject: ExplainRequest.Subject?
 
@@ -212,7 +212,7 @@ struct SkillDetail: View {
                 DispatchQueue.main.async { settled = true }
                 // Screen check in a stand-in home: `-openCompare YES`.
                 if Paths.standInHome() != nil, UserDefaults.standard.bool(forKey: "openCompare"),
-                   differingPair(group) != nil { comparing = true }
+                   group.issues.contains(.versionsDiffer) { comparing = true }
             }
         }
     }
@@ -244,7 +244,7 @@ struct SkillDetail: View {
             if let url = sourceURL(group.managementEntry) {
                 Button { NSWorkspace.shared.open(url) } label: { Label(L("開啟來源網頁"), systemImage: "safari") }
             }
-            if differingPair(group) != nil {
+            if group.issues.contains(.versionsDiffer) {
                 Button { toggleComparison() } label: { Label(L("比較兩份副本"), systemImage: "rectangle.split.2x1") }
             }
             if let subject = explainSubject {
@@ -519,9 +519,8 @@ struct SkillDetail: View {
             let quiet = { withAnimation(Theme.ease) { model.setDismissed(group, issue, true) } }
             switch issue {
             case .versionsDiffer:
-                let names = group.activeHarnessIDs.compactMap { model.adapter($0)?.name }.joined(separator: L("、"))
-                out.append(Notice(head: L("各 agent 使用的版本不同"), text: L("\(names) 各有一份，內容不一致。"),
-                                  action: differingPair(group).map { _ in (comparing ? L("收起比較") : L("並排比較"), { toggleComparison() }) },
+                out.append(Notice(head: L("各 agent 使用的版本不同"),
+                                  action: (comparing ? L("收起比較") : L("並排比較"), { toggleComparison() }),
                                   why: L("Tackroom 逐一比對各份的所有檔案後發現內容不同，其中可能有較舊的版本。若為刻意保留，可選擇「忽略」。"),
                                   dismiss: quiet))
             case .drifted:
@@ -725,7 +724,7 @@ struct SkillDetail: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0; AgentStripMemory.width = $0 }
-            .onChange(of: skill) { kept = [] }
+            .whenChanged(of: skill) { kept = [] }
         }
 
         /// The folded agents Tackroom only shows, as a second line of the chip's hint.
@@ -973,18 +972,9 @@ struct SkillDetail: View {
         return URL(string: s)
     }
 
-    /// Two copies with different content, each with the agents that use it.
-    private func differingPair(_ group: SkillGroup) -> (a: SkillCopy, b: SkillCopy)? {
-        guard group.issues.contains(.versionsDiffer) else { return nil }
-        let copies = group.distinctCopies.filter { !$0.isBrokenLink && $0.resolvedPath != nil }
-        guard let a = copies.first, let b = copies.first(where: { $0.contentHash != a.contentHash }) else { return nil }
-        return (a, b)
-    }
-
-    private func users(of copy: SkillCopy, in group: SkillGroup) -> String {
-        let ids = group.placements.filter { $0.copy.contentHash == copy.contentHash }.map(\.harnessID)
-        let names = model.adapters.filter { ids.contains($0.id) }.map(\.name)
-        return names.isEmpty ? Paths.abbreviate(copy.entryPath) : L("\(names.joined(separator: L("、"))) 用的")
+    private func users(of side: SkillGroup.ComparedCopy) -> String {
+        let names = model.adapters.filter { side.harnessIDs.contains($0.id) }.map(\.name)
+        return names.isEmpty ? Paths.abbreviate(side.copy.entryPath) : L("\(names.joined(separator: L("、"))) 用的")
     }
 
     private func toggleComparison() {
@@ -1022,18 +1012,19 @@ struct SkillDetail: View {
 
     @ViewBuilder
     private func comparison(_ group: SkillGroup) -> some View {
-        if comparing, let pair = differingPair(group), let a = pair.a.resolvedPath, let b = pair.b.resolvedPath {
+        if comparing, let pair = group.differingPair, let a = pair.left.copy.resolvedPath, let b = pair.right.copy.resolvedPath {
             let input = Comparison(old: a, new: b, scan: model.lastScan)
             VStack(alignment: .leading, spacing: 0) {
                 label(L("並排比較"), hint: L("唯讀，不會修改檔案"))
                 if let changes = copies.value(for: input) {
                     VStack(spacing: 10) {
-                        DiffReceipt(changes: changes, left: users(of: pair.a, in: group), right: users(of: pair.b, in: group),
+                        DiffReceipt(changes: changes, left: users(of: pair.left), right: users(of: pair.right),
                                     empty: L("檔案內容相同，僅權限或連結不同。"))
                         HStack(spacing: 8) {
-                            Spacer()
-                            PillButton(title: L("統一使用 \(users(of: pair.a, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(group, keepPath: a) } }
-                            PillButton(title: L("統一使用 \(users(of: pair.b, in: group)) 的版本…")) { model.propose { $0.planUseOneCopy(group, keepPath: b) } }
+                            PillButton(title: L("採用左側版本…")) { model.propose { $0.planUseOneCopy(group, keepPath: a) } }
+                                .frame(maxWidth: .infinity)
+                            PillButton(title: L("採用右側版本…")) { model.propose { $0.planUseOneCopy(group, keepPath: b) } }
+                                .frame(maxWidth: .infinity)
                         }
                         .padding(.top, 12)
                     }
@@ -1079,7 +1070,7 @@ struct ManageBadge: View {
                           : L("Tackroom 僅顯示，不會修改，也不檢查更新。") + (blocked.map { "\n" + L("無法納入管理：") + $0 } ?? ""), wash: false)
             }
         }
-        .onChange(of: managed) { _, now in if now { DispatchQueue.main.async { replay += 1 } } }
+        .whenChanged(of: managed) { _, now in if now { DispatchQueue.main.async { replay += 1 } } }
     }
 
     private func label(lit: Bool) -> some View {
@@ -1184,15 +1175,7 @@ struct AgentSwitchIcon: View {
                             .offset(x: 3, y: 3)
                     }
                 }
-                .keyframeAnimator(initialValue: CGFloat(1), trigger: pops) { content, scale in
-                    content.scaleEffect(scale)
-                } keyframes: { _ in
-                    KeyframeTrack {
-                        CubicKeyframe(0.88, duration: 0.08)
-                        CubicKeyframe(1.04, duration: 0.11)
-                        CubicKeyframe(1, duration: 0.09)
-                    }
-                }
+                .modifier(AgentPop(pops: pops))
                 .modifier(Shake(amount: shake))
                 .frame(width: 30, height: 30)
                 .background {
@@ -1205,21 +1188,45 @@ struct AgentSwitchIcon: View {
                 .animation(Theme.ease, value: isOn)
         }
         .buttonStyle(.plain)
-        .onHover { h in withAnimation(h ? .spring(duration: 0.22, bounce: 0.3) : Theme.hoverFade) { hovering = h } }
+        .onHover { h in withAnimation(h ? .tackroomSpring(duration: 0.22, bounce: 0.3) : Theme.hoverFade) { hovering = h } }
         .onAppear { if Self.demoHover == adapter.id { hovering = true } }
         .disabled(busy)
         .hint(hint, wash: false)
         .accessibilityLabel(adapter.name)
         .accessibilityValue(fixed ? (isOn ? L("開啟，唯讀") : L("關閉，唯讀")) : (isOn ? L("開啟") : L("關閉")))
-        .accessibilityAddTraits(.isToggle)
+        .agentToggleTrait()
     }
 }
 
 private extension View {
+    @ViewBuilder func agentToggleTrait() -> some View {
+        if #available(macOS 14, *) { accessibilityAddTraits(.isToggle) } else { self }
+    }
+
     /// A notice as a margin note: a hairline above, no card.
     func noticeRow() -> some View {
         padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .top) { Rectangle().fill(Theme.hair).frame(height: 0.5) }
+    }
+}
+
+private struct AgentPop: ViewModifier {
+    let pops: Int
+
+    func body(content: Content) -> some View {
+        if #available(macOS 14, *) {
+            content.keyframeAnimator(initialValue: CGFloat(1), trigger: pops) { content, scale in
+                content.scaleEffect(scale)
+            } keyframes: { _ in
+                KeyframeTrack {
+                    CubicKeyframe(0.88, duration: 0.08)
+                    CubicKeyframe(1.04, duration: 0.11)
+                    CubicKeyframe(1, duration: 0.09)
+                }
+            }
+        } else {
+            content
+        }
     }
 }

@@ -31,8 +31,12 @@ extension AppModel {
 
 
     var menuBarOn: Bool {
-        get { access(keyPath: \.menuBarOn); return UserDefaults.standard.bool(forKey: "menuBarIcon") || Self.menuBarTestFlags }
-        set { withMutation(keyPath: \.menuBarOn) { UserDefaults.standard.set(newValue, forKey: "menuBarIcon") }; applyMenuBarSetting() }
+        get { UserDefaults.standard.bool(forKey: "menuBarIcon") || Self.menuBarTestFlags }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: "menuBarIcon")
+            applyMenuBarSetting()
+        }
     }
 
     static var menuBarTestFlags: Bool {

@@ -5,7 +5,7 @@ import TackroomKit
 /// Agent instruction and reference files (CLAUDE.md, AGENTS.md, DESIGN.md …),
 /// global and per project, readable and editable in place.
 struct DocsView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @AppStorage("docGroupsOpen") private var storedGroupOverrides = "{}"
     @State private var selected: String?
     @Namespace private var ns
@@ -123,7 +123,7 @@ private struct DisclosureGroupHeader: View {
 }
 
 struct DocEditor: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let doc: AgentDoc
     @State private var original: String?
     @State private var text = ""
@@ -169,7 +169,7 @@ struct DocEditor: View {
                                 .font(.system(size: 13, design: .monospaced))
                                 .scrollContentBackground(.hidden)
                                 .frame(height: 560)
-                                .onChange(of: text) { model.docDrafts[doc.path] = changed ? text : nil }
+                                .whenChanged(of: text) { model.docDrafts[doc.path] = changed ? text : nil }
                         } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("文件為空，按「編輯」開始撰寫。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
                         } else {

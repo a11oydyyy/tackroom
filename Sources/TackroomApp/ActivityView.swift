@@ -4,7 +4,7 @@ import TackroomKit
 /// Everything that changed, newest first: by you, by an agent, or from an
 /// unknown source. Entries that can be undone offer 恢復.
 struct ActivityView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var selected: String?
     @Namespace private var ns
 
@@ -229,7 +229,7 @@ struct ActivityView: View {
 }
 
 struct ActivityDetail: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let item: ActivityView.Item
     @State private var appeared = false
 

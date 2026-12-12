@@ -10,6 +10,8 @@ Produces `build/Tackroom.app` for Apple silicon and Intel Macs, signed locally.
 People who download it have to allow it once in System Settings › Privacy & Security › Open Anyway.
 `TACKROOM_ARCHS=arm64` builds for Apple silicon only, which is faster while developing.
 
+To also publish the smaller Intel download, package the universal build first. Run `TACKROOM_ARCHS=x86_64 ./scripts/build-app.sh` to rebuild the same output path. Package the new app as `Tackroom-$version-macOS13-Intel.zip` with a matching SHA-256 file. Verify both packages on Intel or via Rosetta. The Sparkle feed always points to the universal archive.
+
 ## In-app updates
 
 Keep the official bundle ID `local.tackroom.app` and its existing Sparkle public key. The corresponding Ed25519 private key stays in the release Mac’s login Keychain under that account. Never commit or export it. A different bundle ID disables the official updater. The ad-hoc GUI build needs a library validation exception to load Sparkle without a Team ID. Developer ID builds sign the framework and its helpers with the app identity and keep library validation enabled.
@@ -18,7 +20,7 @@ Keep the official bundle ID `local.tackroom.app` and its existing Sparkle public
 2. Package the finished app and write a short HTML fragment with the changes. From the repository root run the following commands, substituting the new version.
 
    ```sh
-   version=0.2.4
+   version=0.2.5
    archive="build/Tackroom-$version-macOS.zip"
    ditto -c -k --keepParent --norsrc build/Tackroom.app "$archive"
    (cd build && shasum -a 256 "Tackroom-$version-macOS.zip" > "Tackroom-$version-macOS.zip.sha256")
@@ -53,7 +55,7 @@ Each release:
 ```bash
 TACKROOM_SIGN_ID="Developer ID Application: <Name> (<TEAMID>)" \
 TACKROOM_BUNDLE_ID=io.github.<user>.tackroom ./scripts/build-app.sh
-TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.4
+TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.5
 ```
 
 `notarize.sh` uploads the app, waits for Apple, staples the ticket, checks it

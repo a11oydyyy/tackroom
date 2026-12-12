@@ -4,7 +4,7 @@ import TackroomKit
 /// Agent proposals: list on the left; on the right, the agent's reason and
 /// exactly what approving would change.
 struct ProposalsView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var selected: String?
     @Namespace private var ns
 
@@ -45,7 +45,7 @@ struct ProposalsView: View {
                 }
             }
         }
-        .onChange(of: current?.id, initial: true) { _, id in
+        .whenChanged(of: current?.id, initial: true) { _, id in
             // Keep a partially completed batch selected even if its original first item was decided.
             if let id, model.proposals.isEmpty == false { selected = id }
         }
@@ -113,7 +113,7 @@ func proposalStatusText(_ status: Proposal.Status) -> String {
 }
 
 struct ProposalReview: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let proposal: Proposal
     @State private var plan: Plan?
     @State private var appeared = false
@@ -193,7 +193,7 @@ struct ProposalReview: View {
 
 
 struct ProposalReviewHeader: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let proposal: Proposal
 
     var body: some View {

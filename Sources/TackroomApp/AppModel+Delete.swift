@@ -116,7 +116,7 @@ extension AppModel {
 /// 「從 agent 移除」, shown only when there is a choice to make (two or more
 /// items); with one, 「刪除…」 covers it.
 struct RemoveFromAgentMenu: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let group: SkillGroup
     let item: SidebarItem
 

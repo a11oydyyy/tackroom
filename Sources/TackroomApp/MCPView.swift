@@ -4,7 +4,7 @@ import TackroomKit
 
 /// MCP overview and user-scope changes for Claude Code and Codex.
 struct MCPView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var selected: String?
     @State private var filter: MCPFilter = .all
     @State private var adding = false
@@ -62,7 +62,7 @@ struct MCPView: View {
                 else { EmptyDetail(title: L("沒有 MCP"), text: L("目前沒有 agent 設定 MCP。")) }
             }
         }
-        .sheet(isPresented: $adding) { MCPAddSheet(close: { adding = false }).environment(model) }
+        .sheet(isPresented: $adding) { MCPAddSheet(close: { adding = false }).environmentObject(model) }
     }
 
     private func needsAttention(_ g: MCPGroup) -> Bool {
@@ -129,7 +129,7 @@ struct MCPView: View {
 let mcpIcon = "M5 2v4M11 2v4M3.5 6h9v2.5a4.5 4.5 0 0 1-9 0zM8 13v1.5"
 
 struct MCPRow: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let group: MCPGroup
     let isSelected: Bool
     let namespace: Namespace.ID
@@ -181,7 +181,7 @@ struct MCPRow: View {
 }
 
 struct MCPDetail: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let group: MCPGroup
     @State private var wishes: [String: MCPWish] = [:]
     @State private var appeared = false
@@ -233,7 +233,7 @@ struct MCPDetail: View {
             }
         }
         .onAppear { withAnimation(Theme.ease) { appeared = true } }
-        .onChange(of: group.servers) { wishes = [:] }
+        .whenChanged(of: group.servers) { wishes = [:] }
     }
 
     private var scopeText: String {

@@ -23,7 +23,7 @@ struct AutoTagDraft {
 }
 
 struct AutoTagPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let draft: AutoTagDraft
 
     var body: some View {
@@ -134,7 +134,7 @@ struct AutoTagPanel: View {
 
 /// Beside the sort button on the 未分類 page: opens the 自動分類 review.
 struct AutoTagButton: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         let open = model.autoTagDraft != nil

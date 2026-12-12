@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import TackroomApp
@@ -12,6 +13,20 @@ struct ReviewLoaderTests {
         #expect(entry.title == title)
         entry.op = nil
         #expect(entry.displayTitle == title)
+    }
+
+    @Test func previewPublishesLoadedAndClearedValues() async {
+        let loader = ReviewLoader<String, String>()
+        var changes = 0
+        let subscription = loader.objectWillChange.sink { changes += 1 }
+        defer { subscription.cancel() }
+        await loader.load("skill") { $0 }
+        #expect(changes > 0)
+        #expect(loader.value(for: "skill") == "skill")
+        let loaded = changes
+        await loader.load(nil) { $0 }
+        #expect(changes > loaded)
+        #expect(loader.value(for: "skill") == nil)
     }
 
     @Test func slowerPreviewCannotReplaceNewSelection() async {

@@ -5,7 +5,7 @@ import TackroomKit
 /// skill came from, with how that was worked out in the hint. Where no tool
 /// left a record, the user can write it down themselves.
 struct ProvenanceTag: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let name: String
     let origin: SkillProvenance
     @State private var editing = false

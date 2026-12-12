@@ -92,7 +92,7 @@ extension ExplainRequest {
 }
 
 struct ExplainControls: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let subject: ExplainRequest.Subject?
     /// Only the pending state, for pages that ask from a menu.
     var quiet = false
@@ -128,7 +128,7 @@ struct ExplainControls: View {
 }
 
 struct AgentExplanationCard: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let request: ExplainRequest
 
     var body: some View {
@@ -156,7 +156,7 @@ struct AgentExplanationCard: View {
 
 /// Refresh the binding when the shown copy changes or the watcher rescans it.
 struct SkillExplanation<Leading: View>: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let group: SkillGroup
     @ViewBuilder var leading: Leading
     @State private var loaded: Binding?
@@ -187,7 +187,7 @@ struct SkillExplanation<Leading: View>: View {
         }
         // The 「⋯」 menu asks about this subject.
         .preference(key: ExplainSubjectKey.self, value: subject)
-        .onChange(of: watchedPath, initial: true) { _, path in
+        .whenChanged(of: watchedPath, initial: true) { _, path in
             model.explanationWatchedPath = path
             if model.hasScanned { model.watchExplanation() }
         }

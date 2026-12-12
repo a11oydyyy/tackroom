@@ -129,7 +129,7 @@ extension AppModel {
         let first = visibleGroups(in: page).first { visibleNames.contains($0.name) }?.name
 
         // Publish the set in its animation before signalling the scroll.
-        withAnimation(.smooth(duration: Spot.t(0.6))) { spotlight = visibleNames }
+        withAnimation(.tackroomSmooth(duration: Spot.t(0.6))) { spotlight = visibleNames }
         spotlightID += 1
         let id = spotlightID
         let interaction = interactionStamp
@@ -147,7 +147,7 @@ extension AppModel {
 
     func endSpotlight(immediately: Bool = false) {
         guard !spotlight.isEmpty else { return }
-        withAnimation(immediately ? nil : .smooth(duration: Spot.t(0.9))) { spotlight = [] }
+        withAnimation(immediately ? nil : .tackroomSmooth(duration: Spot.t(0.9))) { spotlight = [] }
     }
 }
 
@@ -191,11 +191,10 @@ struct SpotlightRow: ViewModifier {
 
 /// The list's order, beside the search field.
 struct SortButton: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var mockOpen = false
 
     var body: some View {
-        @Bindable var model = model
         let fixedOrder = model.listFilter == .attention
         let sort = model.displayedSort
         let custom = !fixedOrder && sort != .smart
@@ -244,7 +243,7 @@ struct SortButton: View {
 
 /// A still picture of the sort menu, since an open menu can't be captured off screen.
 private struct MockSortMenu: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

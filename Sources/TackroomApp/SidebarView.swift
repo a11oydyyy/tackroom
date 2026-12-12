@@ -18,8 +18,8 @@ enum SidebarSection: String, CaseIterable {
 /// Floating rounded sidebar (round 9): views, projects, agents, tags, and the
 /// Tackroom library row at the bottom.
 struct SidebarView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.tackroomSettings) private var openSettings
     @Environment(\.colorScheme) private var colorScheme
     @State private var pickingProject = false
     @State private var relocating: UUID?
@@ -248,7 +248,7 @@ struct SidebarView: View {
 }
 
 private struct SidebarSectionHeader: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var hovering = false
     let section: SidebarSection
     let count: Int
@@ -331,7 +331,7 @@ struct HoverButtonStyle: ButtonStyle {
 /// A tag in the sidebar: click to list its skills, right-click to rename,
 /// recolor or delete, and drop skills from the list onto it to tag them.
 struct SidebarTagRow: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let name: String
     let count: Int
     @State private var targeted = false

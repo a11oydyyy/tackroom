@@ -5,7 +5,7 @@ import TackroomKit
 /// Install from a GitHub repo, a folder or a .zip: pick skills and agents, see
 /// what will change, then install.
 struct InstallSheet: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var address = ""
@@ -16,7 +16,7 @@ struct InstallSheet: View {
     @State private var commit: String?
     @State private var error: String?
     @State private var picking = false
-    @State private var preview = ReviewLoader<InstallSelection, Plan>()
+    @StateObject private var preview = ReviewLoader<InstallSelection, Plan>()
     /// nil = global; otherwise a registered project.
     @State private var target: UUID?
     @State private var findings: [String: [RiskFinding]] = [:]
@@ -46,7 +46,7 @@ struct InstallSheet: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 7) {
                         Image(systemName: "link").font(.system(size: 12)).foregroundStyle(Theme.ink3)
-                        TextField("", text: $address, prompt: Text("GitHub 網址或 owner/repo").foregroundStyle(Theme.ink3))
+                        TextField("", text: $address, prompt: Text("GitHub 網址或 owner/repo").foregroundColor(Theme.ink3))
                             .textFieldStyle(.plain).onSubmit(fetch)
                     }
                     .padding(.horizontal, 10).frame(height: 32)
@@ -189,7 +189,7 @@ struct InstallSheet: View {
             agents = Set(choosableAgents.map(\.id))
             if let url = model.installSource { load(url) }
         }
-        .onChange(of: target) {
+        .whenChanged(of: target) {
             agents = Set(choosableAgents.map(\.id))
         }
         .task(id: request) {
@@ -207,7 +207,7 @@ struct InstallSheet: View {
     private func riskLine(skill: String, finding: String) -> some View {
         let why = Words.riskWhy(finding)
         let name = Text(skill + L("：")).fontWeight(.semibold)
-        let explanation = Text(why.isEmpty ? "" : L("。") + why).foregroundStyle(Theme.ink2)
+        let explanation = Text(why.isEmpty ? "" : L("。") + why).foregroundColor(Theme.ink2)
         return (name + Text(finding) + explanation)
             .font(.system(size: 11.5))
             .fixedSize(horizontal: false, vertical: true)

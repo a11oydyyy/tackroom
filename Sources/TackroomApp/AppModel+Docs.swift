@@ -57,13 +57,12 @@ extension AppModel {
     // MARK: 常用與釘選
 
     var usageCounting: Bool {
-        get { access(keyPath: \.usageCounting); return usageCountingEnabled }
+        get { usageCountingEnabled }
         set {
             guard newValue != usageCounting else { return }
-            withMutation(keyPath: \.usageCounting) {
-                usageCountingEnabled = newValue
-                defaults?.set(newValue, forKey: "usageCounting")
-            }
+            objectWillChange.send()
+            usageCountingEnabled = newValue
+            defaults?.set(newValue, forKey: "usageCounting")
             if newValue {
                 refreshUsage(force: true)
             } else {

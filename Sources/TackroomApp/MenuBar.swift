@@ -18,7 +18,7 @@ final class StatusController: NSObject {
         popover.behavior = .transient
         popover.animates = !Theme.reduceMotion
         popover.contentViewController = NSHostingController(rootView: MenuPanel(close: { [weak self] in self?.popover.performClose(nil) })
-            .environment(model).environment(\.locale, AppLanguage.locale))
+            .environmentObject(model).environment(\.locale, AppLanguage.locale))
 
         guard let button = item.button else { return }
         dropView = StatusDropView(frame: button.bounds)
@@ -147,7 +147,7 @@ enum MenuBarIcon {
 /// The popover: two-tone summary, one row per kind of waiting item, the drop
 /// hint, then 打開 Tackroom and 檢查 Skill 更新.
 struct MenuPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let close: () -> Void
 
     var body: some View {

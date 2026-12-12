@@ -29,7 +29,7 @@ struct UpdateReviewDetails: Sendable {
 }
 
 struct UpdateReview: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let update: UpdateCandidate
     @State private var reviewed: ReviewKey?
     @State private var details: UpdateReviewDetails?
@@ -59,10 +59,10 @@ struct UpdateReview: View {
     var body: some View {
         Group {
             if let reviewError {
-                ContentUnavailableView {
+                VStack(spacing: 8) {
                     Label(L("無法核對更新"), systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(reviewError)
+                        .font(.headline)
+                    Text(reviewError).foregroundStyle(.secondary)
                 }
             } else {
                 reviewBody
@@ -153,7 +153,6 @@ struct UpdateReview: View {
                 .padding(EdgeInsets(top: 52, leading: 40, bottom: 0, trailing: 40))
                 .arrives(appeared)
             }
-            .defaultScrollAnchor(.top)
 
             ActionDock {
                 if update.isRepairingProjectUpdate {
@@ -383,7 +382,7 @@ struct UpdateReview: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L("風險判斷方式"))
-        .onKeyPress(.return) {
+        .whenPressed(.return) {
             showsRiskMethod.toggle()
             return .handled
         }

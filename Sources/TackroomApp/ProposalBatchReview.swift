@@ -2,7 +2,7 @@ import SwiftUI
 import TackroomKit
 
 struct ProposalBatchReview: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let items: [Proposal]
     @State private var plans: [String: Plan] = [:]
     @State private var selection = ProposalBatchSelection()

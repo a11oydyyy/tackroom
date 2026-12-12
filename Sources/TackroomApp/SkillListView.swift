@@ -4,7 +4,7 @@ import TackroomKit
 
 /// Skill pages (overview, a project, an agent, a tag): list column + detail.
 struct SkillsPage: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let item: SidebarItem
 
     var body: some View {
@@ -83,7 +83,7 @@ struct ManagedMark: View {
         }
         .frame(width: size, height: size)
         .scaleEffect(scale)
-        .onChange(of: replay) {
+        .whenChanged(of: replay) {
             guard !Theme.reduceMotion else { return }
             drawn = 0
             scale = 0.86
@@ -107,7 +107,7 @@ struct TickShape: Shape {
 }
 
 struct SkillListColumn: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let item: SidebarItem
     @State private var showOwned = false
     /// The family the pointer rests on in this list.
@@ -183,12 +183,12 @@ struct SkillListColumn: View {
                         .animation(Theme.ease, value: filter)
                     }
                     .focusable()
-                    .focusEffectDisabled()
-                    .onChange(of: model.spotlightID, initial: true) {
+                    .hideFocusEffect()
+                    .whenChanged(of: model.spotlightID, initial: true) {
                         guard (model.selection ?? .overview) == item else { return }
                         // Bring the first new skill to the middle of the list.
                         guard let first = displayOrder().first(where: model.spotlight.contains) else { return }
-                        withAnimation(Theme.reduceMotion ? nil : .smooth(duration: Spot.t(0.75))) {
+                        withAnimation(Theme.reduceMotion ? nil : .tackroomSmooth(duration: Spot.t(0.75))) {
                             proxy.scrollTo("row:" + first, anchor: .center)
                         }
                     }
@@ -204,17 +204,17 @@ struct SkillListColumn: View {
                             proxy.scrollTo("row:" + name, anchor: .center)
                         }
                     }
-                    .onKeyPress(.upArrow) { step(-1, proxy: proxy); return .handled }
-                    .onKeyPress(.downArrow) { step(1, proxy: proxy); return .handled }
+                    .whenPressed(.upArrow) { step(-1, proxy: proxy); return .handled }
+                    .whenPressed(.downArrow) { step(1, proxy: proxy); return .handled }
                     // ⌫ or ⌘⌫ deletes what is selected, after the usual preview.
-                    .onKeyPress(.delete) {
+                    .whenPressed(.delete) {
                         let names = model.isMultiSelecting ? displayOrder().filter(model.selectedSkills.contains)
                             : model.selectedDoc == nil ? [model.shownSkill(in: item)].compactMap { $0 } : []
                         guard !model.deletableGroups(names, in: item).isEmpty else { return .ignored }
                         model.proposeDelete(names, in: item)
                         return .handled
                     }
-                    .onKeyPress(.space) {
+                    .whenPressed(.space) {
                         // Only one skill in view: not with a document open or several picked.
                         guard model.selectedDoc == nil, !model.isMultiSelecting,
                               let name = model.shownSkill(in: item) else { return .ignored }
@@ -238,9 +238,9 @@ struct SkillListColumn: View {
             guard let name = note.object as? String, let group = mine.first(where: { $0.name == name }) else { return }
             glow.hover(name, family: model.family(of: group), true)
         }
-        .onChange(of: filter) { model.selectedSkill = nil }
-        .onChange(of: manageFilter) { model.selectedSkill = nil }
-        .onChange(of: model.tagBook.skills) {
+        .whenChanged(of: filter) { model.selectedSkill = nil }
+        .whenChanged(of: manageFilter) { model.selectedSkill = nil }
+        .whenChanged(of: model.tagBook.skills) {
             guard (model.selection ?? .overview) == item, !model.selectedSkills.isEmpty else { return }
             let order = displayOrder()
             let remaining = model.selectedSkills.intersection(order)
@@ -566,7 +566,7 @@ struct SkillListColumn: View {
 /// description, then tag · status · agents. Only states that need the
 /// user carry color; ages and tags sit in the third ink.
 struct SkillRowView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let group: SkillGroup
     let item: SidebarItem
     var agentPage: String?
@@ -676,7 +676,7 @@ struct SkillRowView: View {
             hovering = $0
             glow.hover(group.name, family: family, $0)
         }
-        .onChange(of: group.managementEntry != nil) { was, now in if now && !was { adopted += 1 } }
+        .whenChanged(of: group.managementEntry != nil) { was, now in if now && !was { adopted += 1 } }
         .animation(Theme.hoverFade, value: hovering)
         .transition(.asymmetric(insertion: Motion.rise(), removal: Motion.leave))
         .accessibilityElement(children: .combine)
@@ -708,7 +708,7 @@ extension SkillRowView: Equatable {
 
 /// 同一行最多四個圖示。超過時留一格給可直接跳轉的選單。
 struct RowAgentStack: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let skill: String
     let ids: [String]
     let rowHovering: Bool
@@ -775,7 +775,7 @@ struct RowAgentStack: View {
 }
 
 private struct RowAgentIcons: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let skill: String
     let ids: ArraySlice<String>
     let rowHovering: Bool
@@ -818,10 +818,12 @@ private struct RowAgentIcons: View {
         return ids[index]
     }
 
+    @ObservedObject private var demoState = RowAgentDemo.shared
+
     var body: some View {
-        let demo = RowAgentDemo.shared.row == skill
+        let demo = demoState.row == skill
         let isSpread = spread || demo
-        let shown = lit ?? (demo ? RowAgentDemo.shared.agent : nil)
+        let shown = lit ?? (demo ? demoState.agent : nil)
         // Laid out as at rest; spreading slides each icon left by offset, so every
         // icon can move on its own spring and the row around them never reflows.
         let extra = isSpread ? spreadExtra : 0
@@ -874,8 +876,8 @@ private struct RowAgentIcons: View {
         .padding(.leading, -(Self.reach.width + extra)).padding(.trailing, -trailing)
         .padding(.vertical, -Self.reach.height)
         .animation(Theme.hoverFade, value: shown)
-        .onChange(of: ids) { reset() }
-        .onChange(of: rowHovering) { _, now in if !now { reset() } }
+        .whenChanged(of: ids) { reset() }
+        .whenChanged(of: rowHovering) { _, now in if !now { reset() } }
         .onDisappear { reset() }
     }
 
@@ -959,10 +961,10 @@ private struct RowAgentIcons: View {
 
 /// Screen check in a stand-in home only: `-mockAgentHover <skill>[:<agent>]`
 /// draws that row's icons spread (and one lit), as if the pointer rested there.
-@MainActor @Observable final class RowAgentDemo {
+@MainActor final class RowAgentDemo: ObservableObject {
     static let shared = RowAgentDemo()
-    var row: String?
-    var agent: String?
+    @Published var row: String?
+    @Published var agent: String?
 
     private init() {
         guard ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false,
@@ -980,7 +982,7 @@ enum DockFilter: String, CaseIterable {
 
 /// Floating skill filters and install action.
 struct Dock: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     var showsUnmanaged = true
     let attention: Int
@@ -1086,7 +1088,7 @@ struct Dock: View {
             .overlay(Capsule().strokeBorder(Theme.hair, lineWidth: 0.5)))
         .onAppear(perform: recordFramesIfAsked)
         .task { await runDragDemo() }
-        .onChange(of: trackingDrag) { _, tracking in
+        .whenChanged(of: trackingDrag) { _, tracking in
             if tracking {
                 installEscapeMonitor()
             } else {
@@ -1280,19 +1282,18 @@ struct PressScale: ButtonStyle {
 
 /// Search box: soft fill, brand ring when focused, ⌘F.
 struct SearchField: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @FocusState private var focused: Bool
     /// Another page's search text; the skill search when nil.
     var text: Binding<String>? = nil
     var prompt: String? = nil
 
     var body: some View {
-        @Bindable var model = model
         let binding = text ?? $model.searchText
         HStack(spacing: 7) {
             PathIcon(d: "M7 2.5a4.5 4.5 0 1 0 .01 0M10.5 10.5l3 3", box: 16, size: 13, lineWidth: 1.7)
                 .foregroundStyle(Theme.ink3)
-            TextField("", text: binding, prompt: Text(prompt ?? L("搜尋名稱、說明、標籤或內文")).foregroundStyle(Theme.ink3))
+            TextField("", text: binding, prompt: Text(prompt ?? L("搜尋名稱、說明、標籤或內文")).foregroundColor(Theme.ink3))
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onExitCommand { binding.wrappedValue = ""; focused = false }
@@ -1314,7 +1315,7 @@ struct SearchField: View {
 
 /// Lets the user point a project at its folder again.
 struct ReconnectButton: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let projectID: UUID
     @State private var picking = false
 

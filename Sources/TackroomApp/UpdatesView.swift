@@ -128,7 +128,7 @@ struct PillButton: View {
 // MARK: - Updates
 
 struct UpdatesView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @Namespace private var ns
 
     private var listSummary: String {

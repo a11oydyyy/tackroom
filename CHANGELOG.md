@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+
+- Run Tackroom on macOS 13 Ventura or later. The universal download supports Apple silicon and Intel. A smaller Intel download is also available.
+- Compare skill copies in a narrow window without clipping the controls. An agent that reads multiple copies now appears beside the one it actually loads.
+
 ## 0.2.4
 
 - Check for Tackroom updates from the app menu or Settings. Review the release notes, install the signed download and relaunch. Daily checks can be turned off in Settings.

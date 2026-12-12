@@ -34,17 +34,23 @@ struct GlyphIcon: View {
     var body: some View {
         // t runs 0 → 1 once per play; at rest it stays at 1, where every part is home.
         let (glyph, size, lineWidth) = (glyph, size, lineWidth)
-        Color.clear
-            .frame(width: size, height: size)
-            .keyframeAnimator(initialValue: 1.0, trigger: play) { content, t in
-                content.overlay { GlyphParts(glyph: glyph, size: size, lineWidth: lineWidth, t: t) }
-            } keyframes: { _ in
-                KeyframeTrack {
-                    MoveKeyframe(0)
-                    LinearKeyframe(1, duration: glyph.duration)
+        if #available(macOS 14, *) {
+            Color.clear
+                .frame(width: size, height: size)
+                .keyframeAnimator(initialValue: 1.0, trigger: play) { content, t in
+                    content.overlay { GlyphParts(glyph: glyph, size: size, lineWidth: lineWidth, t: t) }
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        MoveKeyframe(0)
+                        LinearKeyframe(1, duration: glyph.duration)
+                    }
                 }
-            }
-            .accessibilityHidden(true)
+                .accessibilityHidden(true)
+        } else {
+            GlyphParts(glyph: glyph, size: size, lineWidth: lineWidth, t: 1)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -150,6 +156,6 @@ struct PlayOnRise<Content: View>: View {
 
     var body: some View {
         content(plays)
-            .onChange(of: count) { old, new in if new > old && !Theme.reduceMotion { plays += 1 } }
+            .whenChanged(of: count) { old, new in if new > old && !Theme.reduceMotion { plays += 1 } }
     }
 }

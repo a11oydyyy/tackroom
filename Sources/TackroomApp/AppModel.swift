@@ -1,6 +1,6 @@
 import Foundation
 import CoreServices
-import Observation
+import Combine
 import SwiftUI
 import TackroomKit
 
@@ -61,41 +61,40 @@ struct UpdateCheckStatus {
 }
 
 @MainActor
-@Observable
-final class AppModel {
-    var adapters: [HarnessAdapter]
-    var projects: [Project] = []
-    var globalResults: [HarnessResult] = [] { didSet { groupCache = [:] } }
-    var projectScans: [UUID: ProjectScan] = [:] { didSet { groupCache = [:] } }
+final class AppModel: ObservableObject {
+    @Published var adapters: [HarnessAdapter]
+    @Published var projects: [Project] = []
+    @Published var globalResults: [HarnessResult] = [] { didSet { groupCache = [:] } }
+    @Published var projectScans: [UUID: ProjectScan] = [:] { didSet { groupCache = [:] } }
     /// Grouped rows per page, reused across redraws until a scan or the tags change.
-    @ObservationIgnored var groupCache: [SidebarItem: [SkillGroup]] = [:]
-    var isScanning = false
+    var groupCache: [SidebarItem: [SkillGroup]] = [:]
+    @Published var isScanning = false
     /// ⌘K: the quick command panel is open.
-    var paletteShown = false
+    @Published var paletteShown = false
     /// A skill to show once the page ⌘K switched to is up.
-    @ObservationIgnored var pendingOpen: String?
+    var pendingOpen: String?
     /// A skill to select and bring into view on the page being opened (an
     /// agent icon in a list row). The page change selects it; the new list
     /// column scrolls to it when it appears, then clears it.
-    @ObservationIgnored var reveal: (name: String, page: SidebarItem)?
+    var reveal: (name: String, page: SidebarItem)?
     /// The skill to reveal, while the page it was meant for is the one shown.
     var revealName: String? { reveal.flatMap { $0.page == (selection ?? .overview) ? $0.name : nil } }
     /// A refresh asked for while a scan was running (for example after
     /// Settings moved a folder): run once more when that scan ends, so the
     /// new settings are always read.
-    @ObservationIgnored var queuedRefreshForceUsage: Bool?
-    var hasScanned = false
-    var lastScan: Date?
-    var errorMessage: String?
+    var queuedRefreshForceUsage: Bool?
+    @Published var hasScanned = false
+    @Published var lastScan: Date?
+    @Published var errorMessage: String?
 
-    @ObservationIgnored private(set) var interactionStamp: UInt64 = 0
+    private(set) var interactionStamp: UInt64 = 0
 
     func recordInteraction() {
         interactionStamp &+= 1
         if !spotlightInstallations.isEmpty { spotlightInstallations = [:] }
     }
 
-    var selection: SidebarItem? = .overview {
+    @Published var selection: SidebarItem? = .overview {
         didSet {
             if selection != .updates { updateRequest = nil }
             if selection != oldValue {
@@ -111,38 +110,38 @@ final class AppModel {
             }
         }
     }
-    var updateSelection: UpdateScopeKey?
-    var updateSelectionPinned = false
-    var updateRequest: ProposalUpdateReview?
-    var selectedSkill: String?
+    @Published var updateSelection: UpdateScopeKey?
+    @Published var updateSelectionPinned = false
+    @Published var updateRequest: ProposalUpdateReview?
+    @Published var selectedSkill: String?
     /// Several skills picked with ⌘/⇧-click; empty or one means normal single selection.
-    var selectedSkills: Set<String> = []
+    @Published var selectedSkills: Set<String> = []
     var isMultiSelecting: Bool { selectedSkills.count > 1 }
-    var tagPrompt: TagPrompt?
-    var autoTagDraft: AutoTagDraft?
+    @Published var tagPrompt: TagPrompt?
+    @Published var autoTagDraft: AutoTagDraft?
 
     func clearMultiSelection() {
         recordInteraction()
         withAnimation(Theme.spring) { selectedSkills = [] }
     }
-    var searchText = "" {
+    @Published var searchText = "" {
         didSet { if searchText != oldValue { recordInteraction() } }
     }
     /// Resolve Quick Look through the current copy, including a same-name install.
-    var previewedSkill: (name: String, page: SidebarItem)?
+    @Published var previewedSkill: (name: String, page: SidebarItem)?
     var previewURL: URL? {
         guard let previewedSkill else { return nil }
         return previewFile(for: previewedSkill.name, in: previewedSkill.page)
     }
 
     // Writing (M2)
-    var lock = Lockfile()
-    var projectReceipts = ProjectReceipts()
-    var drifted: Set<String> = []
-    var activity: [ActivityEntry] = []
-    var undoableActivityBatches: Set<String> = []
+    @Published var lock = Lockfile()
+    @Published var projectReceipts = ProjectReceipts()
+    @Published var drifted: Set<String> = []
+    @Published var activity: [ActivityEntry] = []
+    @Published var undoableActivityBatches: Set<String> = []
     /// A plan waiting for the user to look at and confirm.
-    var proposal: Plan? {
+    @Published var proposal: Plan? {
         didSet {
             if proposal != nil { updateBatch = nil }
             mcpInputs = [:]
@@ -151,32 +150,32 @@ final class AppModel {
             if deleteReview?.confirmation != proposal { deleteReview = nil }
         }
     }
-    @ObservationIgnored var mcpInputs: [String: MCPLaunch] = [:]
+    var mcpInputs: [String: MCPLaunch] = [:]
     /// A plan that was cut off last time.
-    var interrupted: Plan? {
+    @Published var interrupted: Plan? {
         didSet { if interrupted != oldValue { recoveryDeferred = false } }
     }
-    var recoveryDeferred = false
+    @Published var recoveryDeferred = false
     var recoveryToShow: Plan? { recoveryDeferred ? nil : interrupted }
     func deferRecovery() {
         recoveryDeferred = true
         showToast(L("已保留操作紀錄。按 ⌘R 可再次查看。"))
     }
     func revisitRecovery() { recoveryDeferred = false }
-    var isWriting = false
-    var updateBatch: UpdateBatchReview?
-    @ObservationIgnored var openedUpdateBatchForScreenCheck = false
-    var undoBatchReview: BatchUndoReview?
-    var deleteReview: DeleteReview?
+    @Published var isWriting = false
+    @Published var updateBatch: UpdateBatchReview?
+    var openedUpdateBatchForScreenCheck = false
+    @Published var undoBatchReview: BatchUndoReview?
+    @Published var deleteReview: DeleteReview?
     /// The next scan's list changes animate (set after a confirmed change).
-    @ObservationIgnored var animateNextScan = false
+    var animateNextScan = false
     /// Install sheet, optionally opened with something dropped on the window.
-    var installSource: URL?
-    var showingInstall = false
+    @Published var installSource: URL?
+    @Published var showingInstall = false
 
     let home: URL
     let defaults: UserDefaults?
-    @ObservationIgnored var usageCountingEnabled: Bool
+    var usageCountingEnabled: Bool
 
     nonisolated func detachedInHome<T: Sendable>(priority: TaskPriority? = nil,
                                                 _ work: @escaping @Sendable () -> T) -> Task<T, Never> {
@@ -187,14 +186,14 @@ final class AppModel {
     var operations: Operations { Operations(store: Store(root: home.appendingPathComponent(".tackroom/store")), adapters: adapters, home: home) }
 
     // Updates (M3)
-    var updates: [UpdateCandidate] = []
-    var checkStatus = UpdateCheckStatus()
+    @Published var updates: [UpdateCandidate] = []
+    @Published var checkStatus = UpdateCheckStatus()
     var updateFailures: [UpdateScopeKey: String] { checkStatus.failures }
-    var isCheckingUpdates = false
+    @Published var isCheckingUpdates = false
     /// A stand-in home (`TACKROOM_HOME`) keeps its own check time, so screen checks don't touch the real one.
     static let lastCheckKey = ProcessInfo.processInfo.environment["TACKROOM_HOME"] == nil ? "lastUpdateCheck" : "lastUpdateCheck.standin"
-    var lastUpdateCheck: Date?
-    var severities: [String: RiskSeverity] = [:]
+    @Published var lastUpdateCheck: Date?
+    @Published var severities: [String: RiskSeverity] = [:]
     var updateTimerStarted = false
 
     func updateEntry(_ update: UpdateCandidate) -> LockEntry? {
@@ -209,7 +208,7 @@ final class AppModel {
         if high == 0 && medium == 0 { return L("沒有發現風險") }
         return [high > 0 ? L("\(high) 項高風險") : nil, medium > 0 ? L("\(medium) 項需留意") : nil].compactMap { $0 }.joined(separator: " · ")
     }
-    var riskCounts: [String: (Int, Int)] = [:]
+    @Published var riskCounts: [String: (Int, Int)] = [:]
 
     static func keepsUpdate(_ update: UpdateCandidate, in lock: Lockfile) -> Bool {
         guard let entry = lock.skills[update.name] else { return false }
@@ -219,10 +218,10 @@ final class AppModel {
 
     var lastCheckProblem: String? { checkStatus.problem }
     static let checkInterval: TimeInterval = 6 * 3600
-    @ObservationIgnored var checkGeneration = 0
-    @ObservationIgnored var updateCheckInFlight = false
-    @ObservationIgnored var updateCheckFetching = false
-    @ObservationIgnored var pendingUpdateFetch: Bool?
+    var checkGeneration = 0
+    var updateCheckInFlight = false
+    var updateCheckFetching = false
+    var pendingUpdateFetch: Bool?
 
     /// Checks every managed skill with an upstream. Runs on launch and then
     /// every six hours. With `fetch: false` nothing is downloaded: the copies
@@ -620,14 +619,14 @@ final class AppModel {
         }
     }
 
-    @ObservationIgnored private var launchSelectionApplied = false
+    private var launchSelectionApplied = false
 
     /// Disk lookups the list and detail repeat on every redraw; cleared on each scan.
-    @ObservationIgnored let installDateFormatter = ISO8601DateFormatter()
-    @ObservationIgnored var installedDates: [String: Date?] = [:]
-    @ObservationIgnored var dateCache: [String: Date?] = [:]
+    let installDateFormatter = ISO8601DateFormatter()
+    var installedDates: [String: Date?] = [:]
+    var dateCache: [String: Date?] = [:]
     /// Resolved folder paths, until the next scan (views compare them many times per update).
-    @ObservationIgnored var realpathCache: [String: String] = [:]
+    var realpathCache: [String: String] = [:]
 
     /// Whether two paths are the same folder once links are followed.
     func samePlace(_ a: String, _ b: String) -> Bool {
@@ -639,23 +638,23 @@ final class AppModel {
         }
         return resolved(a) == resolved(b)
     }
-    @ObservationIgnored var scriptCache: [String: Int] = [:]
-    @ObservationIgnored var familyKeys: [String: String?] = [:]
-    @ObservationIgnored var skillsShLock: SkillsShLock?
-    @ObservationIgnored var provenanceRecords: ProvenanceRecords?
-    @ObservationIgnored var provenanceCache: [String: SkillProvenance] = [:]
+    var scriptCache: [String: Int] = [:]
+    var familyKeys: [String: String?] = [:]
+    var skillsShLock: SkillsShLock?
+    var provenanceRecords: ProvenanceRecords?
+    var provenanceCache: [String: SkillProvenance] = [:]
 
-    var sidebarWidth: CGFloat {
+    @Published var sidebarWidth: CGFloat {
         didSet { defaults?.set(Double(sidebarWidth), forKey: "sidebarWidth") }
     }
-    var listWidth: CGFloat {
+    @Published var listWidth: CGFloat {
         didSet { defaults?.set(Double(listWidth), forKey: "listWidth") }
     }
-    @ObservationIgnored var statusController: StatusController?
+    var statusController: StatusController?
     /// Set by the main window so the menu bar can bring it back after it was closed.
-    @ObservationIgnored var openMain: (() -> Void)?
+    var openMain: (() -> Void)?
     /// Set by the main window: opens Settings (used by the screen check).
-    @ObservationIgnored var openSettings: (() -> Void)?
+    var openSettings: (() -> Void)?
 
     // MARK: What a page shows
 
@@ -789,7 +788,7 @@ final class AppModel {
     func isManaged(_ name: String) -> Bool { lock.skills[name] != nil }
 
     /// Each managed skill's copy in the store (read on every scan).
-    var storedCopies: [String: SkillCopy] = [:]
+    @Published var storedCopies: [String: SkillCopy] = [:]
 
     // MARK: Writing
 
@@ -892,7 +891,7 @@ final class AppModel {
 
     // MARK: Watching for outside changes (M4)
 
-    var externalLog: [ExternalLog.Entry] = []
+    @Published var externalLog: [ExternalLog.Entry] = []
     var watcher: FolderWatcher?
     var changeTask: Task<Void, Never>?
 
@@ -950,9 +949,9 @@ final class AppModel {
         }
     }
     private var explanationWatchTask: Task<Void, Never>?
-    @ObservationIgnored private var explanationWatcher: FolderWatcher?
+    private var explanationWatcher: FolderWatcher?
     /// The file-system event just before the last scan read the disk.
-    @ObservationIgnored private var scanEventID: FSEventStreamEventId?
+    private var scanEventID: FSEventStreamEventId?
 
     private func watchedLocations() -> (Set<String>, Set<String>, URL) {
         let adapterPaths = adapters.flatMap { adapter in
@@ -986,98 +985,98 @@ final class AppModel {
 
     // MARK: Round-9 view helpers
 
-    var sidebarShown = true
-    var sidebarCollapsed: Set<SidebarSection> = []
+    @Published var sidebarShown = true
+    @Published var sidebarCollapsed: Set<SidebarSection> = []
 
     static let sidebarRange: ClosedRange<CGFloat> = 180...300
     static let listRange: ClosedRange<CGFloat> = 300...560
     static let detailMin: CGFloat = 380
     /// The window's width, so the list never squeezes the detail pane below `detailMin`.
-    var windowWidth: CGFloat = 1180
+    @Published var windowWidth: CGFloat = 1180
     /// MCP servers each agent is set up with (read only; M6).
-    var mcpServers: [MCPServer] = []
+    @Published var mcpServers: [MCPServer] = []
     /// Short message after a change, e.g. 「已套用 web-search」.
-    var toast: String?
-    var toastPlain = false
-    var toastUndo: (() -> Void)?
+    @Published var toast: String?
+    @Published var toastPlain = false
+    @Published var toastUndo: (() -> Void)?
     /// The undo opens a preview first (「復原…」).
-    var toastUndoReviews = false
-    @ObservationIgnored var toastDismissal: Task<Void, Never>?
+    @Published var toastUndoReviews = false
+    var toastDismissal: Task<Void, Never>?
     /// 建立新 skill sheet, and what it held while its preview is open.
-    var showingCreate = false
-    @ObservationIgnored var createDraft = CreateDraftHandoff.none
+    @Published var showingCreate = false
+    var createDraft = CreateDraftHandoff.none
     /// 指令文件保持一致 (nil = off).
-    var docSync: DocSync?
+    @Published var docSync: DocSync?
     /// The start of each skill's SKILL.md (first 64 KB), for search.
-    var skillText: [String: String] = [:]
+    @Published var skillText: [String: String] = [:]
     /// The welcome panel shows once, until the user picks a way in or closes it.
-    var welcomeShown: Bool
-    var tagBook: TagBook { didSet { groupCache = [:] } }
+    @Published var welcomeShown: Bool
+    @Published var tagBook: TagBook { didSet { groupCache = [:] } }
     /// An instruction file opened from an agent or project page (instead of a skill).
-    var selectedDoc: String?
-    var globalDocs: [AgentDoc] = []
-    var projectDocs: [UUID: [AgentDoc]] = [:]
+    @Published var selectedDoc: String?
+    @Published var globalDocs: [AgentDoc] = []
+    @Published var projectDocs: [UUID: [AgentDoc]] = [:]
     /// Unsaved edits, kept while the user looks at other documents.
-    var docDrafts: [String: String] = [:]
+    @Published var docDrafts: [String: String] = [:]
     /// Conversations in the last 30 days that used each skill (Claude Code, Codex).
-    var usage: [String: Int] = [:]
+    @Published var usage: [String: Int] = [:]
     /// Names the last count looked for, and the agents whose logs were read in full.
-    var usageCounted: Set<String> = []
-    var usageReadable: Set<String> = []
-    @ObservationIgnored var usageCompletedAt: ContinuousClock.Instant?
-    @ObservationIgnored var usageTimer: Task<Void, Never>?
-    @ObservationIgnored var usageWorker: (names: Set<String>, task: Task<UsageCounter.Report?, Never>)?
-    @ObservationIgnored var usagePending: (names: Set<String>, force: Bool)?
+    @Published var usageCounted: Set<String> = []
+    @Published var usageReadable: Set<String> = []
+    var usageCompletedAt: ContinuousClock.Instant?
+    var usageTimer: Task<Void, Never>?
+    var usageWorker: (names: Set<String>, task: Task<UsageCounter.Report?, Never>)?
+    var usagePending: (names: Set<String>, force: Bool)?
     /// Skills judged unused, from the whole picture (every agent that loads
     /// them), so every page agrees.
-    var unusedNames: Set<String> = []
-    var pins: Pins
+    @Published var unusedNames: Set<String> = []
+    @Published var pins: Pins
     /// The user's pencil notes on skills.
-    var notes: SkillNotes { didSet { groupCache = [:] } }
+    @Published var notes: SkillNotes { didSet { groupCache = [:] } }
     /// Where the user says skills without any install record came from (`origins.json`).
-    var originMarks: SkillNotes
+    @Published var originMarks: SkillNotes
     /// The skill whose note is being written on its receipt, if any, and the text so far.
-    var noteEditing: String?
-    var noteDraft = ""
+    @Published var noteEditing: String?
+    @Published var noteDraft = ""
     /// The note as it was when writing began, to tell an edit from a reopen.
-    @ObservationIgnored var noteOriginal: String?
-    var dismissed: DismissedNotices
+    var noteOriginal: String?
+    @Published var dismissed: DismissedNotices
     /// The list column's filter, kept here so the detail pane follows it.
-    var listFilter: ListFilter = .all {
+    @Published var listFilter: ListFilter = .all {
         didSet { if listFilter != oldValue { recordInteraction() } }
     }
     /// The History page's search (a skill name when opened from a skill).
-    var activitySearch = ""
+    @Published var activitySearch = ""
     /// Opened from a skill's menu: History shows only that skill.
-    var activitySkill: String?
+    @Published var activitySkill: String?
     /// Managed by Tackroom or not, on top of `listFilter`.
-    var manageFilter: ManageFilter = .all {
+    @Published var manageFilter: ManageFilter = .all {
         didSet { if manageFilter != oldValue { recordInteraction() } }
     }
     /// How the skill list is ordered; pinned skills always stay on top.
-    var skillSort: SkillSort {
+    @Published var skillSort: SkillSort {
         didSet {
             if skillSort != oldValue { recordInteraction() }
             defaults?.set(skillSort.rawValue, forKey: "skillSort")
         }
     }
-    var sortReversed: Bool {
+    @Published var sortReversed: Bool {
         didSet {
             if sortReversed != oldValue { recordInteraction() }
             defaults?.set(sortReversed, forKey: "sortReversed")
         }
     }
     /// Skills just added, lit up in the list for a moment (`spotlightID` starts each run).
-    var spotlight: Set<String> = []
-    var spotlightID = 0
+    @Published var spotlight: Set<String> = []
+    @Published var spotlightID = 0
     /// Hold the exact installed copies until the next user interaction.
-    var spotlightInstallations: [String: SpotlightInstallation] = [:]
-    var installSpotlightProject: Project?
-    var proposals: [Proposal] = []
-    var explainRequests: [ExplainRequest] = []
-    @ObservationIgnored var explainExpiryTask: Task<Void, Never>?
-    @ObservationIgnored var explanationWatchedPath: String?
-    private(set) var launchProposalID: String?
+    @Published var spotlightInstallations: [String: SpotlightInstallation] = [:]
+    @Published var installSpotlightProject: Project?
+    @Published var proposals: [Proposal] = []
+    @Published var explainRequests: [ExplainRequest] = []
+    var explainExpiryTask: Task<Void, Never>?
+    var explanationWatchedPath: String?
+    @Published private(set) var launchProposalID: String?
 }
 
 private extension JournalOp {

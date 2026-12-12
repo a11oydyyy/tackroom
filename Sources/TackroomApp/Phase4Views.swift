@@ -94,7 +94,7 @@ enum CreateDraftHandoff {
 /// Write a new skill: a name, what it is for, and its instructions. Saved into
 /// Tackroom (managed) and turned on for the agents picked.
 struct CreateSkillSheet: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var purpose = ""
@@ -113,15 +113,15 @@ struct CreateSkillSheet: View {
             TwoTone(strong: L("建立新 skill"), rest: "", size: 20)
 
             field(L("名稱"), note: nameProblem, hint: L("小寫英文、數字和 -，例如 meeting-notes。建立後交給 Tackroom 管理，可在紀錄裡恢復。")) {
-                TextField("", text: $name, prompt: Text("meeting-notes").foregroundStyle(Theme.ink3))
+                TextField("", text: $name, prompt: Text("meeting-notes").foregroundColor(Theme.ink3))
                     .textFieldStyle(.plain).font(.system(size: 13, design: .monospaced))
-                    .onChange(of: name) { refreshBody() }
+                    .whenChanged(of: name) { refreshBody() }
             }
             .disabled(saving)
             field(L("用途"), note: nil, hint: L("說明功能與使用時機。AI 依此判斷何時使用。")) {
-                TextField("", text: $purpose, prompt: Text("把會議逐字稿整理成重點、決議與待辦。").foregroundStyle(Theme.ink3), axis: .vertical)
+                TextField("", text: $purpose, prompt: Text("把會議逐字稿整理成重點、決議與待辦。").foregroundColor(Theme.ink3), axis: .vertical)
                     .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...4)
-                    .onChange(of: purpose) { refreshBody() }
+                    .whenChanged(of: purpose) { refreshBody() }
             }
             .disabled(saving)
             VStack(alignment: .leading, spacing: 6) {
@@ -255,7 +255,7 @@ struct CreateSkillSheet: View {
 /// One global instruction file leads; the ones chosen follow it. Off until a
 /// main file is picked; following always goes through a preview.
 struct DocSyncCard: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @AppStorage("docSyncOpen") private var open = false
 
     var body: some View {

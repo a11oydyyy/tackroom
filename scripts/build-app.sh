@@ -20,7 +20,7 @@ swift build -c release $ARCH_FLAGS --product TackroomApp
 swift build -c release $ARCH_FLAGS --product tackroom
 BIN=$(swift build -c release $ARCH_FLAGS --show-bin-path)
 BUNDLE_ID=${TACKROOM_BUNDLE_ID:-local.tackroom.app}
-VERSION=0.2.4
+VERSION=0.2.5
 SPARKLE=(.build/artifacts/*/Sparkle/Sparkle.xcframework(N))
 [[ ${#SPARKLE} -eq 1 ]] || { echo "Expected one SwiftPM Sparkle artifact" >&2; exit 1; }
 APP=build/Tackroom.app
@@ -31,12 +31,18 @@ cp "${SPARKLE:h}/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 cp "$BIN/TackroomApp" "$APP/Contents/MacOS/Tackroom"
 # The agent command line and its how-to skill ship inside the app.
 cp "$BIN/tackroom" "$APP/Contents/Resources/tackroom"
-# SwiftPM's default build system records the deployment target (14.0) as the
+# SwiftPM's default build system records the deployment target as the
 # SDK the binary was built with, so macOS treats Tackroom as an old app and
 # keeps old-style window controls (no macOS 27 traffic lights). Record the
 # SDK it was really built with. Signing below replaces the old signature.
 MIN_OS=$(sed -n 's/.*\.macOS(\.v\([0-9]*\)).*/\1/p' Package.swift).0
+[[ "$MIN_OS" == <->.0 ]] || { echo "Missing macOS deployment target" >&2; exit 1; }
 for f in "$APP/Contents/MacOS/Tackroom" "$APP/Contents/Resources/tackroom"; do
+    # Never advertise a lower minimum than the binary was actually compiled for.
+    for a in $ARCHS; do
+        actual=$(xcrun vtool -arch "$a" -show-build "$f" | awk '/minos/ {print $2}')
+        [[ "$actual" == "$MIN_OS" ]] || { echo "$f ($a) targets $actual, expected $MIN_OS" >&2; exit 1; }
+    done
     xcrun vtool -set-build-version macos "$MIN_OS" "$SDK_OS" -replace -output "$f.tmp" "$f" 2>/dev/null
     # Remove the linker's debug map, which includes absolute paths on the build Mac.
     xcrun strip -S -o "$f" "$f.tmp"
@@ -71,7 +77,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>SUEnableSystemProfiling</key><false/>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hant</string>
   <key>CFBundleLocalizations</key><array><string>zh-Hant</string><string>zh-Hans</string><string>en</string></array>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>$MIN_OS</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

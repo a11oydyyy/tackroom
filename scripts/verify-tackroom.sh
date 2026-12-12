@@ -66,6 +66,7 @@ Screen checks:
   row agent icons                -mockAgentHover <skill>[:<agent>]
   narrow row with overflow       seed-row-agents, then -selectSkill many-agents -mockListWidth 300
   compare copies                 -selectSkill shared-diff -openCompare YES -welcomeSeen YES
+  narrow comparison              -selectSkill shared-diff -openCompare YES -welcomeSeen YES -mockListWidth 560
   install sheet                  -showInstall <folder> -snapshotWindow sheet -welcomeSeen YES
   same-name choices              -showInstall "$TACKROOM_VERIFY_DIR/fixtures/duplicates" -snapshotWindow sheet -welcomeSeen YES
   many agents in detail          -mockAgents Windsurf,Kiro,Cline -agentRowExpanded YES|NO

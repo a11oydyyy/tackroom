@@ -23,7 +23,7 @@ struct DiffReceipt: View {
                 Text(right)
             }
             .font(Typeface.aux).foregroundStyle(Theme.ink2)
-            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 2)
             ReceiptRule(double: true)
             ForEach(Array(changes.enumerated()), id: \.element.id) { i, change in

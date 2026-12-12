@@ -6,7 +6,7 @@ import TackroomKit
 /// How much of each conversation this agent's turned-on skills take, and
 /// which take the most. Shown on an agent's page, above its skills.
 struct ContextBudgetCard: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let agentID: String
 
     var body: some View {
@@ -57,7 +57,7 @@ struct ContextBudgetCard: View {
 /// A tag as a set: turn all its skills on or off for one agent at once.
 /// Folded to one line until opened, so the list stays in view.
 struct TagSwitchCard: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let tag: String
     @AppStorage("tagSwitchOpen") private var open = false
 
@@ -248,7 +248,7 @@ struct PaletteItem: Identifiable {
 /// ⌘K: find a skill, go to a page, or start something. Anything that
 /// changes files still shows its preview first.
 struct CommandPalette: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var query = ""
     @State private var index = 0
     @FocusState private var focused: Bool
@@ -258,15 +258,15 @@ struct CommandPalette: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 PathIcon(d: "M7 2.5a4.5 4.5 0 1 0 .01 0M10.5 10.5l3 3", box: 16, size: 15, lineWidth: 1.7).foregroundStyle(Theme.ink3)
-                TextField("", text: $query, prompt: Text("搜尋 skill、頁面或動作").foregroundStyle(Theme.ink3))
+                TextField("", text: $query, prompt: Text("搜尋 skill、頁面或動作").foregroundColor(Theme.ink3))
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
                     .focused($focused)
                     .onSubmit { choose(items) }
-                    .onKeyPress(.downArrow) { index = min(index + 1, max(items.count - 1, 0)); return .handled }
-                    .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
-                    .onKeyPress(.escape) { close(); return .handled }
-                    .onChange(of: query) { index = 0 }
+                    .whenPressed(.downArrow) { index = min(index + 1, max(items.count - 1, 0)); return .handled }
+                    .whenPressed(.upArrow) { index = max(index - 1, 0); return .handled }
+                    .whenPressed(.escape) { close(); return .handled }
+                    .whenChanged(of: query) { index = 0 }
                 Text("esc").font(.system(size: 10.5)).foregroundStyle(Theme.ink3)
                     .padding(.horizontal, 6).frame(height: 18)
                     .background(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line, lineWidth: 1))
@@ -288,7 +288,7 @@ struct CommandPalette: View {
                     }
                     .padding(8)
                 }
-                .onChange(of: index) { if items.indices.contains(index) { proxy.scrollTo(items[index].id) } }
+                .whenChanged(of: index) { if items.indices.contains(index) { proxy.scrollTo(items[index].id) } }
             }
             // As tall as the results, up to a limit.
             .frame(height: min(360, CGFloat(max(items.count, 1)) * 38 + 16 + (items.isEmpty ? 50 : 0)))

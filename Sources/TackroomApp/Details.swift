@@ -29,7 +29,7 @@ struct Odometer: View {
     var body: some View {
         OdometerFace(old: previous, new: shown, phase: phase)
             .monospacedDigit()
-            .onChange(of: value) { _, new in
+            .whenChanged(of: value) { _, new in
                 guard new != shown else { return }
                 if Theme.reduceMotion {
                     withAnimation(.easeInOut(duration: 0.15)) { previous = new; shown = new }
@@ -42,7 +42,7 @@ struct Odometer: View {
                 withTransaction(still) { previous = shown; shown = new; phase = 0 }
                 DispatchQueue.main.async {
                     // A short travel with a small settle, as a wheel clicks into place.
-                    withAnimation(.spring(duration: 0.34, bounce: 0.22)) { phase = 1 }
+                    withAnimation(.tackroomSpring(duration: 0.34, bounce: 0.22)) { phase = 1 }
                 }
             }
             .accessibilityLabel(Text(verbatim: value.formatted()))
@@ -496,12 +496,12 @@ enum PaperGrain {
 /// Which family the pointer is resting on in one list. A row that keeps the
 /// pointer for a moment lights its siblings (same repository or plugin); a
 /// quick pass over the list lights nothing.
-@MainActor @Observable final class FamilyGlow {
+@MainActor final class FamilyGlow: ObservableObject {
     /// The family lit now, and the row the pointer rests on.
-    private(set) var family: String?
-    private(set) var source: String?
-    @ObservationIgnored private var over: String?
-    @ObservationIgnored private var pending: Task<Void, Never>?
+    @Published private(set) var family: String?
+    @Published private(set) var source: String?
+    private var over: String?
+    private var pending: Task<Void, Never>?
 
     static let delay = Duration.milliseconds(450)
     /// Screen check in a stand-in home only: a tour step rests the pointer on a row.
@@ -541,7 +541,7 @@ enum PaperGrain {
 /// Behind a row: a faint warm wash while one of its siblings has the pointer.
 /// Its own small view, so only these redraw when the lit family changes.
 struct FamilyWash: View {
-    let glow: FamilyGlow
+    @ObservedObject var glow: FamilyGlow
     let name: String
     let family: String?
 
@@ -561,7 +561,7 @@ struct FamilyWash: View {
 /// and the day under them. A click on it writes over it; with no note, the
 /// same rule stands faint beside 「寫一則備註」, like a blank line on a form.
 struct MarginNote: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let skill: String
     /// The pointer is on the receipt's head.
     let headHovered: Bool
@@ -607,7 +607,6 @@ struct MarginNote: View {
     }
 
     private var editor: some View {
-        @Bindable var model = model
         return ruled(Theme.brand) {
             TextField(L("寫點什麼…"), text: $model.noteDraft, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -619,8 +618,8 @@ struct MarginNote: View {
                 .focused($focused)
                 .onSubmit { model.finishNote(for: skill) }
                 .onExitCommand { model.cancelNote() }
-                .onChange(of: focused) { _, now in if !now { model.finishNote(for: skill) } }
-                .onChange(of: model.noteDraft) { _, now in
+                .whenChanged(of: focused) { _, now in if !now { model.finishNote(for: skill) } }
+                .whenChanged(of: model.noteDraft) { _, now in
                     let limit = SkillNotes.limit(for: model.noteOriginal)
                     if now.count > limit { model.noteDraft = String(now.prefix(limit)) }
                 }

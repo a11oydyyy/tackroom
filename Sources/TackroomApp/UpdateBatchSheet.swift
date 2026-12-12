@@ -2,7 +2,7 @@ import SwiftUI
 import TackroomKit
 
 struct UpdateBatchSheet: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let review: UpdateBatchReview
     private let rowLabelInset: CGFloat = 20 // Native checkbox and its label spacing.
 

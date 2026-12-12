@@ -61,11 +61,11 @@ enum Theme {
     // and scale give way to short cross-fades (see `Motion`).
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Selection and things that glide to a new place.
-    static var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.34, bounce: 0.08) }
+    static var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .tackroomSpring(duration: 0.34, bounce: 0.08) }
     /// Content arriving: quick start, long soft landing.
     static var ease: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26) }
     /// The list closing a gap or opening room: no bounce, a little longer.
-    static var settle: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .smooth(duration: 0.42) }
+    static var settle: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .tackroomSmooth(duration: 0.42) }
     /// Leaving: brief, accelerating away.
     static var exit: Animation { reduceMotion ? .easeInOut(duration: 0.12) : .timingCurve(0.4, 0, 1, 1, duration: 0.14) }
     /// Hover washes and tints (a color change, so the same with reduced motion).
@@ -712,10 +712,9 @@ extension View {
 
 /// The list column's width, with its resize edge on the right.
 struct ListColumnFrame: ViewModifier {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     func body(content: Content) -> some View {
-        @Bindable var model = model
         // Never wider than leaves the detail pane its minimum.
         let room = model.windowWidth - (model.sidebarShown ? model.sidebarWidth + 8 : 0) - AppModel.detailMin
         let upper = max(AppModel.listRange.lowerBound, min(AppModel.listRange.upperBound, room))

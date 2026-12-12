@@ -41,7 +41,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Skill overview](./skill-overview.md) covers inventory scanning, agent shortcuts and overflow menus, side-by-side comparison of differing copies, broken links, project scopes, list sorting with known usage counts, fixed urgency order in 需留意, automatic tagging, sidebar sections, and drag-to-filter.
+- [Skill overview](./skill-overview.md) covers inventory scanning, agent shortcuts and overflow menus, side-by-side comparison of active copies and their agent labels, broken links, project scopes, list sorting with known usage counts, fixed urgency order in 需留意, automatic tagging, sidebar sections, and drag-to-filter.
 - [Adopt and toggle](./adopt-and-toggle.md) covers bringing skills under management, per-agent symlinks, and git history.
 - [Delete skills](./delete-skills.md) covers deleting managed and unmanaged skills, removing one agent's copy, and restoring from the toast or History.
 - [Agent proposals](./agent-proposals.md) covers CLI proposal submission, status polling, and app review UI.

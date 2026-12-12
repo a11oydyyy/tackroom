@@ -5,15 +5,14 @@ import TackroomKit
 /// Three columns as in the round-9 mockup: a floating sidebar, the list, and
 /// the detail pane. Each column draws its own top, so dividers run to the top.
 struct ContentView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var dropTargeted = false
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
+    @Environment(\.tackroomSettings) private var openSettings
 
     var body: some View {
         HStack(spacing: 0) {
             if model.sidebarShown {
-                @Bindable var model = model
                 SidebarView()
                     .frame(width: model.sidebarWidth)
                     .overlay(alignment: .trailing) {
@@ -54,7 +53,7 @@ struct ContentView: View {
         .background(GeometryReader { g in
             Color.clear
                 .onAppear { model.windowWidth = g.size.width }
-                .onChange(of: g.size.width) { model.windowWidth = g.size.width }
+                .whenChanged(of: g.size.width) { model.windowWidth = g.size.width }
         })
         .ignoresSafeArea()
         .overlay { if dropTargeted { DropOverlay() } }
@@ -94,13 +93,13 @@ struct ContentView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { openSettings() }
             }
         }
-        .onChange(of: model.selection) {
+        .whenChanged(of: model.selection) {
             model.selectedSkill = model.revealName; model.selectedSkills = []; model.selectedDoc = nil; model.listFilter = .all
             if model.selection != .activity { model.activitySearch = ""; model.activitySkill = nil }
             if let name = model.pendingOpen { model.pendingOpen = nil; model.showSkill(name) }
         }
         .sheet(item: Binding(get: { model.tagPrompt }, set: { model.tagPrompt = $0 })) { prompt in
-            TagPromptSheet(action: prompt.action).environment(model)
+            TagPromptSheet(action: prompt.action).environmentObject(model)
         }
         // Space (or 快速查看) shows the SKILL.md in Quick Look.
         .quickLookPreview(Binding(get: { model.previewURL }, set: { if $0 == nil { model.previewedSkill = nil } }))
@@ -124,10 +123,10 @@ struct ContentView: View {
         .animation(Theme.spring, value: model.proposal.map { IdentifiedPlan(plan: $0).id })
         .animation(Theme.spring, value: model.updateBatch?.id)
         .sheet(isPresented: Binding(get: { model.showingInstall }, set: { model.showingInstall = $0 })) {
-            InstallSheet().environment(model)
+            InstallSheet().environmentObject(model)
         }
         .sheet(isPresented: Binding(get: { model.showingCreate }, set: { model.showingCreate = $0 })) {
-            CreateSkillSheet().environment(model)
+            CreateSkillSheet().environmentObject(model)
         }
         .alert("上次的操作未完成", isPresented: Binding(get: { model.recoveryToShow != nil }, set: { _ in })) {
             if model.recoveryToShow?.blocker != nil {
@@ -185,7 +184,7 @@ struct DropOverlay: View {
 
 /// "已套用 X · 可以在 Activity 恢復": slides up, stays 2.5 s.
 struct ToastView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         if let toast = model.toast {
@@ -218,7 +217,7 @@ struct ToastView: View {
 }
 
 struct TagPromptSheet: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let action: TagPrompt.Action
 
     var body: some View {

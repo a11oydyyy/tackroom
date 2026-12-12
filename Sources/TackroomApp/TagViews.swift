@@ -19,7 +19,7 @@ extension AppModel {
 /// Menu items: every tag with a check, then 「新增標籤…」. Used in the 「…」 menu
 /// and in the list's right-click menu (for one skill or the whole selection).
 struct TagMenuItems: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let names: [String]
 
     var body: some View {
@@ -36,7 +36,7 @@ struct TagMenuItems: View {
 
 /// Small tag chip: colored dot + name.
 struct TagChip: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let name: String
     var state: TagState = .all
     var removable = false
@@ -73,7 +73,7 @@ struct TagChip: View {
 /// A tag on one skill. The main (first) one shows its icon, which is the icon
 /// the list uses; click another to make it the main one. × takes a tag off.
 struct SkillTagChip: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let skill: String
     let tag: String
     let primary: Bool
@@ -129,7 +129,7 @@ struct SkillTagChip: View {
 
 /// The detail pane's tag row: the skill's tags, then 「＋ 標籤」.
 struct SkillTagRow: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let name: String
     /// Quiet text tags, set in a line of particulars.
     var plain = false
@@ -182,13 +182,13 @@ struct SkillTagRow: View {
         .buttonStyle(HoverTint(radius: 8))
         // Line the text up with the page when it is the only item.
         .padding(.leading, model.tags(of: name).isEmpty && !plain ? -6 : 0)
-        .popover(isPresented: $picking, arrowEdge: .bottom) { TagPicker(names: [name]).environment(model) }
+        .popover(isPresented: $picking, arrowEdge: .bottom) { TagPicker(names: [name]).environmentObject(model) }
     }
 }
 
 /// Popover: type to find or create a tag; click to put it on or take it off.
 struct TagPicker: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let names: [String]
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -258,7 +258,7 @@ struct TagPicker: View {
 
 /// Shown when more than one skill is selected in the list.
 struct BatchPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let names: [String]
     let item: SidebarItem
 

@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Tackroom",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v13)],
     products: [
         .library(name: "TackroomKit", targets: ["TackroomKit"]),
         .executable(name: "TackroomApp", targets: ["TackroomApp"]),

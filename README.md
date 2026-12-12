@@ -48,7 +48,7 @@ Several agents also read each other's folders (Cursor and OpenCode read `~/.clau
 
 ## Requirements
 
-- macOS 14 or later, Apple silicon or Intel
+- macOS 13 Ventura or later, Apple silicon or Intel (Tackroom 0.2.5 and later)
 - Xcode 16 or later (Swift 6) to build from source
 - `git` (comes with the Xcode command line tools)
 
@@ -61,7 +61,7 @@ cd tackroom
 open build/Tackroom.app
 ```
 
-The app is not notarized yet. If you download a prebuilt copy instead of building it, macOS will say it cannot verify the developer. Try to open it once, then go to **System Settings › Privacy & Security**, click **Open Anyway** next to the message about Tackroom, and confirm (on macOS 14 you can also right-click the app and choose **Open**). Builds run on Apple silicon and Intel Macs. For signing and notarizing a release, see [docs/RELEASING.md](docs/RELEASING.md).
+The app is not notarized yet. If you download a prebuilt copy instead of building it, macOS will say it cannot verify the developer. Try to open it once, then go to **System Settings › Privacy & Security**, click **Open Anyway** next to the message about Tackroom, and confirm (on macOS 14 you can also right-click the app and choose **Open**). Choose the universal download for Apple silicon or Intel. The smaller Intel download is for Intel Macs only. For signing and notarizing a release, see [docs/RELEASING.md](docs/RELEASING.md).
 
 Starting with 0.2.4, choose **Tackroom › Check for Updates…** or use Settings to review a new version and install it. You can turn off daily checks in Settings. If you have 0.2.3 or earlier, quit Tackroom and replace it once with the [latest preview](https://github.com/a11oydyyy/tackroom/releases).
 
@@ -124,7 +124,9 @@ Tackroom 是 macOS 原生 app，管理 [Agent Skills](https://agentskills.io)（
 
 **支援的 agent**：可讀寫 Claude Code、Codex、Antigravity、DeepSeek Harness、Cursor、OpenCode、Gemini CLI；僅能檢視（依各家官方文件，未經實機測試，安裝後才會列出）GitHub Copilot、Devin CLI、OpenClaw、Hermes Agent、Cline、Kiro、Factory Droid、Amp、Roo Code、Kilo Code、Qwen Code、Trae、Goose、Augment、Junie、Continue、Crush、Zed、Warp、Kimi Code、OpenHands、Qoder、Mistral Vibe。每個 agent 都以自己的圖示顯示：已安裝其 app 時使用 app 圖示，否則使用 Tackroom 內附的官方標誌（來源見 `Resources/AgentIcons/SOURCES.md`；名稱與標誌為各自所有者的商標）。
 
-**建置**：需要 macOS 14 以上（Apple 晶片或 Intel）與 Xcode 16 以上。執行 `./scripts/build-app.sh` 後開啟 `build/Tackroom.app`。這個 app 目前還沒有經過 Apple 公證，第一次開啟時先試著打開一次，再到「系統設定 › 隱私權與安全性」按「強制打開」並確認（macOS 14 也可以在 app 上按右鍵選「打開」）。正式簽章與公證的步驟見 docs/RELEASING.md。MCP 請求顯示的送出者是 agent 連線時自己報的名字；也可以在 MCP 設定加環境變數 `TACKROOM_AGENT=<agent 代號>` 指定。
+**系統需求**　Tackroom 0.2.5 起支援 macOS 13 Ventura 以上（Apple 晶片或 Intel）。通用版適用於兩種晶片，Intel 專用版檔案較小。
+
+**建置**　從原始碼建置需 Xcode 16 以上。執行 `./scripts/build-app.sh` 後開啟 `build/Tackroom.app`。這個 app 目前還沒有經過 Apple 公證，第一次開啟時先試著打開一次，再到「系統設定 › 隱私權與安全性」按「強制打開」並確認（macOS 14 也可以在 app 上按右鍵選「打開」）。正式簽章與公證的步驟見 docs/RELEASING.md。MCP 請求顯示的送出者是 agent 連線時自己報的名字；也可以在 MCP 設定加環境變數 `TACKROOM_AGENT=<agent 代號>` 指定。
 
 **安全原則**：確認前不做任何變更；移除的檔案放進垃圾桶；保管區是 git repo，紀錄可以恢復；skill 透過增刪捷徑管理；Claude Code 和 Codex 的全域 MCP 設定只有在預覽並確認後才會寫入；透過 Tackroom 加入 MCP 時，偵測到的金鑰會存入 macOS 鑰匙圈；安裝與更新 skill、檢查與下載 Tackroom 新版時會連網。
 

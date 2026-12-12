@@ -37,7 +37,7 @@ struct PlanSheet: View {
 }
 
 struct PlanConfirmationButtons: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let plan: Plan
 
     var body: some View {
