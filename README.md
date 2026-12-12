@@ -63,6 +63,8 @@ open build/Tackroom.app
 
 The app is not notarized yet. If you download a prebuilt copy instead of building it, macOS will say it cannot verify the developer. Try to open it once, then go to **System Settings › Privacy & Security**, click **Open Anyway** next to the message about Tackroom, and confirm (on macOS 14 you can also right-click the app and choose **Open**). Builds run on Apple silicon and Intel Macs. For signing and notarizing a release, see [docs/RELEASING.md](docs/RELEASING.md).
 
+Starting with 0.2.4, choose **Tackroom › Check for Updates…** or use Settings to review a new version and install it. You can turn off daily checks in Settings. If you have 0.2.3 or earlier, quit Tackroom and replace it once with the [latest preview](https://github.com/a11oydyyy/tackroom/releases).
+
 Optional: in **Settings › Agent command line tool**, install `tackroom` into `~/.local/bin` so agents can look up skills and send requests.
 
 ### Connect an agent via MCP
@@ -80,7 +82,7 @@ The sender shown on a request is the name the agent's MCP client reports when it
 - For skills, Tackroom adds or removes **links** in agent folders. It changes user-scope MCP settings in Claude Code and Codex only after you review and confirm the plan. Recognized MCP secrets added through Tackroom go to the macOS Keychain. Other agents, project MCP settings and plugin MCP settings are read-only.
 - macOS may request Keychain access again after an app update. If an MCP server using the Tackroom launcher fails to start, unlock the login Keychain and use Keychain Access to review the Tackroom MCP item’s access for the updated launcher at `~/.tackroom/bin/tackroom`.
 - Agents can only propose changes; you approve them in the app.
-- Network access is limited to fetching skills you install and checking their upstream for updates.
+- Tackroom contacts skill sources for installs and updates. App update checks fetch a signed feed from GitHub. [Sparkle](https://sparkle-project.org/) verifies the feed and downloaded archive. Its license is included in the app.
 
 ## Development
 
@@ -97,7 +99,7 @@ swift test                        # unit tests (they only use temporary folders)
 
 ## Known limitations
 
-- Early preview: no automatic app updates, no notarized build yet.
+- Preview builds are locally signed and have not been notarized by Apple.
 - Support for the read-only agents above follows each agent's documentation (and the agent table of the `skills` command line) and has not been tested on a real install.
 
 ## License
@@ -124,7 +126,9 @@ Tackroom 是 macOS 原生 app，管理 [Agent Skills](https://agentskills.io)（
 
 **建置**：需要 macOS 14 以上（Apple 晶片或 Intel）與 Xcode 16 以上。執行 `./scripts/build-app.sh` 後開啟 `build/Tackroom.app`。這個 app 目前還沒有經過 Apple 公證，第一次開啟時先試著打開一次，再到「系統設定 › 隱私權與安全性」按「強制打開」並確認（macOS 14 也可以在 app 上按右鍵選「打開」）。正式簽章與公證的步驟見 docs/RELEASING.md。MCP 請求顯示的送出者是 agent 連線時自己報的名字；也可以在 MCP 設定加環境變數 `TACKROOM_AGENT=<agent 代號>` 指定。
 
-**安全原則**：確認前不做任何變更；移除的檔案放進垃圾桶；保管區是 git repo，紀錄可以恢復；skill 透過增刪捷徑管理；Claude Code 和 Codex 的全域 MCP 設定只有在預覽並確認後才會寫入；透過 Tackroom 加入 MCP 時，偵測到的金鑰會存入 macOS 鑰匙圈；只有安裝 skill 和檢查更新時才會連網。
+**安全原則**：確認前不做任何變更；移除的檔案放進垃圾桶；保管區是 git repo，紀錄可以恢復；skill 透過增刪捷徑管理；Claude Code 和 Codex 的全域 MCP 設定只有在預覽並確認後才會寫入；透過 Tackroom 加入 MCP 時，偵測到的金鑰會存入 macOS 鑰匙圈；安裝與更新 skill、檢查與下載 Tackroom 新版時會連網。
+
+**更新 Tackroom**　從 0.2.4 起，可在「Tackroom → 檢查更新…」或「設定」查看新版說明並安裝。預設每天向 GitHub 檢查一次，可在設定關閉。使用 0.2.3 或更早版本，請先結束程式並手動換成[新版](https://github.com/a11oydyyy/tackroom/releases)。
 
 更新 Tackroom 後，macOS 可能要求重新授權鑰匙圈。如果使用 Tackroom 啟動器的 MCP 無法啟動，請解鎖登入鑰匙圈，在「鑰匙圈存取」核對 Tackroom MCP 項目對更新後啟動器 `~/.tackroom/bin/tackroom` 的存取權。
 

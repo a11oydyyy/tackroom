@@ -10,6 +10,24 @@ Produces `build/Tackroom.app` for Apple silicon and Intel Macs, signed locally.
 People who download it have to allow it once in System Settings › Privacy & Security › Open Anyway.
 `TACKROOM_ARCHS=arm64` builds for Apple silicon only, which is faster while developing.
 
+## In-app updates
+
+Keep the official bundle ID `local.tackroom.app` and its existing Sparkle public key. The corresponding Ed25519 private key stays in the release Mac’s login Keychain under that account. Never commit or export it. A different bundle ID disables the official updater. The ad-hoc GUI build needs a library validation exception to load Sparkle without a Team ID. Developer ID builds sign the framework and its helpers with the app identity and keep library validation enabled.
+
+1. Bump the numeric version in `scripts/build-app.sh` and the MCP server version together. Run `./scripts/check.sh` and build the final app. Check both architectures and the bundle signature.
+2. Package the finished app and write a short HTML fragment with the changes. From the repository root run the following commands, substituting the new version.
+
+   ```sh
+   version=0.2.4
+   archive="build/Tackroom-$version-macOS.zip"
+   ditto -c -k --keepParent --norsrc build/Tackroom.app "$archive"
+   (cd build && shasum -a 256 "Tackroom-$version-macOS.zip" > "Tackroom-$version-macOS.zip.sha256")
+   ./scripts/appcast.sh "$archive" build/notes.html
+   ```
+
+3. The script uses the pinned Sparkle tools to sign and CryptoKit to verify the ZIP and `appcast.xml`. Commit the unmodified feed with the version changes. Push the tag and publish the exact ZIP and checksum to the corresponding GitHub Release. Verify the public download before advancing main. The feed serves preview builds even when GitHub labels them as prereleases.
+4. Compare the published [feed](https://raw.githubusercontent.com/a11oydyyy/tackroom/main/appcast.xml) with the signed file. Check for updates from the packaged app. Never repackage an archive after signing.
+
 ## Signed and notarized build
 
 Notarization lets people open the app with a double-click, without the
@@ -35,7 +53,7 @@ Each release:
 ```bash
 TACKROOM_SIGN_ID="Developer ID Application: <Name> (<TEAMID>)" \
 TACKROOM_BUNDLE_ID=io.github.<user>.tackroom ./scripts/build-app.sh
-TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.3
+TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.4
 ```
 
 `notarize.sh` uploads the app, waits for Apple, staples the ticket, checks it

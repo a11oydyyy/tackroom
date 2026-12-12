@@ -349,7 +349,7 @@ struct CommandPalette: View {
             PaletteItem(id: "a:create", kind: .action, title: L("建立新 skill…"), detail: "⇧⌘N", icon: "square.and.pencil") { [model] in
                 model.showingCreate = true
             },
-            PaletteItem(id: "a:updates", kind: .action, title: L("立即檢查更新"), detail: "⇧⌘U", icon: "arrow.clockwise") { [model] in
+            PaletteItem(id: "a:updates", kind: .action, title: L("檢查 Skill 更新"), detail: "⇧⌘U", icon: "arrow.clockwise") { [model] in
                 model.checkUpdates()
             },
             PaletteItem(id: "a:rescan", kind: .action, title: L("重新掃描"), detail: "⌘R", icon: "arrow.triangle.2.circlepath") { [model] in

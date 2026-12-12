@@ -33,11 +33,13 @@ private enum TackroomEntry {
 struct TackroomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @StateObject private var updates = AppUpdates()
 
     var body: some Scene {
         WindowGroup("Tackroom", id: "main") {
             MainWindowContent(model: model)
                 .task {
+                    updates.start(model: model)
                     model.refreshMCPLauncher()
                     model.applyMenuBarSetting()
                     await model.refresh()
@@ -51,6 +53,12 @@ struct TackroomApp: App {
         // dividers run all the way up.
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .appInfo) {
+                if updates.available {
+                    Button(L("檢查更新…")) { updates.check() }
+                        .disabled(!updates.canCheck || model.isWriting)
+                }
+            }
             CommandGroup(before: .sidebar) {
                 AppearanceMenu()
                 Divider()
@@ -61,7 +69,7 @@ struct TackroomApp: App {
                     Task { await model.refresh(forceUsage: true) }
                 }
                     .keyboardShortcut("r")
-                Button("立即檢查更新") { model.checkUpdates() }
+                Button("檢查 Skill 更新") { model.checkUpdates() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
                 Button("安裝 skill…") { model.installSource = nil; model.showingInstall = true }
                     .keyboardShortcut("n")
@@ -93,7 +101,7 @@ struct TackroomApp: App {
         }
 
         Settings {
-            SettingsView()
+            SettingsView(updates: updates)
                 .environment(model)
                 .environment(\.locale, AppLanguage.locale)
         }
@@ -300,7 +308,7 @@ enum KeyboardHelp {
          L("⌘1 – ⌘6　前往總覽、更新、Agent 請求、紀錄、文件、MCP"),
          L("⇧⌘T　自動分類"), L("⌘F　搜尋"), L("↑ ↓　在清單中移動"), L("空白鍵　快速查看 SKILL.md"),
          L("⌘ 點按 / ⇧ 點按　選取多個 skill"), L("Esc　取消多選或清除搜尋"),
-         L("Return　確認預覽（同意變更）"), L("⌘N　安裝 skill"), L("⇧⌘N　建立新 skill"), L("⌘R　重新掃描"), L("⇧⌘U　立即檢查更新"),
+         L("Return　確認預覽（同意變更）"), L("⌘N　安裝 skill"), L("⇧⌘N　建立新 skill"), L("⌘R　重新掃描"), L("⇧⌘U　檢查 Skill 更新"),
          L("⌘S　儲存正在編輯的文件")]
     }
 }

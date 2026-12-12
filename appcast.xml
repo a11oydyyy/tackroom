@@ -1,0 +1,21 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Tackroom</title>
+        <item>
+            <title>0.2.4</title>
+            <pubDate>Sat, 12 Dec 2026 03:09:37 -0800</pubDate>
+            <sparkle:version>0.2.4</sparkle:version>
+            <sparkle:shortVersionString>0.2.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<p>從「Tackroom → 檢查更新…」或設定查看新版並安裝。可在設定關閉每日檢查。⇧⌘U 仍用於檢查 Skill 更新。</p>
+<p>Check for app updates from the Tackroom menu or Settings. Turn off daily checks in Settings. ⇧⌘U still checks for skill updates.</p>
+]]></description>
+            <enclosure url="https://github.com/a11oydyyy/tackroom/releases/download/v0.2.4/Tackroom-0.2.4-macOS.zip" length="16154646" type="application/octet-stream" sparkle:edSignature="PEIr7Cmz8uWdMcLzK6wjm7W+NFIcHhp9/CtLmsPJubo+ziK9PqVjPAv4HcZvQ5wyQVvV3Ovdnb127p1XF1gNCw=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: 1zTQpJERBN5txyr4LiWr9796R5cAjgcwFXEsAK6/jawSdd+rBBH//pHRXibAgomTXuLXrRW/Q5mOLlRWtXeKBA==
+length: 1395
+-->

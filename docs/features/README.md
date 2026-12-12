@@ -45,5 +45,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Adopt and toggle](./adopt-and-toggle.md) covers bringing skills under management, per-agent symlinks, and git history.
 - [Delete skills](./delete-skills.md) covers deleting managed and unmanaged skills, removing one agent's copy, and restoring from the toast or History.
 - [Agent proposals](./agent-proposals.md) covers CLI proposal submission, status polling, and app review UI.
-- [Install and updates](./install-and-updates.md) covers install risk checks, selection-specific previews, the new-skill spotlight, offline update inspection, and batch review, shared selection, and restore.
+- [Install and updates](./install-and-updates.md) covers signed app updates, install risk checks, selection-specific previews, the new-skill spotlight, offline update inspection, and batch review, shared selection, and restore.
 - [MCP and docs](./mcp-and-docs.md) covers user-scope MCP switches, batch adding, Keychain previews, undo, and interrupted operations for Claude Code and Codex, plus agent instruction docs.

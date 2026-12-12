@@ -235,7 +235,7 @@
 "沒有待處理事項。" = "Nothing to handle.";
 "%lld 個在外部被修改" = "%lld changed outside";
 "打開 Tackroom" = "Open Tackroom";
-"立即檢查更新" = "Check for Updates Now";
+"檢查 Skill 更新" = "Check for Skill Updates";
 "%@ 有 %@" = "%@: %@";
 "將資料夾或 .zip 拖到選單列圖示即可安裝" = "Drop a folder or .zip on the menu bar icon to install it";
 "上次檢查：" = "Last checked: ";
@@ -767,7 +767,7 @@
 "Esc　取消多選或清除搜尋" = "Esc　Clear the selection or the search";
 "Return　確認預覽（同意變更）" = "Return　Confirm a preview (approve the change)";
 "↑ ↓　在清單中移動" = "↑ ↓　Move through the list";
-"⇧⌘U　立即檢查更新" = "⇧⌘U　Check for updates now";
+"⇧⌘U　檢查 Skill 更新" = "⇧⌘U　Check for Skill Updates";
 "⌘ 點按 / ⇧ 點按　選取多個 skill" = "⌘-click / ⇧-click　Select several skills";
 "⌘1 – ⌘6　前往總覽、更新、Agent 請求、紀錄、文件、MCP" = "⌘1 – ⌘6　Go to All Skills, Updates, Agent Requests, History, Documents, MCP";
 "⌘F　搜尋" = "⌘F　Search";
@@ -1270,3 +1270,7 @@
 "這個更新已不在待審清單。" = "This update is no longer pending.";
 "新版改了名稱，請逐一審閱" = "The new version renames this skill. Review it individually.";
 "待審的更新已改變，請重新開啟「全部更新…」。" = "The pending updates changed. Open Update All… again.";
+
+"檢查更新…" = "Check for Updates…";
+
+"每天自動檢查 Tackroom 更新" = "Automatically check for Tackroom updates daily";

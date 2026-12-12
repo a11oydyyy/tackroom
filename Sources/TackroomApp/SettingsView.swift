@@ -4,6 +4,7 @@ import TackroomKit
 /// General choices, where each agent's skills are read from (and moving an
 /// agent's own folder), and the agent command line.
 struct SettingsView: View {
+    @ObservedObject var updates: AppUpdates
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -20,6 +21,18 @@ struct SettingsView: View {
                     Text(model.dismissed.keys.isEmpty ? L("沒有已忽略的提醒") : L("已忽略的提醒：\(model.dismissed.keys.count) 個"))
                     Spacer()
                     Button("全部恢復") { model.restoreAllDismissed() }.disabled(model.dismissed.keys.isEmpty)
+                }
+            }
+            if updates.available {
+                Section("Tackroom") {
+                    HStack {
+                        Text("Tackroom \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+                        Spacer()
+                        Button(L("檢查更新…")) { updates.check() }
+                            .disabled(!updates.canCheck || model.isWriting)
+                    }
+                    Toggle(L("每天自動檢查 Tackroom 更新"),
+                           isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic))
                 }
             }
             Section {

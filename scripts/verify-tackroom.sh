@@ -46,6 +46,7 @@ Commands:
   seed-row-agents                 Add many-agents to seven global agent folders in the stand-in home
   seed-updates                    Add four managed skills with pending local Git updates
   cli [--] <args...>              Run tackroom CLI inside isolated TACKROOM_HOME
+  app-updates <out.png>           Capture the packaged app’s update controls with scheduling off
   snapshot <out.png> [-- args...] Launch TackroomApp in isolated home, capture PNG, stop PID
   spotlight-frames <dir> [-- args...]
                                   Record spotlight frames and times in a new directory
@@ -364,7 +365,13 @@ PY
         env TACKROOM_HOME="$HOME_DIR" HOME="$HOME_DIR" CFFIXED_USER_HOME="$HOME_DIR" "$CLI_BIN" "$@"
         ;;
 
-    snapshot)
+    app-updates|snapshot)
+        if [[ "$cmd" == app-updates ]]; then
+            [[ $# == 1 ]] || usage
+            APP_BIN="$REPO_ROOT/build/Tackroom.app/Contents/MacOS/Tackroom"
+            [[ -x "$APP_BIN" ]] || { echo "Run ./scripts/build-app.sh first" >&2; exit 1; }
+            set -- "$1" -- -verifyAppUpdates YES -SUEnableAutomaticChecks NO -snapshotWindow settings -welcomeSeen YES
+        fi
         require_seeded
         [[ -x "$APP_BIN" ]] || { echo "verify-tackroom: missing $APP_BIN; run ./scripts/check.sh" >&2; exit 1; }
         [[ $# -ge 1 ]] || usage

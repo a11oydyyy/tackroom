@@ -6,6 +6,7 @@ Install and updates let a user preview a local folder, `.zip`, or GitHub skill w
 
 - `install-sheet` opens the install modal prefilled with a local folder or GitHub target and computes risk notes.
 - `install-spotlight` highlights newly installed skills after confirmation.
+- `app-updates` shows the installed app version, manual update check and daily check preference.
 - `updates-offline` compares a fresh GitHub install with its cached upstream version.
 - `updates-cli` checks upstream status for managed skills (`tackroom updates --json`).
 - `updates-ui` opens the `更新` view showing pending upstream updates or the empty state.
@@ -14,6 +15,7 @@ Install and updates let a user preview a local folder, `.zip`, or GitHub skill w
 ## How to get to it (user POV)
 
 - Press `⌘N` or drag a folder/`.zip` onto `TackroomApp` to open the install sheet.
+- Choose `Tackroom → 檢查更新…` or use the same button in Settings to check the app itself.
 - Select `更新` in the sidebar or press `⌘⇧U` to check upstream updates.
 - Click `全部更新…` in `待審` when at least two updates are pending.
 - Run `tackroom updates --no-fetch` to compare against the cached upstream version.
@@ -25,6 +27,7 @@ Preconditions:
 - `./scripts/verify-tackroom.sh doctor` passes and `seed` has run.
 - `$TACKROOM_VERIFY_DIR/fixtures/installable-skill/SKILL.md` exists.
 
+- **Check the packaged app.** After building the bundle and seeding the verification home, run `./scripts/verify-tackroom.sh app-updates "$TACKROOM_VERIFY_DIR/artifacts/app-updates.png"`. Confirm the version, button and disabled daily schedule. Normal isolated launches skip Sparkle. Use a disposable app with a dedicated bundle ID, isolated home and local test feed for install tests. A changed feed must fail signature verification. A valid newer version must show release notes, install after confirmation, relaunch and report the new version. Check again for the up-to-date result.
 - **Open install sheet for local fixture.** Launch `TackroomApp` with `-showInstall`. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/install-sheet.png" -- -showInstall "$TACKROOM_VERIFY_DIR/fixtures/installable-skill" -snapshotWindow sheet -welcomeSeen YES -appearance light`. Check the risk result and preview for `installable-skill`. In the isolated app, change the selected agents and switch projects rapidly. Confirm that only the latest selection can be installed and that clearing all agents disables installation.
 - **Choose between same-name skills.** Open the sheet with `-showInstall "$TACKROOM_VERIFY_DIR/fixtures/duplicates" -snapshotWindow sheet -welcomeSeen YES`. Both copies start unchecked. Only `beta/demo` has a script warning. Selecting either copy deselects the other.
 - **Check CLI updates.** Run `updates` in isolated mode. Run `./scripts/verify-tackroom.sh cli -- updates --json`. Exit code `0` and stdout outputs `[]` when no managed GitHub skills exist.

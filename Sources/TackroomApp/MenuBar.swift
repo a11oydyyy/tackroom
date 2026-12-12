@@ -145,7 +145,7 @@ enum MenuBarIcon {
 }
 
 /// The popover: two-tone summary, one row per kind of waiting item, the drop
-/// hint, then 打開 Tackroom and 立即檢查更新.
+/// hint, then 打開 Tackroom and 檢查 Skill 更新.
 struct MenuPanel: View {
     @Environment(AppModel.self) private var model
     let close: () -> Void
@@ -192,7 +192,7 @@ struct MenuPanel: View {
 
             Theme.line.frame(height: 1).padding(.vertical, 6).padding(.horizontal, 4)
             menuItem(L("打開 Tackroom"), key: "⌘O") { open(nil) }.keyboardShortcut("o")
-            menuItem(model.isCheckingUpdates ? L("檢查中…") : L("立即檢查更新"), key: "") { model.checkUpdates() }
+            menuItem(model.isCheckingUpdates ? L("檢查中…") : L("檢查 Skill 更新"), key: "") { model.checkUpdates() }
             Text(model.lastCheckProblem.map { L("無法檢查：") + $0 }
                  ?? model.lastUpdateCheck.map { L("上次檢查：") + When.text($0) + " " + $0.formatted(date: .omitted, time: .shortened) } ?? L("尚未檢查更新"))
                 .font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink3)

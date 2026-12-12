@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+- Check for Tackroom updates from the app menu or Settings. Review the release notes, install the signed download and relaunch. Daily checks can be turned off in Settings.
+- The separate Check for Skill Updates command keeps its ⇧⌘U shortcut.
+- Upgrading from 0.2.3 or earlier requires one manual download.
+
 ## 0.2.3
 
 - Skill list icons no longer overlap. On crowded rows, open the +N menu to jump to another agent with the same skill selected. The menu adapts as you resize the list.
