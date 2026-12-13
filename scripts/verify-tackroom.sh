@@ -54,7 +54,7 @@ Commands:
   seed-row-agents                 Add many-agents to seven global agent folders in the stand-in home
   seed-updates                    Add four managed skills with pending local Git updates
   cli [--] <args...>              Run tackroom CLI inside isolated TACKROOM_HOME
-  app-updates <out.png>           Verify manual app updates by default and capture Settings
+  app-updates <out.png>           Check the build’s update defaults and capture Settings with scheduling off
   snapshot <out.png> [-- args...] Launch TackroomApp in isolated home, capture PNG, stop PID
   snapshot-scan <out.png>         Capture real scan progress while the isolated proposal queue is busy
   spotlight-frames <dir> [-- args...]
@@ -586,15 +586,17 @@ PYLOCK
             [[ $# == 1 ]] || usage
             APP_BIN="$REPO_ROOT/build/Tackroom.app/Contents/MacOS/Tackroom"
             [[ -x "$APP_BIN" ]] || { echo "Run ./scripts/build-app.sh first" >&2; exit 1; }
-            # Inspect the build's own defaults. A launch override would hide a regression.
+            # Inspect the build's own defaults: daily checks on, unattended installs off.
             info="${APP_BIN:h:h}/Info.plist"
-            for key in SUEnableAutomaticChecks SUAllowsAutomaticUpdates; do
-                [[ "$(plutil -extract "$key" raw -expect bool -o - "$info")" == false ]] || {
-                    echo "Expected $key to be false in $info" >&2
+            for default in SUEnableAutomaticChecks=true SUAllowsAutomaticUpdates=false; do
+                key="${default%%=*}" expected="${default#*=}"
+                [[ "$(plutil -extract "$key" raw -expect bool -o - "$info")" == "$expected" ]] || {
+                    echo "Expected $key to be $expected in $info" >&2
                     exit 1
                 }
             done
-            set -- "$1" -- -verifyAppUpdates YES -snapshotWindow settings -welcomeSeen YES
+            # Scheduling stays off for this launch, so the capture never contacts the update feed.
+            set -- "$1" -- -verifyAppUpdates YES -SUEnableAutomaticChecks NO -snapshotWindow settings -welcomeSeen YES
         fi
         require_seeded
         [[ -x "$APP_BIN" ]] || { echo "verify-tackroom: missing $APP_BIN; run ./scripts/check.sh" >&2; exit 1; }

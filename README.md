@@ -67,7 +67,7 @@ open build/Tackroom.app
 
 The app is not notarized yet. If you download a prebuilt copy instead of building it, macOS will say it cannot verify the developer. Try to open it once, then go to **System Settings › Privacy & Security**, click **Open Anyway** next to the message about Tackroom, and confirm (on macOS 14 you can also right-click the app and choose **Open**). Choose the universal download for Apple silicon or Intel. The smaller Intel download is for Intel Macs only. For signing and notarizing a release, see [docs/RELEASING.md](docs/RELEASING.md).
 
-This build leaves daily app checks off by default. **Tackroom › Check for Updates…** and Settings still allow manual checks. Installing an official release replaces local customizations. To keep them, merge upstream changes and rebuild. Skill pack update settings are independent.
+Starting with 0.2.4, choose **Tackroom › Check for Updates…** or use Settings to review a new version and install it. You can turn off daily checks in Settings. If you have 0.2.3 or earlier, quit Tackroom and replace it once with the [latest preview](https://github.com/a11oydyyy/tackroom/releases). Skill pack update settings are independent.
 
 Optional: in **Settings › Agent command line tool**, install `tackroom` into `~/.local/bin` so agents can look up skills and send requests.
 
@@ -147,7 +147,7 @@ Tackroom 是 macOS 原生 app，管理 [Agent Skills](https://agentskills.io)（
 
 **安全原則**：確認前不做任何變更；移除的檔案放進垃圾桶；保管區是 git repo，紀錄可以恢復；skill 透過增刪捷徑管理；Claude Code 和 Codex 的全域 MCP 設定只有在預覽並確認後才會寫入；透過 Tackroom 加入 MCP 時，偵測到的金鑰會存入 macOS 鑰匙圈；安裝與更新 skill、檢查與下載 Tackroom 新版時會連網。
 
-**更新 Tackroom**　此版本預設關閉每日檢查，仍可在「Tackroom → 檢查更新…」或「設定」手動檢查。安裝官方版本會覆蓋本機客製功能。若要保留這些功能，請合併上游變更後重新編譯。技能包的更新設定獨立運作。
+**更新 Tackroom**　從 0.2.4 起，可在「Tackroom → 檢查更新…」或「設定」查看新版說明並安裝。預設每天向 GitHub 檢查一次，可在設定關閉。使用 0.2.3 或更早版本，請先結束程式並手動換成[新版](https://github.com/a11oydyyy/tackroom/releases)。技能包的更新設定獨立運作。
 
 啟用 CLI 輔助時，所選工具會收到技能文件或適配說明，可能使用線上服務。自動重新適配需為各 skill 和 agent 另行授權。
 
