@@ -3,7 +3,7 @@ import Foundation
 /// Removes Tackroom's own leftovers: downloads and unpacked archives in the
 /// temporary folder, and old merge previews in the caches folder.
 public enum TempSweep {
-    static let prefixes = ["tackroom-gh-", "tackroom-source-", "tackroom-zip-", "tackroom-restore-", "tackroom-export-", "tackroom-new-"]
+    static let prefixes = ["tackroom-gh-", "tackroom-source-", "tackroom-zip-", "tackroom-restore-", "tackroom-export-", "tackroom-new-", "tackroom-member-"]
 
     /// Deletes only folders whose names Tackroom chose and that nobody touched
     /// for `age` (a day for downloads, a week for merge previews).

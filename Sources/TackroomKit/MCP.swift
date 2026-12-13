@@ -372,19 +372,9 @@ public enum MCPInventory {
         if adapter.id == "codex" {
             // Enabled plugins in config.toml → newest cached version's .mcp.json.
             guard let cache = adapter.mcpPluginFiles.first.map(Paths.expand),
-                  let config = adapter.mcpFiles.first.map(Paths.expand),
-                  let text = try? String(contentsOfFile: config, encoding: .utf8) else { return [] }
-            for table in MiniTOML.parse(text) where table.name.hasPrefix("plugins.") && table.values["enabled"]?.bool == true {
-                let id = String(table.name.dropFirst("plugins.".count))
-                let parts = id.split(separator: "@").map(String.init)
-                guard parts.count == 2 else { continue }
-                let dir = (cache as NSString).appendingPathComponent("\(parts[1])/\(parts[0])")
-                let versions = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [])
-                    .filter { !$0.hasPrefix(".") }
-                    .sorted { $0.compare($1, options: .numeric) == .orderedAscending }
-                guard let latest = versions.last else { continue }
-                let file = (dir as NSString).appendingPathComponent("\(latest)/.mcp.json")
-                out += read(file, adapter: adapter, scope: .global, project: nil, plugin: parts[0])
+                  let config = adapter.mcpFiles.first.map(Paths.expand) else { return [] }
+            for plugin in SkillPlugin.codex(cache: cache, config: config) {
+                out += read(plugin.directory + "/.mcp.json", adapter: adapter, scope: .global, project: nil, plugin: plugin.name)
             }
             return out
         }

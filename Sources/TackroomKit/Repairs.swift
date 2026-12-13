@@ -46,67 +46,206 @@ extension Operations {
                           empty: L("沒有 Tackroom 可以移除的失效捷徑。"))
     }
 
+    public func canRepairBrokenLinks(_ group: SkillGroup) -> Bool {
+        group.managementEntry == nil && group.placements.contains(where: isPersonalBrokenLink)
+    }
+
+    private func isPersonalBrokenLink(_ p: Placement) -> Bool {
+        p.scope == .global && !p.isHarnessOwned && p.copy.isBrokenLink && p.copy.linkTarget != nil &&
+        p.rootPath != SharedSkills.path(in: home) &&
+        p.copy.entryPath == (p.rootPath as NSString).appendingPathComponent(SkillName.folder(p.copy.name)) &&
+        adapters.contains { $0.id == p.harnessID && writeDir($0) == p.rootPath }
+    }
+
+    public func planRepairBrokenLinks(_ group: SkillGroup, targetPath: String) -> Plan {
+        let name = group.name
+        let title = L("修復 \(name) 失效的捷徑")
+        func blocked(_ reason: String) -> Plan {
+            Plan(title: title, op: .repair(name: name, entries: []), actor: actor, preview: [], steps: [], blocker: reason)
+        }
+        let lock = store.readLock()
+        guard group.managementEntry == nil, lock.skills[name] == nil else {
+            return blocked(L("無法直接修復已納管的捷徑。請先檢查它的管理設定。"))
+        }
+        let storeRoot = Paths.resolveAllowingMissing(store.root).path
+        let plugins = PluginLocations(home: home, resolvingInstallations: true)
+        guard let target = Paths.realpath(targetPath), !plugins.contains(target), !target.hasPrefix(storeRoot + "/"),
+              let header = try? SkillReader.lookupHeader(at: target, flat: false),
+              let skill = Frontmatter.parse(header), skill.name == name, skill.description?.isEmpty == false,
+              let fingerprint = try? Scanner.removalFingerprint(at: target, forInstall: true) else {
+            return blocked(L("請選擇含有效 SKILL.md 且名稱為「\(name)」的資料夾。"))
+        }
+        var entries: [RepairEntry] = []
+        var preview: [PreviewLine] = []
+        var checks: [Step] = [.verifyRemovedInstallation(name: name, project: nil),
+                              .verifyRemovalFingerprint(path: target, fingerprint: fingerprint)]
+        var seen = Set<String>()
+        for p in group.placements where isPersonalBrokenLink(p) {
+            let path = p.copy.entryPath
+            let entry = physical(path)
+            guard seen.insert(entry).inserted, let prior = p.copy.linkTarget else { continue }
+            let parent = URL(fileURLWithPath: p.rootPath, isDirectory: true)
+            let missing = URL(fileURLWithPath: prior, relativeTo: parent).standardizedFileURL
+            let old = Paths.resolveAllowingMissing(missing).path
+            guard !isSymlink(p.rootPath), FileManager.default.isWritableFile(atPath: p.rootPath),
+                  !entry.hasPrefix(storeRoot + "/"), !plugins.contains(entry), isRemovableLink(path), !plugins.contains(old),
+                  !old.hasPrefix(storeRoot + "/"), !lock.skills.values.contains(where: {
+                      $0.entryFolders?[p.harnessID]?.contains(name) == true || $0.linkedPath == old
+                  }) else {
+                preview.append(.init(kind: .keep, text: L("保留 \(short(path))")))
+                continue
+            }
+            do {
+                try verifyEntry(path, expected: prior)
+                try verifyEntry(missing.path, expected: nil)
+            } catch {
+                return blocked(L("入口已變更：\(short(path))"))
+            }
+            checks += [.verifyNotLink(p.rootPath), .verifyEntry(path: path, link: prior), .verifyEntry(path: missing.path, link: nil)]
+            entries.append(RepairEntry(path: path, priorLink: prior, newLink: target))
+            preview.append(.init(kind: .change, text: L("將捷徑 \(short(path)) 從 \(short(prior)) 改指向 \(short(target))")))
+            let others = readers(of: path).filter { $0.id != p.harnessID && $0.isPresent }
+            if !others.isEmpty {
+                preview.append(.init(kind: .warning, text: L("\(others.map(\.name).joined(separator: L("、"))) 也會讀取此份")))
+            }
+        }
+        return repairPlan(title: title, name: name, entries: entries, preview: preview, checks: checks,
+                          empty: L("沒有可安全修復的失效捷徑。只能修改個別 agent 的全域個人捷徑。"))
+    }
+
     /// The same agent loads two entries for the same folder or the same
     /// content: removes the extra links and keeps one (the one Tackroom manages, if any).
     public func planRemoveDuplicateLinks(_ group: SkillGroup, harness: String) -> Plan {
         let title = L("移除 \(group.name) 多餘的捷徑")
         // Global entries only: a project's copy does not stand in for a global one.
-        let loaded = group.placements.filter { $0.harnessID == harness && $0.state.isActive && !$0.isHarnessOwned && $0.scope == .global }
+        let byContent = group.duplicateGlobalCopies(for: harness)
         var preview: [PreviewLine] = []
         var entries: [RepairEntry] = []
         var checks: [Step] = []
-        let byContent = Dictionary(grouping: loaded) { $0.copy.contentHash ?? $0.copy.entryPath }
         // Links other entries pass through on the way to their folder must stay.
         let throughs = Set(group.placements.flatMap { linkChain($0.copy.entryPath).dropFirst() })
-        for (_, same) in byContent where same.count > 1 {
+        // The scan hash is only a candidate filter. Check every byte, link
+        // destination and permission before offering to remove a shortcut.
+        var fingerprints: [String: String] = [:]
+        func fingerprint(_ copy: SkillCopy) -> String? {
+            guard let path = copy.resolvedPath, Paths.realpath(copy.entryPath) == path,
+                  copy.isSymlink == (copy.linkTarget != nil) else { return nil }
+            if let cached = fingerprints[path] { return cached }
+            let value = try? Scanner.removalFingerprint(at: path)
+            fingerprints[path] = value
+            return value
+        }
+        var verified = Set<String>()
+        func verify(_ copy: SkillCopy, _ fingerprint: String) {
+            if let link = copy.linkTarget {
+                checks.append(.verifyEntry(path: copy.entryPath, link: link))
+            } else {
+                checks.append(.verifyNotLink(copy.entryPath))
+            }
+            if let path = copy.resolvedPath, verified.insert(path).inserted {
+                checks.append(.verifyUpdateSource(path: path, fingerprint: fingerprint))
+            }
+        }
+        var removed = Set<String>()
+        for same in byContent where same.count > 1 {
             // Keep a managed entry, else a real folder, else the first one the agent reads.
             let keep = same.first { isManagedEntry($0.copy) } ?? same.first { !$0.copy.isSymlink } ?? same[0]
             preview.append(PreviewLine(kind: .keep, text: L("保留 \(short(keep.copy.entryPath))")))
-            if let resolved = keep.copy.resolvedPath, let hash = keep.copy.contentHash {
-                checks.append(.verifyEntry(path: keep.copy.entryPath, link: keep.copy.linkTarget))
-                checks.append(.verifyUnchanged(path: resolved, hash: hash))
-            }
+            var checkedKeeper = false
             for p in same where p.copy.entryPath != keep.copy.entryPath {
-                guard p.copy.isSymlink, let target = p.copy.linkTarget, isRemovableLink(p.copy.entryPath),
-                      !isManagedEntry(p.copy), !throughs.contains(p.copy.entryPath) else {
-                    preview.append(PreviewLine(kind: .keep, text: L("保持原樣：\(short(p.copy.entryPath))")))
+                let path = p.copy.entryPath
+                guard p.copy.isSymlink, let target = p.copy.linkTarget else {
+                    preview.append(.init(kind: .keep, text: L("保留原始檔案或資料夾：\(short(path))")))
+                    continue
+                }
+                if isManagedEntry(p.copy) {
+                    preview.append(.init(kind: .keep, text: L("保留已納管的捷徑：\(short(path))")))
+                    continue
+                }
+                if throughs.contains(path) {
+                    preview.append(.init(kind: .keep, text: L("其他捷徑依賴此路徑，保留 \(short(path))")))
+                    continue
+                }
+                guard isRemovableLink(path) else {
+                    preview.append(.init(kind: .keep, text: L("不在 Tackroom 可以修改的資料夾，保持原樣：\(short(path))")))
                     continue
                 }
                 // Other agents reading the same folder must keep a copy of their own.
-                let others = readers(of: p.copy.entryPath).filter { $0.id != harness }
+                let others = readers(of: path).filter { $0.id != harness && $0.isPresent }
                 let stranded = others.filter { other in
-                    !group.placements.contains { $0.harnessID == other.id && $0.state.isActive && $0.copy.entryPath != p.copy.entryPath }
+                    !group.placements.contains {
+                        $0.harnessID == other.id && $0.scope == .global && $0.state.isActive &&
+                        $0.copy.entryPath != path && !removed.contains($0.copy.entryPath)
+                    }
                 }
                 if !stranded.isEmpty {
                     preview.append(PreviewLine(kind: .keep, text: L("\(stranded.map(\.name).joined(separator: L("、"))) 僅從此處讀取，保持不變：\(short(p.copy.entryPath))")))
                     continue
                 }
-                entries.append(RepairEntry(path: p.copy.entryPath, priorLink: target))
+                guard let expected = fingerprint(keep.copy), let candidate = fingerprint(p.copy), expected == candidate else {
+                    preview.append(.init(kind: .keep, text: L("無法確認內容與權限完全相同，保留 \(short(path))")))
+                    continue
+                }
+                if !checkedKeeper {
+                    verify(keep.copy, expected)
+                    checkedKeeper = true
+                }
+                verify(p.copy, expected)
+                removed.insert(path)
+                entries.append(RepairEntry(path: path, priorLink: target))
                 preview.append(PreviewLine(kind: .remove, text: L("移除內容相同的捷徑 \(short(p.copy.entryPath))")))
                 if !others.isEmpty {
                     preview.append(PreviewLine(kind: .warning, text: L("\(others.map(\.name).joined(separator: L("、"))) 也讀這個資料夾，之後改用自己資料夾裡的那一份")))
                 }
             }
         }
-        if byContent.count > 1 {
-            preview.append(PreviewLine(kind: .warning, text: L("另有內容不同的副本，請先並排比較再決定保留哪一份")))
+        let empty: String
+        if byContent.contains(where: { $0.count > 1 }) {
+            empty = L("沒有可以安全移除的重複捷徑。下方列出保留原因。")
+        } else if byContent.count < 2 {
+            empty = L("只能移除全域個人資料夾中的重複捷徑。專案與外掛入口會保留。")
+        } else if byContent.contains(where: { $0.first?.copy.contentHash == nil }) {
+            empty = L("無法確認副本內容相同，已保留所有入口。")
+        } else {
+            empty = L("副本內容不同，已保留所有入口。")
+        }
+        if !entries.isEmpty && Set(byContent.compactMap { $0.first?.copy.contentHash }).count > 1 {
+            preview.append(.init(kind: .warning, text: L("只移除內容相同的捷徑，保留其他版本。")))
         }
         return repairPlan(title: title, name: group.name, entries: entries, preview: preview, checks: checks,
-                          empty: L("這幾份內容不同，Tackroom 不會自動選擇。請先並排比較。"))
+                          empty: empty)
     }
 
-    /// Every agent uses the copy at `keepPath`: other copies in writable
-    /// folders become links to it. Folders that are replaced are kept in the
-    /// store, so undoing brings them back exactly.
+    /// Managed skills keep their installation and use the chosen files as
+    /// their base. For unmanaged skills the chosen folder remains the target.
     public func planUseOneCopy(_ group: SkillGroup, keepPath: String) -> Plan {
         let title = L("讓各 agent 使用同一份 \(group.name)")
-        let keepHash = Scanner.hashFolder(keepPath).0
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: keepPath, isDirectory: &isDir), isDir.boolValue else {
             // A single .md file (DSH's flat form) can't stand in for folder entries.
             return Plan(title: title, op: .repair(name: group.name, entries: []), actor: actor, preview: [], steps: [],
                         blocker: L("這一份是單一檔案格式，其他 agent 需要資料夾格式，無法直接共用。請改選另一份。"))
         }
+        let original = store.readLock()
+        if let displayed = group.managementEntry, displayed != original.skills[group.name] {
+            return Plan(title: title, op: .repair(name: group.name, entries: []), actor: actor,
+                        preview: [], steps: [], blocker: FoundSkill.changed.localizedDescription)
+        }
+        if let entry = original.skills[group.name] {
+            return managedComparison(group, keepPath: keepPath, entry: entry, original: original, title: title)
+        }
+        guard let pair = group.differingPair, let selected = Paths.realpath(keepPath),
+              let winner = [pair.left.copy, pair.right.copy].first(where: { $0.resolvedPath == selected }),
+              winner.contentHash == Scanner.hashFolder(selected).0 else {
+            return Plan(title: title, op: .repair(name: group.name, entries: []), actor: actor,
+                        preview: [], steps: [], blocker: FoundSkill.changed.localizedDescription)
+        }
+        let hashes = Set([pair.left.copy, pair.right.copy].compactMap(\.contentHash))
+        return redirectCopies(group, keepPath: selected, title: title, compared: hashes)
+    }
+
+    func redirectCopies(_ group: SkillGroup, keepPath: String, title: String, compared: Set<String>) -> Plan {
+        let keepHash = Scanner.hashFolder(keepPath).0
         var preview: [PreviewLine] = [PreviewLine(kind: .keep, text: L("保留 \(short(keepPath))"))]
         var entries: [RepairEntry] = []
         var checks: [Step] = [.verifyUnchanged(path: keepPath, hash: keepHash)]
@@ -116,6 +255,10 @@ extension Operations {
             && seen.insert(p.copy.entryPath).inserted {
             let copy = p.copy
             guard let resolved = copy.resolvedPath, resolved != keepPath, copy.contentHash != keepHash else { continue }
+            guard let hash = copy.contentHash, compared.contains(hash) else {
+                preview.append(.init(kind: .keep, text: L("保留 \(short(copy.entryPath))")))
+                continue
+            }
             let agent = adapters.first { $0.id == p.harnessID }?.name ?? p.harnessID
             guard isWritableEntry(copy.entryPath), !copy.isFlatFile else {
                 preview.append(PreviewLine(kind: .keep, text: L("\(agent) 的資料夾 Tackroom 目前只能查看，保持原樣：\(short(copy.entryPath))")))
@@ -132,7 +275,7 @@ extension Operations {
             } else {
                 let backup = "repairs/\(id)/\(entries.count)"
                 checks.append(.verifyNotLink(copy.entryPath))
-                if let hash = copy.contentHash { checks.append(.verifyUnchanged(path: copy.entryPath, hash: hash)) }
+                checks.append(.verifyUnchanged(path: copy.entryPath, hash: hash))
                 entries.append(RepairEntry(path: copy.entryPath, backup: backup, newLink: keepPath))
                 preview.append(PreviewLine(kind: .change, text: L("原資料夾移到垃圾桶，改成捷徑：\(short(copy.entryPath))（Tackroom 另存一份，可以恢復）")))
             }

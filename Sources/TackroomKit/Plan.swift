@@ -13,6 +13,7 @@ public enum Step: Codable, Sendable, Hashable {
     case createCopy(from: String, to: String)
     case ensureFlatDocument(folder: String, target: String)
     case verifyProjectRoot(project: String, expected: String, identity: String? = nil, gitDirectory: String? = nil)
+    case projectScope(ProjectScopeChange)
     case verifyEntry(path: String, link: String?)
     case unlinkMatching(path: String, link: String)
     case trash(String)
@@ -120,6 +121,7 @@ public extension Step {
         case .ensureFlatDocument(let folder, _): return [folder]
         case .unlinkMatching(let path, _), .trash(let path), .trashPath(let path, _), .unlink(let path): return [path]
         case .link(let at, _): return [at]
+        case .projectScope(let change): return [change.target]
         case .stageForCaseRename(_, _, _, let to): return [to]
         case .applyMCP(let change): return [change.file]
         case .verifyMCPSecrets, .cleanMCPSecrets: return []
@@ -149,9 +151,11 @@ public enum JournalOp: Codable, Sendable, Hashable {
     case adopt(name: String, originals: [String], links: [String: String]? = [:])
     case add(name: String)
     case installMany(names: [String], project: Project?)
+    case packImport(names: [String], receipt: UUID)
     case pin(name: String, wasPinned: Bool)
     case proposalTag(ProposalTagEdit)
     case toggle(name: String, harness: String, on: Bool)
+    case scope(names: [String])
     case remove(name: String)
     case projectAdd(name: String, project: Project)
     case projectRemove(name: String, project: Project)
@@ -181,6 +185,7 @@ public struct Plan: Codable, Sendable, Hashable {
     public var installedSkills: (names: [String], project: Project?)? {
         switch op {
         case .installMany(let names, let project): return (names, project)
+        case .packImport(let names, _): return (names, nil)
         case .add, .projectAdd:
             let names = steps.flatMap { step -> [String] in
                 guard case .commitAs(_, let operation) = step else { return [] }
@@ -200,9 +205,13 @@ public struct Plan: Codable, Sendable, Hashable {
     /// Something blocks this plan (shown instead of the confirm button).
     public var blocker: String?
     public internal(set) var retryableBlocker: Bool?
+    public internal(set) var adoptionReview: AdoptionReview?
+    public internal(set) var adoptionAccessPath: String?
     var installFingerprints: [String: String]?
     var approvalToken: UUID?
     var batch: String?
+    /// Membership and authorization reviewed while building a pack-wide plan.
+    var packAuthorization: [String: LockEntry]?
     var recordEmptyCommit: Bool?
     public internal(set) var mcpFiles: [MCPFilePreview]?
     public internal(set) var mcpKeyNames: [String]?
@@ -246,7 +255,7 @@ public extension JournalOp {
              .projectAdd(let name, _), .projectRemove(let name, _), .projectUpdate(let name, _, _, _, _),
              .projectSetting(let name, _), .setting(let name), .repair(let name, _, _):
             return [name]
-        case .installMany(let names, _): return names
+        case .installMany(let names, _), .scope(let names), .packImport(let names, _): return names
         case .proposalTag(let change): return [change.name]
         case .update(let name, let renamed):
             return [name] + (renamed.map { [$0] } ?? [])

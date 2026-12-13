@@ -16,6 +16,17 @@ public struct MergeResult: Sendable, Hashable {
     public var fromUpstream: [String]
     /// Files where the user's edits were kept (alone or merged).
     public var kept: [String]
+    public internal(set) var resolvedBy: SkillAssistant?
+
+    func assistantPreview(comparedTo local: String) -> [PreviewLine] {
+        guard let resolvedBy else { return [] }
+        var result = [PreviewLine(kind: .change, text: L("由 \(resolvedBy.label) 合併 SKILL.md"))]
+        let changes = Differ.compare(old: local, new: path)
+        for line in changes.first(where: { $0.path == "SKILL.md" })?.lines ?? [] where line.kind != .same {
+            result.append(.init(kind: line.kind == .added ? .add : .remove, text: line.text))
+        }
+        return result
+    }
 
     public func matchesLocal(of update: UpdateCandidate) -> Bool {
         localFingerprint == update.reviewedLocal
@@ -27,6 +38,7 @@ public struct MergeResult: Sendable, Hashable {
 }
 
 public enum Merger {
+    @TaskLocal public static var assistant: SkillAssistant?
     /// Three-way merge of skill folders. A file changed on one side only
     /// takes that side; changed on both, its lines are merged with
     /// `git merge-file` when the changes don't overlap.
@@ -45,6 +57,7 @@ public enum Merger {
             b[path] != nil || n[path] != nil || !Differ.isIgnoredPath(path)
         }
         var conflicts: [String] = [], fromUpstream: [String] = [], kept: [String] = []
+        var resolvedBy: SkillAssistant?
         var merged: [String: Differ.ReviewFile] = [:]
         for path in Set(b.keys).union(l.keys).union(n.keys).sorted() {
             let x = b[path], y = l[path], z = n[path]
@@ -65,7 +78,11 @@ public enum Merger {
             if mine == original { data = theirs }
             else if theirs == original || mine == theirs { data = mine }
             else if let text = mergeText(base: original, local: mine, new: theirs) { data = text }
-            else { conflicts.append(path); continue }
+            else if path == "SKILL.md", let assistant,
+                    let result = assistant.resolve(base: original, local: mine, upstream: theirs) {
+                data = result
+                resolvedBy = assistant
+            } else { conflicts.append(path); continue }
             merged[path] = .init(content: .bytes(data), mode: y.executable != z.executable && y.executable == x.executable ? z.mode : y.mode)
             kept.append(path)
             fromUpstream.append(path)
@@ -75,12 +92,22 @@ public enum Merger {
         let directories = Set(merged.keys.flatMap { path -> [String] in
             path.indices.filter { path[$0] == "/" }.map { String(path[..<$0]) }
         })
-        conflicts += directories.filter { merged[$0] != nil }
+        // A link or regular file added on one side cannot be a parent directory
+        // on the other side. Reject the entire tree before creating any links.
+        let caseSensitive = (try? out.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            .volumeSupportsCaseSensitiveNames) ?? false
+        func key(_ path: String) -> String { caseSensitive ? path : path.lowercased() }
+        let paths = Set(merged.keys.map(key))
+        conflicts += directories.filter { paths.contains(key($0)) }
+        if paths.count != merged.count {
+            let aliases = Dictionary(grouping: merged.keys, by: key)
+            conflicts += aliases.values.filter { $0.count > 1 }.flatMap { $0 }
+        }
         guard conflicts.isEmpty else {
             try verifyInputs()
             return MergeResult(path: out.path, hash: "", localFingerprint: localFingerprint,
                                baseFingerprint: baseFingerprint, newFingerprint: newFingerprint,
-                               conflicts: conflicts.sorted(), fromUpstream: fromUpstream, kept: kept)
+                               conflicts: Set(conflicts).sorted(), fromUpstream: fromUpstream, kept: kept)
         }
 
         let fm = FileManager.default
@@ -108,7 +135,7 @@ public enum Merger {
         let result = MergeResult(path: out.path, hash: Scanner.hashFolder(out.path).0, localFingerprint: localFingerprint,
                                  baseFingerprint: baseFingerprint, newFingerprint: newFingerprint,
                                  conflicts: [], reviewed: try Scanner.removalFingerprint(at: out.path),
-                                 fromUpstream: fromUpstream, kept: kept)
+                                 fromUpstream: fromUpstream, kept: kept, resolvedBy: resolvedBy)
         finished = true
         return result
     }

@@ -83,7 +83,7 @@ final class StatusDropView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL, .URL])
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -156,11 +156,12 @@ struct MenuPanel: View {
             TwoTone(strong: "Tackroom", rest: n == 0 ? L("沒有待處理事項。") : "", size: 17)
                 .padding(EdgeInsets(top: 2, leading: 6, bottom: 10, trailing: 6))
 
-            if !model.updates.isEmpty {
+            if model.pendingUpdateCount > 0 {
+                let packs = model.packChecks.filter(\.hasMembershipChanges).map(\.pack.title)
                 let high = model.updates.filter { model.severity(of: $0) == .high }
                 row(icon: "M8 2a6 6 0 1 0 .01 0M8 5v6M5.5 8.5 8 11l2.5-2.5", tint: Theme.red,
-                    title: L("\(model.updates.count) 個新版本"),
-                    sub: high.first.map { L("\($0.name) 有 \(model.riskSummary(of: $0))") } ?? model.updates.map(\.name).joined(separator: L("、"))) {
+                    title: packs.isEmpty ? L("\(model.updates.count) 個新版本") : L("技能包有變更"),
+                    sub: high.first.map { L("\($0.name) 有 \(model.riskSummary(of: $0))") } ?? (packs + model.updates.map(\.name)).joined(separator: L("、"))) {
                     open(.updates)
                 }
             }

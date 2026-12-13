@@ -21,6 +21,7 @@ extension AppModel {
         var book = SkillNotes(url: originMarks.url)
         do {
             try book.set(text, for: name)
+            progress.saved()
             withAnimation(Theme.ease) { originMarks = book }
         } catch {
             errorMessage = L("來源沒有存好：\(error.localizedDescription)")
@@ -35,6 +36,8 @@ extension AppModel {
         case .claudePlugin(let plugin):
             return (L("Claude 外掛 \(plugin.name)"),
                     L("隨 Claude Code 外掛「\(plugin.id)」附帶，由 Claude Code 管理。外掛更新時會換成新版；要停用，請在 Claude Code 裡關掉這個外掛。"))
+        case .plugin(let plugin):
+            return (L("外掛 \(plugin.name)"), L("隨外掛附帶，由原來的 agent 管理。"))
         case .bundled(let id):
             return (L("隨 \(adapter(id)?.name ?? "agent") 附帶"), L("這個 skill 是 agent 自己帶的，由它自己管理。"))
         case .git(let remote):
@@ -55,6 +58,7 @@ extension AppModel {
         switch origin {
         case .skillsSh(let repo, _, _): "skills.sh · " + repo
         case .claudePlugin(let plugin): L("Claude 外掛 \(plugin.name)") + (plugin.version.map { " · " + $0 } ?? "")
+        case .plugin(let plugin): L("外掛 \(plugin.name)") + (plugin.version.map { " · " + $0 } ?? "")
         case .bundled(let id): L("隨 \(adapter(id)?.name ?? "agent") 附帶")
         case .git(let remote): "git · " + SkillProvenance.shortRemote(remote)
         case .link(let target): L("捷徑 → \(Paths.abbreviate(target))")

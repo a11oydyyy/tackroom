@@ -61,7 +61,7 @@ extension AppModel {
         }
     }
 
-    var mcpGroups: [MCPGroup] { MCPInventory.groups(mcpServers) }
+    var mcpGroups: [MCPGroup] { MCPInventory.groups(mcpServers.filter { agentVisibility[$0.harnessID] != false }) }
 
     /// `plain`: a note only, with nothing to restore.
     func showToast(_ text: String, plain: Bool = false, undo: (() -> Void)? = nil, undoReviews: Bool = false) {
@@ -107,7 +107,7 @@ extension AppModel {
     /// reads exactly what they would send before attaching it anywhere.
     func exportDiagnostics() {
         let text = Diagnostics.report(
-            results: globalResults, managed: lock.skills.count, updates: updates.count, drifted: drifted.count,
+            results: globalResults, managed: lock.skills.count, updates: pendingUpdateCount, drifted: drifted.count,
             projects: projects.count, mcp: mcpServers.filter { $0.scope == .global }, pendingRequests: pendingProposals.count,
             appVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
                 + " (" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") + ")")
@@ -115,6 +115,7 @@ extension AppModel {
         do {
             try (L("以下內容只有數量與資料夾位置，不含 skill 名稱、檔案內容或金鑰。確認後可以把這個檔案附在問題回報裡。") + "\n\n" + text)
                 .write(to: url, atomically: true, encoding: .utf8)
+            progress.saved()
             NSWorkspace.shared.open(url)
         } catch {
             errorMessage = error.localizedDescription

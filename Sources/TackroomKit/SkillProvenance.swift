@@ -79,6 +79,7 @@ public enum SkillProvenance: Sendable, Equatable {
     case skillsSh(repo: String, path: String?, installedAt: Date?)
     /// Came with a Claude Code plugin.
     case claudePlugin(ClaudePlugins.Plugin)
+    case plugin(SkillPlugin)
     /// Shipped by the agent itself.
     case bundled(harnessID: String)
     /// The folder is a git checkout of this remote.
@@ -178,6 +179,7 @@ public struct ProvenanceRecords: Sendable {
         for copy in copies {
             if let plugin = plugins.plugin(containing: copy.resolvedPath ?? copy.entryPath) { return .claudePlugin(plugin) }
         }
+        if let plugin = group.plugin { return .plugin(plugin) }
         if group.isHarnessOwned, let first = group.placements.first { return .bundled(harnessID: first.harnessID) }
         // skills.sh installs globally; a project's own copy is not what it recorded.
         if !group.hasProjectCopy, let hit = skillsSh[group.name] {

@@ -56,11 +56,17 @@ extension Operations {
         }
         var plan: Plan
         switch op {
+        case .packImport(let names, let receipt):
+            do { plan = try planUndoPackImport(names, receipt: receipt, entry: entry, lock: lock) }
+            catch { return blocked(error.localizedDescription) }
+        case .scope(let names):
+            do { plan = try planUndoScope(names, entry: entry, lock: lock) }
+            catch { return blocked(error.localizedDescription) }
         case .toggle(let name, let harness, let on):
             guard canReverseSwitch(name, harness, on) else { return blocked(L("此紀錄無法恢復。")) }
             plan = planToggle(name, harness: harness, on: !on, base: lock)
         case .add(let name):
-            plan = planRemove(name)
+            plan = planRemove(name, base: lock)
         case .installMany(let names, _):
             var preview: [PreviewLine] = []
             var steps: [Step] = []
@@ -78,7 +84,7 @@ extension Operations {
                         }
                     } catch { return blocked(error.localizedDescription) }
                 }
-                let removal = project.map { planProjectRemove(name, project: $0, keepingAs: removalID) } ?? planRemove(name)
+                let removal = project.map { planProjectRemove(name, project: $0, keepingAs: removalID) } ?? planRemove(name, base: lock)
                 if let reason = removal.blocker { return blocked(reason) }
                 guard matchesInstallation(name, commit: entry.id, removal: removal) else {
                     return blocked(L("這個名稱現在屬於另一次安裝，無法用這筆紀錄移除。"))
@@ -224,7 +230,7 @@ extension Operations {
     public func undoBatch(_ review: BatchUndoReview) throws {
         if let blocker = review.confirmation.blocker { throw TackroomError.conflict(blocker) }
         let ids = Set(review.items.map { $0.entry.id })
-        for (index, item) in review.items.enumerated() {
+        try WorkProgress.forEachItem(review.items) { index, item in
             let entry = item.entry
             do {
                 try execute(item.plan) {
@@ -394,6 +400,11 @@ extension Operations {
         }
         var steps: [Step] = []
         var preview: [PreviewLine] = []
+        do {
+            steps += try restoreVariants(name, entry: entry, before: commit, replacing: false, preview: &preview)
+        } catch {
+            return Plan(title: title, op: .remove(name: name), actor: actor, preview: [], steps: [], blocker: error.localizedDescription)
+        }
         if entry.linkedPath == nil {
             steps.append(.restoreFromGit(commit: commit + "^", path: "skills/\(name)"))
             preview.append(PreviewLine(kind: .add, text: L("從紀錄取回 \(name) 的檔案")))
@@ -402,16 +413,20 @@ extension Operations {
         let flat = entry.linkedPath != nil ? isRegularFile(target)
             : (try? store.git.run(["cat-file", "-t", "\(commit)^:skills/\(name)"]).trimmingCharacters(in: .whitespacesAndNewlines)) == "blob"
         for id in entry.harnesses {
-            guard let adapter = adapters.first(where: { $0.id == id }) else { continue }
+            guard let adapter = globalTargets.first(where: { $0.id == id }) else { continue }
+            let deployed = store.location(of: name, entry: entry, harness: id)
             for link in entryPaths(adapter, name: name, entry: entry) {
                 if FileManager.default.fileExists(atPath: link) || isSymlink(link) { continue }
                 let wrapped = needsFolder(adapter, link: link, flat: flat)
                 if wrapped { steps.append(flatFolderStep(name: name, entry: entry)) }
-                steps.append(.link(at: link, to: wrapped ? store.flatFolder(name) : target))
+                steps.append(.link(at: link, to: wrapped ? store.flatFolder(name) : deployed))
                 preview.append(PreviewLine(kind: .add, text: L("\(adapter.name)：新增捷徑 \(short(link))")))
             }
         }
         lock.skills[name] = entry
+        // The user's private instructions were cleared when the skill was
+        // removed. Restoring its files cannot restore CLI authorization.
+        lock.skills[name]?.readaptations = nil
         steps += [.patchLock(base: original, new: lock), .commit(title)]
         return Plan(title: title, op: .remove(name: name), actor: actor, preview: preview, steps: steps, blocker: nil)
     }
@@ -420,6 +435,10 @@ extension Operations {
         let original = store.readLock()
         var lock = original
         let title = L("取消管理 \(name)")
+        if lock.skills[name]?.projectDeployments?.isEmpty == false {
+            return Plan(title: title, op: .undo(of: commit), actor: actor, preview: [], steps: [],
+                        blocker: L("請先關閉此 skill 的專案入口。"))
+        }
         guard let entry = lock.skills[name] else {
             return Plan(title: title, op: .adopt(name: name, originals: originals), actor: actor, preview: [], steps: [],
                         blocker: L("「\(name)」已經不在 Tackroom 裡。"))
@@ -427,6 +446,10 @@ extension Operations {
         var steps: [Step] = []
         var preview: [PreviewLine] = []
         let source = store.location(of: name, entry: entry)
+        guard entry.variants?.isEmpty != false else {
+            return Plan(title: title, op: .undo(of: commit), actor: actor, preview: [], steps: [],
+                        blocker: L("請先重設適配版，再變更技能名稱或取消管理。"))
+        }
         guard let text = try? store.git.run(["show", "\(commit):tackroom.lock"]),
               let adopted = Lockfile.parse(text).skills[name], entry.installedAt == adopted.installedAt,
               entry.source == adopted.source, entry.path == adopted.path else {

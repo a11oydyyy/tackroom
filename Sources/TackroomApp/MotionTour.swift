@@ -127,9 +127,17 @@ import TackroomKit
     }
 
     private static func flip(_ model: AppModel, on: Bool) {
+        guard Paths.isIsolatedStandInHome(model.home) else { return }
         let page = model.selection ?? .overview
         guard let name = model.shownSkill(in: page), model.isManaged(name) else { return }
-        model.toggle(name, harness: DefaultAdapters.codex.id, on: on, in: page)
+        let codex = DefaultAdapters.codex.id
+        model.toggle(name, harness: codex, on: on, in: page)
+        Task {
+            while model.pendingToggle != nil { try? await Task.sleep(for: .milliseconds(20)) }
+            guard let plan = model.proposal, plan.blocker == nil,
+                  case .toggle(name, codex, on) = plan.op else { return }
+            model.confirmProposal(plan)
+        }
     }
 
     private static func walk(_ model: AppModel, by step: Int) {

@@ -38,6 +38,7 @@ extension AppModel {
             let limit = SkillNotes.limit(for: noteOriginal)
             if SkillNotes.clean(noteDraft, limit: limit) != SkillNotes.clean(noteOriginal ?? "", limit: limit) {
                 try book.set(noteDraft, for: name, expecting: .some(noteOriginal))
+                progress.saved()
             }
         } catch {
             let pasteboard = NSPasteboard.general
@@ -70,6 +71,7 @@ extension AppModel {
 
     /// The repository or plugin a skill came from (see `SkillFamily`), cached until the next scan.
     func family(of group: SkillGroup) -> String? {
+        if let plugin = group.plugin { return plugin.id }
         // A global and a project skill may share a name but not a source, so
         // the cache tells them apart by where each came from.
         let entry = group.managementEntry

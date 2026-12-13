@@ -5,6 +5,11 @@ public struct Operations: Sendable {
     public var store: Store
     public var adapters: [HarnessAdapter]
     public var actor: String
+    /// Only update flows in the app can run the user's saved adaptation rules.
+    public var permitsReadaptation = false
+    public var variantMergeAssistant: SkillAssistant?
+    /// Where renamed member copies wait for confirmation. Tests keep them in their own folder.
+    var memberParent = FileManager.default.temporaryDirectory
     let home: URL
     let mcp: MCPEditor
     var projectList: ProjectList {
@@ -42,7 +47,7 @@ public struct Operations: Sendable {
         }
     }
 
-    var writable: [HarnessAdapter] { adapters.filter { $0.writeDir != nil } }
+    var writable: [HarnessAdapter] { globalTargets.filter { $0.writeDir != nil } }
 
     func writeDir(_ adapter: HarnessAdapter) -> String? { adapter.writeDir.map(Paths.expand) }
 
@@ -92,7 +97,7 @@ public struct Operations: Sendable {
     /// 舊版沒有保存入口名稱；仍啟用的捷徑可從實際目的地辨認。
     func entryPaths(_ adapter: HarnessAdapter, name: String, entry: LockEntry, discoverExisting: Bool = true) -> [String] {
         guard let root = writeDir(adapter) else { return [] }
-        let target = store.location(of: name, entry: entry)
+        let target = store.location(of: name, entry: entry, harness: adapter.id)
         let folders: [String]
         if let saved = entry.entryFolders?[adapter.id] {
             guard saved.allSatisfy({ relativeEntry(root + "/" + $0, root: root) == $0 }) else { return [] }
@@ -111,7 +116,7 @@ public struct Operations: Sendable {
     }
 
     func rememberPaths(_ paths: [String], agent: String, name: String, entry: inout LockEntry) {
-        guard let adapter = adapters.first(where: { $0.id == agent }), let root = writeDir(adapter) else { return }
+        guard let adapter = globalTargets.first(where: { $0.id == agent }), let root = writeDir(adapter) else { return }
         let names = Array(Set(paths.compactMap { relativeEntry($0, root: root) })).sorted()
         var map = entry.entryFolders ?? [:]
         map[agent] = names == [name] || names.isEmpty ? nil : names
@@ -128,12 +133,20 @@ public struct Operations: Sendable {
 
     /// Same-name copies in the agent's other global folders, which it still
     /// reads whatever Tackroom does with its own folder.
-    func otherCopies(_ adapter: HarnessAdapter, name: String) -> [(path: String, rank: Int)] {
+    func otherCopies(_ adapter: HarnessAdapter, name: String, entry: LockEntry?, removingAll: Bool) -> [(path: String, rank: Int)] {
         guard let own = writeDir(adapter) else { return [] }
         let fm = FileManager.default
         return adapter.globalRoots.filter { $0.role != .builtin && !$0.path.contains("*") }.compactMap { root in
             let dir = Paths.expand(root.path)
             guard (Paths.realpath(dir) ?? dir) != (Paths.realpath(own) ?? own) else { return nil }
+            if dir == SharedSkills.path(in: home), let entry, entry.harnesses.contains(SharedSkills.id),
+               let shared = sharedTarget {
+                let paths = entryPaths(shared, name: name, entry: entry, discoverExisting: false)
+                let source = store.location(of: name, entry: entry, harness: shared.id)
+                if let live = paths.first(where: { fm.fileExists(atPath: $0) && store.isManagedLink($0, name: name, source: source) }) {
+                    return removingAll ? nil : (live, root.rank)
+                }
+            }
             var names = [SkillName.folder(name)]
             if adapter.acceptsFlatMarkdown { names.append(SkillName.folder(name) + ".md") }
             let hit = names.map { (dir as NSString).appendingPathComponent($0) }.first { fm.fileExists(atPath: $0) }
@@ -155,9 +168,10 @@ public struct Operations: Sendable {
     }
 
     /// What the agent reads after the switch, when another copy is involved.
-    func otherCopyLines(_ adapter: HarnessAdapter, name: String, on: Bool) -> [PreviewLine] {
+    func otherCopyLines(_ adapter: HarnessAdapter, name: String, on: Bool,
+                        entry: LockEntry? = nil, removingAll: Bool = false) -> [PreviewLine] {
         let ownRank = adapter.globalRoots.first { Paths.expand($0.path) == writeDir(adapter) }?.rank ?? 0
-        return otherCopies(adapter, name: name).compactMap { other in
+        return otherCopies(adapter, name: name, entry: entry, removingAll: removingAll).compactMap { other in
             let at = short(other.path)
             if adapter.id == DefaultAdapters.opencode.id {
                 return PreviewLine(kind: .warning, text: L("同名副本由 OpenCode 啟動時擇一載入") + " · " + at)

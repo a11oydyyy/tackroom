@@ -291,8 +291,25 @@ extension Store {
         Paths.pointsTo(path, source) || (Paths.pointsTo(path, flatFolder(name)) && Paths.pointsTo(flatFolder(name) + "/SKILL.md", source))
     }
 
+    /// SkillReader opens managed files without following links. Resolve a known
+    /// project entrance to the same base or variant the owner installed.
+    public func deploymentSource(_ placement: Placement, entry: LockEntry) -> SkillReader.Source? {
+        guard let deployment = entry.projectDeployments?.first(where: { $0.matches(placement) }) else { return nil }
+        let path = placement.copy.entryPath
+        if let hash = deployment.contentHash {
+            guard !placement.copy.isSymlink, (placement.copy.contentHash ?? Scanner.hashFolder(path).0) == hash else { return nil }
+            return .init(path: path, scope: .project, managed: true)
+        }
+        let name = placement.copy.name
+        let target = location(of: name, entry: entry, harness: deployment.harness)
+        guard isManagedLink(path, name: name, source: target) else { return nil }
+        return .init(path: target, scope: .project, managed: true,
+                     inStore: entry.linkedPath == nil || entry.variants?[deployment.harness] != nil)
+    }
+
     public func managesGlobalCopy(_ placement: Placement, entry: LockEntry) -> Bool {
         guard placement.scope == .global else { return false }
+        if linkedVariantPath(for: placement, entry: entry) != nil { return true }
         return isManagedLink(placement.copy.entryPath, name: placement.copy.name,
                              source: location(of: placement.copy.name, entry: entry))
     }

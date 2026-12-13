@@ -132,6 +132,7 @@ struct UpdatesView: View {
     @Namespace private var ns
 
     private var listSummary: String {
+        if !model.packChecks.isEmpty { return L("技能包有變更") }
         if !model.updateRows.isEmpty { return L("\(model.updateRows.count) 個新版本待審。") }
         if model.isCheckingUpdates { return L("檢查中…") }
         if !model.updateFailures.isEmpty { return L("更新檢查未完成") }
@@ -148,11 +149,31 @@ struct UpdatesView: View {
         .disabled(model.isWriting || model.proposal != nil || model.updateBatch != nil)
     }
 
+    @State private var showingFailures = false
+
     var body: some View {
         let current = model.currentUpdate
         let rows = model.updateRows
         HStack(spacing: 0) {
             ListColumn(strong: L("更新"), rest: listSummary) {
+                ForEach(model.packChecks) { check in
+                    Button { model.previewSync(check) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label(check.pack.title, systemImage: "shippingbox").font(.headline)
+                            Text(L("新增 \(check.added.count) · 更新 \(check.updates.count) · 下架 \(check.removed.count)"))
+                                .font(.caption).foregroundStyle(Theme.ink2)
+                            if !check.returned.isEmpty || check.hasExpired {
+                                Text(L("恢復 \(check.returned.count) · 待清理 \(check.expiredCount)"))
+                                    .font(.caption).foregroundStyle(Theme.ink2)
+                            }
+                            if let message = model.packIssues[check.id] {
+                                Text(message).font(.caption).foregroundStyle(Theme.amber)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.soft))
+                    }.buttonStyle(.plain)
+                }
                 if !rows.isEmpty {
                     GroupHeader(title: L("待審"), n: rows.count, trailing: rows.count >= 2 ? AnyView(batchButton) : nil)
                     ForEach(rows) { u in
@@ -192,13 +213,21 @@ struct UpdatesView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .disabled(model.isCheckingUpdates)
                     if !model.updateFailures.isEmpty {
-                        Text(L("\(model.updateFailures.count) 個無法檢查")).font(.system(size: 11)).foregroundStyle(Theme.amber)
-                            .hint(model.updateFailures.filter { $0.key.name != nil }
-                                .map { L("\($0.key.label)：\($0.value)") }.sorted().joined(separator: "\n"))
-                        let skipped = model.updateFailures.filter { $0.key.name == nil }.sorted { $0.value < $1.value }
-                        ForEach(skipped, id: \.key) { failure in
-                            Text(failure.value).font(.system(size: 11)).foregroundStyle(Theme.ink3)
-                        }
+                        Button(L("\(model.updateFailures.count) 個無法檢查")) { showingFailures = true }
+                            .buttonStyle(.link).font(.system(size: 12)).foregroundStyle(Theme.amber)
+                            .popover(isPresented: $showingFailures) {
+                                let lines = model.updateFailures.map { failure in
+                                    failure.key.name == nil ? failure.value : L("\(failure.key.label)：\(failure.value)")
+                                }.sorted()
+                                ScrollView {
+                                    ReviewPages(items: lines, limit: 6) { page in
+                                        ForEach(Array(page.enumerated()), id: \.offset) { _, line in
+                                            Text(line).font(Typeface.aux).textSelection(.enabled)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                    }.padding(14)
+                                }.frame(width: 360).frame(maxHeight: 300).fixedSize(horizontal: false, vertical: true)
+                            }
                     }
                 }
                 .padding(EdgeInsets(top: 16, leading: 22, bottom: 22, trailing: 22))
@@ -217,6 +246,9 @@ struct UpdatesView: View {
                     EmptyDetail(title: L("這個更新已不在待審清單。"))
                 } else if model.isCheckingUpdates {
                     EmptyDetail(title: L("檢查中…"))
+                } else if let check = model.packChecks.first {
+                    EmptyDetail(title: check.pack.title, hint: L("技能包有變更"),
+                                action: (L("檢視變更"), { model.previewSync(check) }))
                 } else if !model.updateFailures.isEmpty {
                     EmptyDetail(title: L("更新檢查未完成"), hint: L("確認來源可存取後，再檢查一次。"),
                                 action: (L("重新檢查"), { model.checkUpdates() }))

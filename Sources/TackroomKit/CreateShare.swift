@@ -167,7 +167,7 @@ public struct SkillSet: Codable, Sendable, Hashable {
         var left: [String] = []
         for (n, entry) in entries {
             guard let entry, entry.source.hasPrefix("github:") else { left.append(n); continue }
-            items.append(Item(name: n, source: entry.source, path: entry.path, commit: entry.commit))
+            items.append(Item(name: entry.upstreamName ?? n, source: entry.source, path: entry.path, commit: entry.commit))
         }
         return (SkillSet(name: name, skills: items), left)
     }

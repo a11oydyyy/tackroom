@@ -10,6 +10,8 @@ public struct FoundSkill: Sendable, Hashable, Identifiable {
     public var hasScripts: Bool
     /// Folder inside the source (for GitHub installs).
     public var pathInSource: String?
+    var upstreamName: String?
+    var originalHash: String?
     var fingerprint: String?
     var contentHash: String
     var fileCount: Int
@@ -42,7 +44,8 @@ public enum SkillFinder {
             for child in names.sorted() where !child.hasPrefix(".") && child != "node_modules" {
                 let path = (dir as NSString).appendingPathComponent(child)
                 var isDir: ObjCBool = false
-                if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { visit(path, depth: depth + 1) }
+                if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue,
+                   (try? fm.destinationOfSymbolicLink(atPath: path)) == nil { visit(path, depth: depth + 1) }
             }
         }
         visit(root, depth: 0)
@@ -56,16 +59,6 @@ public enum SkillFinder {
 
     /// Downloads a GitHub repo into the update cache and exports the install preview.
     public static func fetchGitHub(_ spec: String) throws -> (folder: URL, source: String, commit: String) {
-        var repo = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["https://github.com/", "http://github.com/", "github.com/", "github:"] where repo.hasPrefix(prefix) {
-            repo = String(repo.dropFirst(prefix.count))
-        }
-        let parts = repo.split(separator: "/").prefix(2).map { String($0).replacingOccurrences(of: ".git", with: "") }
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
-        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && $0.unicodeScalars.allSatisfy(allowed.contains) }) else { throw TackroomError.invalid(L("無法辨識此網址：\(spec)")) }
-        let ownerRepo = parts.joined(separator: "/")
-        let source = "github:" + ownerRepo
-        let (folder, commit) = try UpdateChecker().downloadForInstall("https://github.com/\(ownerRepo).git")
-        return (folder, source, commit)
+        try GitHubSource(spec).download()
     }
 }

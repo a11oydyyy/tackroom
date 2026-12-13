@@ -34,7 +34,18 @@ struct SettingsView: View {
                            isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic))
                 }
             }
+            Section(L("Agent 輔助")) {
+                SkillAssistantSettings()
+            }
             Section {
+                if let shared = model.sharedTarget {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(shared.name, systemImage: "folder.badge.person.crop").font(.headline)
+                        Text(SharedSkills.folder).font(.caption.monospaced()).textSelection(.enabled)
+                        Text(L("在側邊欄的「共用目錄」納管 skill。關閉個別 agent 會保留共用入口。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 2)
+                }
                 ForEach(model.adapters) { adapter in
                     AgentFolderRow(adapter: adapter)
                 }
@@ -56,11 +67,13 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520, height: 600)
+        .overlay(alignment: .bottom) { OperationIndicator() }
     }
 }
 
 /// Links `~/.local/bin/tackroom` to the copy inside the app (no admin password needed).
 struct CLIInstallRow: View {
+    @EnvironmentObject private var model: AppModel
     @State private var message: String?
 
     private var bundled: String? { Bundle.main.path(forResource: "tackroom", ofType: nil) }
@@ -96,6 +109,7 @@ struct CLIInstallRow: View {
                 return
             }
             try fm.createSymbolicLink(atPath: linkPath, withDestinationPath: bundled)
+            model.progress.saved()
             let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
             message = path.contains("/.local/bin") ? L("完成。") : L("已完成。若終端機找不到 tackroom，請將 ~/.local/bin 加入 PATH。")
         } catch {
@@ -186,6 +200,15 @@ struct AgentFolderRow: View {
             HStack {
                 AgentLogo(adapter: adapter, size: 18)
                 Text(adapter.name).font(.headline)
+                Picker(L("顯示 agent"), selection: Binding(
+                    get: { model.agentVisibility[adapter.id] },
+                    set: { model.setVisibility($0, for: adapter.id) }
+                )) {
+                    Text(L("自動偵測")).tag(Bool?.none)
+                    Text(L("顯示")).tag(Optional(true))
+                    Text(L("隱藏")).tag(Optional(false))
+                }
+                .labelsHidden().fixedSize()
                 Spacer()
                 if custom != nil {
                     Button("恢復預設") { set(nil) }
@@ -219,6 +242,7 @@ struct AgentFolderRow: View {
     private func set(_ path: String?) {
         do {
             try AdapterConfig.setMainDir(adapter.id, to: path)
+            model.progress.saved()
             model.agentFoldersChanged()
         } catch {
             model.errorMessage = error.localizedDescription

@@ -8,9 +8,9 @@ public extension Operations {
         planApplyUpdate(update, listFiles: false)
     }
 
-    internal func planApplyUpdate(_ update: UpdateCandidate, listFiles: Bool) -> Plan {
+    internal func planApplyUpdate(_ update: UpdateCandidate, listFiles: Bool, pluginHash: String? = nil) -> Plan {
         guard let project = update.project else {
-            return applyUpdate(update, listFiles: listFiles, original: store.readLock())
+            return applyUpdate(update, listFiles: listFiles, original: store.readLock(), pluginHash: pluginHash)
         }
         if update.isRepairingProjectUpdate { return planResumeProjectUpdate(update, project: project) }
         return projectUpdatePlan(update, project: project, merging: false) {
@@ -18,7 +18,7 @@ public extension Operations {
         }
     }
 
-    private func applyUpdate(_ update: UpdateCandidate, listFiles: Bool, original: Lockfile) -> Plan {
+    private func applyUpdate(_ update: UpdateCandidate, listFiles: Bool, original: Lockfile, pluginHash: String? = nil) -> Plan {
         let dropsEdits = update.local != .none
         let title = dropsEdits ? L("改用 \(update.name) 的新版（\(update.toCommit)），取代本機版本")
             : L("更新 \(update.name) \(update.fromCommit ?? L("本機版")) → \(update.toCommit)")
@@ -30,6 +30,7 @@ public extension Operations {
         entry.commit = update.toCommit
         entry.contentHash = update.upstreamReceiptHash
         entry.upstreamHash = update.upstreamReceiptHash
+        entry.pluginSourceHash = pluginHash
         entry.skipped.removeAll()
         let changes: [(path: String, kind: FileChange.Kind)]
         do { changes = try Differ.changedFiles(old: update.oldPath, new: update.newPath) }
@@ -97,7 +98,7 @@ public extension Operations {
         entry.skipped.removeAll()
         let preview = [PreviewLine(kind: .change, text: L("套用上游的 \(merge.fromUpstream.count) 個檔案變更")),
                        PreviewLine(kind: .keep, text: L("保留你修改過的 \(merge.kept.count) 個檔案中的修改"))]
-            + agentsLine(entry)
+            + agentsLine(entry) + merge.assistantPreview(comparedTo: update.oldPath)
         return updatedPlan(update, title: title, preview: preview, original: original, entry: entry,
                            files: merge.path, fingerprint: merge.reviewed, checks: [.verifyUpdateSource(path: update.newPath, fingerprint: update.newHash),
                                                       .verifyLocal(path: update.oldPath, hash: update.localHash),
@@ -140,10 +141,23 @@ public extension Operations {
                               op: repairing ? .setting(name: newName) : .update(name: name, renamedTo: newName))
         }
         var lock = original
-        lock.skills[name] = entry
-        return Plan(title: title, op: .update(name: name), actor: actor, preview: preview,
-                    steps: checks + saveEdits + [.publishUpdate(from: files, to: store.skillDir(name).path, previous: before, reviewed: after),
-                                                 .patchLock(base: original, new: lock), .commit(title)], blocker: nil)
+        var updated = entry
+        var lines = preview
+        let variants: [Step]
+        do {
+            variants = try variantUpdates(name, oldBase: update.oldPath, newBase: files, entry: &updated, preview: &lines)
+            if !variants.isEmpty {
+                guard try Scanner.removalFingerprint(at: update.oldPath) == before,
+                      try Scanner.removalFingerprint(at: files) == after else { throw FoundSkill.changed }
+            }
+        } catch {
+            return Plan(title: title, op: .update(name: name), actor: actor, preview: [], steps: [], blocker: error.localizedDescription)
+        }
+        lock.skills[name] = updated
+        let steps = checks + saveEdits + variants
+        return Plan(title: title, op: .update(name: name), actor: actor, preview: lines,
+                    steps: steps + [.publishUpdate(from: files, to: store.skillDir(name).path, previous: before, reviewed: after),
+                                    .patchLock(base: original, new: lock), .commit(title)], blocker: nil)
     }
 
     /// 分別檢查保管區與 agent 的磁碟；兩個真的存在的入口即使連到同一份檔案也不能混用。
@@ -167,9 +181,11 @@ public extension Operations {
             Plan(title: title, op: op, actor: actor, preview: [], steps: [], blocker: why)
         }
         guard SkillName.isSafe(newName) else { return blocked(SkillName.problem) }
+        if original.skills[name]?.projectDeployments?.isEmpty == false { return blocked(L("請先關閉此 skill 的專案入口。")) }
         guard let before = original.skills[name], before.linkedPath == nil, original.skills[newName] == nil else {
             return blocked(L("無法將「\(name)」改名為「\(newName)」，請確認管理紀錄。"))
         }
+        guard before.variants?.isEmpty != false else { return blocked(L("請先重設適配版，再變更技能名稱或取消管理。")) }
         let fm = FileManager.default
         let oldDir = store.skillDir(name).path, newDir = store.skillDir(newName).path
         var expected = checks
@@ -235,7 +251,7 @@ public extension Operations {
         guard update.project == nil, entry.linkedPath == nil else { return [] }
         // Older stores can have ignored files that Git status never reports. Stage the whole skill;
         // the commit step skips an empty snapshot.
-        return [.include("skills/\(SkillName.folder(update.name))"),
+        return variantSnapshots(update.name, entry: entry) + [.include("skills/\(SkillName.folder(update.name))"),
                 .commitAs(title: L("保存 \(update.name) 更新前的本機檔案"), op: .setting(name: update.name))]
     }
 
@@ -348,15 +364,24 @@ public extension Operations {
                               install: .createFromGit(commit: commit + "^", path: dir), checks: [], saveEdits: [],
                               preview: preview, title: title, op: .update(name: activeName, renamedTo: name))
         }
+        var variants: [Step] = []
+        if applied.variants != old.variants {
+            guard current.variants == applied.variants else { return blocked(FoundSkill.changed.localizedDescription) }
+            do {
+                variants = try retireVariants(name, entry: current, preview: &preview)
+                variants += try restoreVariants(name, entry: old, before: commit, replacing: true, preview: &preview)
+                current.variants = old.variants
+            } catch { return blocked(error.localizedDescription) }
+        }
         lock.skills[name] = current
         return Plan(title: title, op: .update(name: name), actor: actor, preview: preview,
-                    steps: [.trashReviewed(name: name, entry: reviewed, fingerprint: fingerprint),
+                    steps: variants + [.trashReviewed(name: name, entry: reviewed, fingerprint: fingerprint),
                             .restoreFromGit(commit: commit + "^", path: dir),
                             .patchLock(base: original, new: lock), .commit(title)], blocker: nil)
     }
 
     private func agentsLine(_ entry: LockEntry) -> [PreviewLine] {
-        let names = entry.harnesses.compactMap { id in adapters.first { $0.id == id }?.name }
+        let names = entry.harnesses.compactMap { id in globalTargets.first { $0.id == id }?.name }
         return names.isEmpty ? [] : [PreviewLine(kind: .keep, text: L("會影響：\(names.joined(separator: L("、")))"))]
     }
 }

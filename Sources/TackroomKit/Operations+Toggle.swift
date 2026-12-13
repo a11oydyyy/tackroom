@@ -10,6 +10,7 @@ extension Operations {
     }
 
     private func recordShortcutRepair(_ original: Plan, name: String, harness: String, on: Bool) -> Plan {
+        if case .scope = original.op { return original }
         guard case .patchLock(let base, let next, _)? = original.steps.dropLast().last,
               let before = base.skills[name], let after = next.skills[name],
               before.harnesses.contains(harness) == after.harnesses.contains(harness) else { return original }
@@ -45,17 +46,28 @@ extension Operations {
     func planToggle(_ name: String, harness: String, on: Bool, base: Lockfile?, projectCache: ProjectScanCache?) -> Plan {
         let original = base ?? store.readLock()
         var lock = original
-        let agent = adapters.first { $0.id == harness }
+        let agent = globalTargets.first { $0.id == harness }
         let label = agent?.shortName ?? harness
         let title = on ? L("開啟 \(name)（\(label)）") : L("關閉 \(name)（\(label)）")
         func blocked(_ why: String) -> Plan {
             Plan(title: title, op: .toggle(name: name, harness: harness, on: on), actor: actor, preview: [], steps: [], blocker: why)
         }
         guard var entry = lock.skills[name] else { return blocked(L("「\(name)」尚未納入 Tackroom 管理。")) }
+        if on, entry.removedUpstreamAt != nil { return blocked(L("請先將已下架的 skill 保留為本機副本。")) }
         guard let agent, agent.writeDir != nil else { return blocked(L("這個 agent 目前唯讀。")) }
-        let target = store.location(of: name, entry: entry)
+        let target = store.location(of: name, entry: entry, harness: harness)
         var steps: [Step] = []
         var preview: [PreviewLine] = []
+        var operation = JournalOp.toggle(name: name, harness: harness, on: on)
+        if on, let deployments = entry.projectDeployments, deployments.contains(where: { $0.harness == harness }) {
+            let prior = entry
+            let remaining = deployments.filter { $0.harness != harness }
+            entry.projectDeployments = remaining.isEmpty ? nil : remaining
+            do {
+                try retargetProjectDeployments(name: name, from: prior, to: &entry, steps: &steps, preview: &preview)
+                operation = .scope(names: [name])
+            } catch { return blocked(error.localizedDescription) }
+        }
         let paths = entryPaths(agent, name: name, entry: entry)
         guard !paths.isEmpty else { return blocked(L("找不到有效的 agent 入口。")) }
         // 舊版可能在原入口旁多建了一個以名稱命名的捷徑；重新開啟只需要原入口。
@@ -98,6 +110,7 @@ extension Operations {
                 }
             }
         }
+        if let why = sharedLinkBlocker(steps[...], cache: projectCache) { return blocked(why) }
         if on {
             if !entry.harnesses.contains(harness) { entry.harnesses.append(harness) }
         } else {
@@ -106,8 +119,8 @@ extension Operations {
         if on, hasFlatCopy(agent, name: name), !wanted.contains(linkPath(agent, name)! + ".md") {
             return blocked(L("\(agent.name) 已經有另一個同名的 skill：\(short((writeDir(agent)! as NSString).appendingPathComponent(SkillName.folder(name) + ".md")))"))
         }
-        preview += otherCopyLines(agent, name: name, on: on)
-        if !on, !steps.isEmpty {
+        preview += otherCopyLines(agent, name: name, on: on, entry: entry)
+        if !on, !steps.isEmpty, harness != SharedSkills.id {
             let removed = Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
             for (project, all) in projectPlacements(agent, cache: projectCache) {
                 let placements = all.filter { $0.copy.name == name }
@@ -119,12 +132,14 @@ extension Operations {
             }
         }
         let readers = sharedReaders(of: agent).joined(separator: L("、"))
-        if !steps.isEmpty && !readers.isEmpty {
+        if !steps.isEmpty && harness == SharedSkills.id {
+            preview.append(sharedImpact(on: on))
+        } else if !steps.isEmpty && !readers.isEmpty {
             preview.append(PreviewLine(kind: .warning, text: on ? L("\(readers) 也會讀取此份") : L("\(readers) 也將無法讀取此份")))
         }
         lock.skills[name] = entry
         steps += [.patchLock(base: original, new: lock), .commit(title)]
-        return Plan(title: title, op: .toggle(name: name, harness: harness, on: on), actor: actor,
+        return Plan(title: title, op: operation, actor: actor,
                     preview: preview, steps: steps, blocker: nil)
     }
 
@@ -165,7 +180,7 @@ extension Operations {
         var visited = Set<String>()
         var out: [(Project, [Placement])] = []
         for project in known where visited.insert(Paths.realpath(project.path) ?? project.path).inserted {
-            let (_, results) = Inventory.scan(project: project, adapters: [agent])
+            let (_, results) = Inventory.scan(project: project, adapters: [agent], forReading: true)
             out.append((project, results.flatMap(\.placements)))
         }
         cache?.byAgent[agent.id] = out
@@ -197,7 +212,7 @@ extension Operations {
         var tidied: [String] = []
         var verifies: [Step] = []
         for change in changes {
-            let agent = adapters.first { $0.id == change.harness }?.shortName ?? change.harness
+            let agent = globalTargets.first { $0.id == change.harness }?.shortName ?? change.harness
             let plan = planToggle(change.name, harness: change.harness, on: change.on, base: lock, projectCache: cache)
             if let blocker = plan.blocker {
                 skipped.append(L("略過 \(change.name)（\(agent)）：\(blocker)"))
@@ -276,7 +291,9 @@ extension Operations {
         let blocker: String? = strict && !skipped.isEmpty ? L("無法完整恢復：") + skipped[0]
             : done.isEmpty && repaired.isEmpty ? (skipped.first ?? L("沒有需要切換的開關。")) : nil
         // Only entries put back: kept in History, nothing to undo.
-        let op: JournalOp = .toggleMany(changes: done, tidied: tidied.isEmpty ? nil : tidied)
+        let op: JournalOp = steps.contains(where: { if case .projectScope = $0 { return true }; return false })
+            ? .scope(names: Set(done.map(\.name)).sorted())
+            : .toggleMany(changes: done, tidied: tidied.isEmpty ? nil : tidied)
         return Plan(title: title, op: op, actor: actor, preview: preview, steps: steps, blocker: blocker)
     }
 }
@@ -296,4 +313,5 @@ extension Operations {
 /// Scans reused across one batch of switches.
 final class ProjectScanCache {
     var byAgent: [String: [(Project, [Placement])]] = [:]
+    var sharedDependencies: [Bool: [String: Set<String>]] = [:]
 }

@@ -273,10 +273,12 @@ struct BatchPanel: View {
                     .font(Typeface.name()).tracking(-0.45)
                     .hint(L("⌘ 點選可加選或取消，⇧ 點選可連續選取；也可拖到左側標籤。"))
                     .padding(.top, 10)
-                Text(names.joined(separator: L("、")))
-                    .font(.system(size: 13)).foregroundStyle(Theme.ink2).lineSpacing(4)
-                    .lineLimit(3).truncationMode(.tail)
-                    .padding(.top, 8)
+                ReviewPages(items: names, limit: 8) { page in
+                    Text(page.joined(separator: L("、")))
+                        .font(.system(size: 13)).foregroundStyle(Theme.ink2).lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 8)
 
                 sectionLabel(L("標籤"), hint: L("點選以加上或移除"))
                 FlowRow(spacing: 6) {

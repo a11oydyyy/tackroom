@@ -329,7 +329,10 @@ struct AgentLogo: View {
 
     var body: some View {
         Group {
-            if let icon = AgentIcons.icon(for: adapter) {
+            if adapter.id == SharedSkills.id {
+                Image(systemName: "folder.badge.person.crop")
+                    .font(.system(size: size * 0.85)).frame(width: size, height: size).foregroundStyle(Theme.brand)
+            } else if let icon = AgentIcons.icon(for: adapter) {
                 // Margins are trimmed (see AgentIcons), so every icon fills the same box.
                 Image(nsImage: icon)
                     .resizable()
@@ -504,17 +507,6 @@ struct TwoTone: View {
             .tracking(-0.012 * size)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-struct Shake: GeometryEffect {
-    var amount: CGFloat
-    var animatableData: CGFloat {
-        get { amount }
-        set { amount = newValue }
-    }
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: 3 * sin(amount * .pi * 4), y: 0))
     }
 }
 

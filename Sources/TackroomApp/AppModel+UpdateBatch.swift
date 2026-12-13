@@ -25,10 +25,12 @@ extension AppModel {
         guard !isWriting, proposal == nil, updateBatch == nil, candidates.count >= 2 else { return false }
         recordInteraction()
         let review = UpdateBatchReview()
+        previewID = nil
+        packPreviewID = nil
         updateBatch = review
         let ops = operations
         Task {
-            let items = await detachedInHome { ops.prepareUpdateBatch(candidates) }.value
+            let items = await tracked(L("正在準備更新預覽…")) { ops.prepareUpdateBatch(candidates) }.value
             guard updateBatch?.id == review.id else { return }
             updateBatch?.items = items
 
@@ -75,7 +77,7 @@ extension AppModel {
         guard beginWrite(selected.map(\.plan)) else { return }
         let ops = operations
         Task {
-            let result = await detachedInHome { ops.executeUpdateBatch(selected) }.value
+            let result = await tracked(L("正在套用更新…"), writing: true) { ops.executeUpdateBatch(selected) }.value
             await refresh()
             isWriting = false
             let successes = result.completed

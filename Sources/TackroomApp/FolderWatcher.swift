@@ -5,7 +5,10 @@ import TackroomKit
 /// Watch an existing directory even when a requested root or file is missing.
 /// Filter its events to the requested paths.
 final class FolderWatcher {
+    enum Change: Sendable { case files, history }
+
     struct Locations: Equatable {
+        var history: String?
         var anchors = Set<String>()
         var targets = Set<String>()
 
@@ -93,8 +96,8 @@ final class FolderWatcher {
 
     private final class Subscription {
         let locations: Locations
-        let onChange: @Sendable () -> Void
-        init(locations: Locations, onChange: @escaping @Sendable () -> Void) {
+        let onChange: @Sendable (Change) -> Void
+        init(locations: Locations, onChange: @escaping @Sendable (Change) -> Void) {
             self.locations = locations
             self.onChange = onChange
         }
@@ -112,9 +115,19 @@ final class FolderWatcher {
         return FSEventsCopyUUIDForDevice(info.st_dev) == nil
     }
     private var stream: FSEventStreamRef?
-    private let onChange: @Sendable () -> Void
+    private let onChange: @Sendable (Change) -> Void
 
-    init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+    private let ignoreSelf: Bool
+
+    init(onChange: @escaping @Sendable () -> Void) {
+        ignoreSelf = false
+        self.onChange = { _ in onChange() }
+    }
+
+    init(externalChanges: @escaping @Sendable (Change) -> Void) {
+        ignoreSelf = true
+        self.onChange = externalChanges
+    }
 
     /// Returns true when the subscription changed.
     func watch(_ globalPaths: [String], projectRoots: Set<String>, home: URL = Paths.home) -> Bool {
@@ -138,20 +151,28 @@ final class FolderWatcher {
             release: { pointer in Unmanaged<Subscription>.fromOpaque(pointer!).release() }, copyDescription: nil)
         let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
             | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer
+            | (ignoreSelf ? kFSEventStreamCreateFlagIgnoreSelf : 0)
         let startEvent = since ?? FSEventsGetCurrentEventId()
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let sub = Unmanaged<Subscription>.fromOpaque(info).takeUnretainedValue()
             let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray
+            var historyChanged = false
             for index in 0..<count {
                 // The marker that the replay is over, not a change: it used to set off a
                 // full rescan each time the subscription moved (each skill shown).
                 if flags[index] & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 { continue }
                 if let path = list[index] as? String, sub.locations.matches(path, flags: flags[index]) {
-                    sub.onChange()
+                    if let history = sub.locations.history, path.hasPrefix(history + "/"),
+                       flags[index] & UInt32(kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMustScanSubDirs) == 0 {
+                        historyChanged = true
+                        continue
+                    }
+                    sub.onChange(.files)
                     return
                 }
             }
+            if historyChanged { sub.onChange(.history) }
         }
         let newStream = withExtendedLifetime(subscription) {
             FSEventStreamCreate(nil, callback, &context, Array(next.anchors) as CFArray, startEvent, 0.5,

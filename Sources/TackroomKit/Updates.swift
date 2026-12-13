@@ -164,6 +164,7 @@ public struct UpdateCheckResult: Sendable {
         status.compactMapValues { if case .failed(let why) = $0 { why } else { nil } }
     }
     var confirmedMissing: Set<String> = []
+    public internal(set) var packChecks: [PackCheck] = []
 
     public func verificationFailure(for name: String) -> String? {
         guard !confirmedMissing.contains(name) else { return nil }
@@ -184,6 +185,8 @@ public struct UpdateChecker: Sendable {
     public var projectList: ProjectList
     public var adapters: [HarnessAdapter]
     var offlineLockWait: Duration = .seconds(10)
+    /// Where renamed pack members wait for review. Tests keep them in their own folder.
+    var memberParent = FileManager.default.temporaryDirectory
     /// Where skills.sh records what it installed (its folder hashes help find
     /// the upstream version of a skill taken over from it).
     public var skillsShLock: URL
@@ -310,8 +313,8 @@ public struct UpdateChecker: Sendable {
     /// reports skills whose upstream folder changed since the installed
     /// version. Skills that are pinned or kept in your own folder are left out.
     /// Project scans are opt-in so global proposal verification stays scoped.
-    public func run(fetch: Bool = true, includeProjects: Bool = false) -> UpdateCheckResult {
-        runChecks(fetch: fetch, includeProjects: includeProjects, globalLock: store.readLock())
+    public func run(fetch: Bool = true, includeProjects: Bool = false, inspectPacks: Bool = false) -> UpdateCheckResult {
+        runChecks(fetch: fetch, includeProjects: includeProjects, globalLock: store.readLock(), inspectPacks: inspectPacks)
     }
 
     /// Keep this source's exports stable through a local explanation lookup.
@@ -365,7 +368,7 @@ public struct UpdateChecker: Sendable {
 
     private func runChecks(fetch: Bool, only skill: String? = nil, requireStoredDirectory: Bool = false,
                            includeProjects: Bool = false, globalLock: Lockfile, lockedSource: URL? = nil,
-                           scope: UpdateScopeKey? = nil) -> UpdateCheckResult {
+                           scope: UpdateScopeKey? = nil, inspectPacks: Bool = false) -> UpdateCheckResult {
         var result = UpdateCheckResult()
         var fetched: [URL: Result<String, Error>] = [:]
         let treesFromSkillsSh = SkillsShLock.folderTrees(url: skillsShLock)
@@ -428,6 +431,39 @@ public struct UpdateChecker: Sendable {
                 }
             }
         }
+        if inspectPacks {
+            let packs = Set(SkillPack.indexed(in: globalLock).values).sorted { $0.id < $1.id }
+            for pack in packs where pack.settings.policy != .pinned {
+                guard let remote = pack.remote, let member = pack.members.first else { continue }
+                let directory = cacheDir(for: remote, ref: globalLock.skills[member]?.ref)
+                guard let commit = try? fetched[directory]?.get(), pack.members.allSatisfy({ name in
+                    guard let entry = globalLock.skills[name], let source = entry.remoteURL else { return false }
+                    return (try? fetched[cacheDir(for: source, ref: entry.ref)]?.get()) == commit
+                }) else { continue }
+                do {
+                    let found = try withSourceLock(directory, wait: offlineWait()) {
+                        let git = Git(directory: directory, offline: !fetch, processTimeout: .seconds(300))
+                        guard resolvesToCacheRepo(git), cacheMatches(remote, at: directory) else { throw UpdateVerificationUnavailable() }
+                        let tree = try treeID(commit + "^{tree}", in: git)
+                        let destination = versionDestination(tree, repo: directory)
+                        _ = try export(tree: tree, with: git, to: destination)
+                        return try GitHubSource.discover(in: destination, sourceFolder: pack.settings.sourceFolder)
+                    }
+                    let check = try PackCheck(pack: pack, lock: globalLock, commit: commit, found: found, result: result,
+                                              memberParent: memberParent)
+                    result.packChecks.append(check)
+                    for name in check.removed + check.retired {
+                        result.scopedStatus[UpdateScopeKey(name: name)] = .current
+                    }
+                } catch {
+                    // A per-member diagnosis (especially a moved folder) is more
+                    // useful than the resulting failure to compare the whole pack.
+                    if !pack.members.contains(where: { result.verificationFailure(for: $0) != nil }) {
+                        result.scopedStatus[UpdateScopeKey(name: member)] = .failed(Self.plain(error))
+                    }
+                }
+            }
+        }
         return result
     }
 
@@ -464,18 +500,19 @@ public struct UpdateChecker: Sendable {
         do {
             let header = try git.run(["--literal-pathspecs", "ls-tree", "--full-tree", commit, "--", headerPath])
             guard !header.isEmpty else {
-                if let rel = try movedSkill(named: name, in: commit, with: git) {
+                if let rel = try movedSkill(named: entry.upstreamName ?? name, in: commit, with: git) {
                     fail(L("上游已將此 skill 移至 \(rel)，原來源位置已不存在"))
                 } else {
                     fail(L("上游已不再提供此 skill（\(entry.path ?? L("根目錄"))）"))
+                    if project == nil { result.confirmedMissing.insert(name) }
                 }
-                if project == nil { result.confirmedMissing.insert(name) }
                 return
             }
             // Exported versions are stable even after another process refreshes the checkout.
             let treeID = try self.treeID(tree, in: git)
-            let destination = versionDestination(treeID, repo: git.directory)
-            fullHash = try export(tree: treeID, with: git, to: destination)
+            let namespace = entry.upstreamName.map { SkillNamespace(original: $0, name: name) }
+            let destination = versionDestination(treeID, repo: git.directory, namespace: namespace)
+            fullHash = try export(tree: treeID, with: git, to: destination, namespace: namespace)
             let text = try SkillReader.exportedHeader(at: destination.path)
             declared = Frontmatter.parse(text)?.name
             newPath = destination.path
@@ -561,8 +598,12 @@ public struct UpdateChecker: Sendable {
 
     struct Base { var commit: String?; var hash: String; var path: String?; var fingerprint: String?; var found: Bool }
 
-    private func versionDestination(_ tree: String, repo: URL) -> URL {
-        cacheRoot.appendingPathComponent("versions/\(repo.lastPathComponent)/\(tree)")
+    private func versionDestination(_ tree: String, repo: URL, namespace: SkillNamespace? = nil) -> URL {
+        let suffix = namespace.map { ns in
+            let key = Data((ns.original + "\0" + ns.name).utf8)
+            return "-" + SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+        } ?? ""
+        return cacheRoot.appendingPathComponent("versions/\(repo.lastPathComponent)/\(tree)" + suffix)
     }
 
     private func treeID(_ tree: String, in git: Git) throws -> String {
@@ -597,7 +638,7 @@ public struct UpdateChecker: Sendable {
     }
 
     /// The caller holds the cache lock. Old exports without a receipt are rebuilt.
-    private func export(tree: String, with git: Git, to destination: URL, expectedFingerprint: String? = nil) throws -> String {
+    private func export(tree: String, with git: Git, to destination: URL, namespace: SkillNamespace? = nil, expectedFingerprint: String? = nil) throws -> String {
         let fm = FileManager.default
         let parent = destination.deletingLastPathComponent()
         let receipt = parent.appendingPathComponent(".fingerprints").appendingPathComponent(destination.lastPathComponent)
@@ -619,6 +660,7 @@ public struct UpdateChecker: Sendable {
                 throw UpdateVerificationUnavailable()
             }
         }
+        try namespace?.apply(in: temp)
         guard let fingerprint = try Scanner.removalFingerprint(at: temp.path),
               expectedFingerprint.map({ fingerprint == $0 }) ?? true else {
             throw UpdateVerificationUnavailable()
@@ -664,18 +706,19 @@ public struct UpdateChecker: Sendable {
                 guard cacheMatches(remote, at: repo) else { throw UpdateVerificationUnavailable() }
                 let git = Git(directory: repo, offline: true, processTimeout: .seconds(30))
                 let sub = entry.path == "." ? "" : entry.path ?? ""
+                let namespace = entry.upstreamName.map { SkillNamespace(original: $0, name: update.name) }
                 if !baseIsIntact {
                     guard let commit = update.fromCommit else { throw UpdateVerificationUnavailable() }
                     let tree = try treeID("\(commit):\(sub)", in: git)
-                    let destination = versionDestination(tree, repo: repo)
+                    let destination = versionDestination(tree, repo: repo, namespace: namespace)
                     guard destination.path == base else { throw UpdateVerificationUnavailable() }
-                    _ = try export(tree: tree, with: git, to: destination, expectedFingerprint: expected)
+                    _ = try export(tree: tree, with: git, to: destination, namespace: namespace, expectedFingerprint: expected)
                 }
                 if !newIsIntact {
                     let tree = try treeID("\(update.toCommit):\(sub)", in: git)
-                    let destination = versionDestination(tree, repo: repo)
+                    let destination = versionDestination(tree, repo: repo, namespace: namespace)
                     guard destination.path == update.newPath else { throw UpdateVerificationUnavailable() }
-                    _ = try export(tree: tree, with: git, to: destination, expectedFingerprint: update.newHash)
+                    _ = try export(tree: tree, with: git, to: destination, namespace: namespace, expectedFingerprint: update.newHash)
                 }
             }
             return (base, true)
@@ -695,8 +738,9 @@ public struct UpdateChecker: Sendable {
         let sub = entry.path == "." ? "" : entry.path ?? ""
         func unpack(_ commit: String, hash: String? = nil, found: Bool) -> Base? {
             guard let tree = try? treeID("\(commit):\(sub)", in: git) else { return nil }
-            let out = versionDestination(tree, repo: git.directory)
-            guard let fingerprint = try? export(tree: tree, with: git, to: out) else { return nil }
+            let namespace = entry.upstreamName.map { SkillNamespace(original: $0, name: name) }
+            let out = versionDestination(tree, repo: git.directory, namespace: namespace)
+            guard let fingerprint = try? export(tree: tree, with: git, to: out, namespace: namespace) else { return nil }
             return Base(commit: commit, hash: hash ?? Scanner.hashFolder(out.path).0, path: out.path, fingerprint: fingerprint, found: found)
         }
         if let hash = entry.upstreamHash {

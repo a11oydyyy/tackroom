@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 @testable import TackroomKit
 
@@ -54,7 +55,11 @@ import Testing
         try #require(items.count == 3)
         #expect(items.allSatisfy { $0.group == .caution && $0.findings.contains { $0.text.contains("example.com") } })
 
-        let result = ops.executeUpdateBatch(items, checker: f.checker)
+        let reports = OSAllocatedUnfairLock(initialState: [Int]())
+        let result = WorkProgress.$observer.withValue({ done, total in
+            reports.withLock { $0.append(total == 3 ? done : -1) }
+        }) { ops.executeUpdateBatch(items, checker: f.checker) }
+        #expect(reports.withLock { $0 } == [0, 1, 2, 3])
         #expect(result.completed == 3)
         #expect(result.failures.isEmpty)
         let history = Activity.load(store: f.store)
@@ -160,7 +165,7 @@ import Testing
         #expect(result.failures.first?.reason == Operations.agentFoldersChangedMessage)
     }
 
-    @Test func recheckWaitsForTheSourceWhileHoldingTheStoreWriterLock() async throws {
+    @Test func recheckWaitsForTheSourceWhileHoldingTheStoreWriterLock() throws {
         let f = try ProjectUpdateFixture()
         let ops = configuredOperations(f.ops)
         var checker = f.checker
@@ -175,8 +180,15 @@ import Testing
         defer { close(sourceFD) }
         try #require(flock(sourceFD, LOCK_EX | LOCK_NB) == 0)
 
-        let batch = Task.detached(priority: .userInitiated) { [checker] in
-            ops.executeUpdateBatch(items, checker: checker)
+        // Both sides perform blocking flock / git work. Keep the observer and
+        // writer on independent threads so other suites cannot starve the
+        // observer's continuation until after the source-lock timeout.
+        let finished = DispatchSemaphore(value: 0)
+        let batch = OSAllocatedUnfairLock<UpdateBatch.Result?>(initialState: nil)
+        Thread.detachNewThread { [checker] in
+            let result = ops.executeUpdateBatch(items, checker: checker)
+            batch.withLock { $0 = result }
+            finished.signal()
         }
         // A background refresh owns the source lock while the batch approaches
         // validation. Observe the writer lock before advancing the cache head.
@@ -190,14 +202,15 @@ import Testing
                 break
             }
             close(fd)
-            try await Task.sleep(for: .milliseconds(20))
+            Thread.sleep(forTimeInterval: 0.02)
         } while ContinuousClock.now < deadline
         #expect(writerIsLocked)
         #expect(try checker.refresh(f.upstream.url, into: cache, ref: nil) != update.toCommit)
         #expect(FileManager.default.fileExists(atPath: update.newPath))
         try #require(flock(sourceFD, LOCK_UN) == 0)
 
-        let result = await batch.value
+        try #require(finished.wait(timeout: .now() + 45) == .success)
+        let result = try #require(batch.withLock { $0 })
         #expect(result.completed == 0)
         #expect(result.failures.first?.reason == UpdateBatch.changed.localizedDescription)
         #expect(!FileManager.default.fileExists(atPath: ops.pendingURL.path))

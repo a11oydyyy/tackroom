@@ -4,16 +4,17 @@ import TackroomKit
 extension AppModel {
     var mcpAdapters: [HarnessAdapter] {
         let installed = Set(installedAdapters.map(\.id))
-        return adapters.filter { installed.contains($0.id) || MCPWriteAgent(rawValue: $0.id) != nil }
+        return visibleAdapters.filter { installed.contains($0.id) || MCPWriteAgent(rawValue: $0.id) != nil }
     }
 
     func previewMCP(name: String, wishes: [String: MCPWish], servers: [MCPServer] = [], draft: MCPDraft? = nil) {
-        let targets = Dictionary(uniqueKeysWithValues: wishes.compactMap { id, wish in
-            MCPWriteAgent(rawValue: id).map { ($0, wish) }
+        let targets: [MCPWriteAgent: MCPWish] = Dictionary(uniqueKeysWithValues: wishes.compactMap { id, wish in
+            guard agentVisibility[id] != false else { return nil }
+            return MCPWriteAgent(rawValue: id).map { ($0, wish) }
         })
         let ops = operations
         Task {
-            let review = await Task.detached {
+            let review = await tracked(L("正在讀取 MCP 設定…")) {
                 ops.planMCP(name: name, wishes: targets, servers: servers, draft: draft)
             }.value
             let plan = review.plan.made(with: ops)

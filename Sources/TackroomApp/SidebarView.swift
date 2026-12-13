@@ -41,14 +41,15 @@ struct SidebarView: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 2) {
-                    let browse: [SidebarItem] = [.overview, .updates, .proposals, .activity, .docs, .mcp]
+                    let browse: [SidebarItem] = [.overview] + (model.sharedTarget == nil ? [] : [.shared])
+                        + [.updates, .proposals, .activity, .docs, .mcp]
                     SidebarSectionHeader(section: .browse, count: browse.count)
                     ForEach(browse.filter { shows($0, in: .browse) }, id: \.self) { browseRow($0).transition(Motion.fold) }
 
                     SidebarSectionHeader(section: .projects, count: model.projects.count)
                     ForEach(model.projects.filter { shows(.project($0.id), in: .projects) }) { projectRow($0).transition(Motion.fold) }
                     if isOpen(.projects) {
-                        Button { pickingProject = true } label: {
+                        Button { relocating = nil; pickingProject = true } label: {
                             row(icon: "M8 3.5v9M3.5 8h9", title: L("登記專案…"), dim: true)
                         }
                         .buttonStyle(HoverButtonStyle())
@@ -126,12 +127,10 @@ struct SidebarView: View {
             return !folders.isEmpty
         }
         .fileImporter(isPresented: $pickingProject, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { model.addProject(url) }
-        }
-        .fileImporter(isPresented: Binding(get: { relocating != nil }, set: { if !$0 { relocating = nil } }),
-                      allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result, let id = relocating { model.relocateProject(id, to: url) }
-            relocating = nil
+            defer { relocating = nil }
+            guard case .success(let url) = result else { return }
+            if let id = relocating { model.relocateProject(id, to: url) }
+            else { model.addProject(url) }
         }
     }
 
@@ -153,8 +152,12 @@ struct SidebarView: View {
         switch target {
         case .overview:
             item(target, L("Skill 總覽"), glyph: .overview, tint: Theme.brand, count: model.skillCount)
+        case .shared:
+            item(target, L("共用目錄"), glyph: .tag("M2 4.5c0-.6.4-1 1-1h3.2l1.3 1.5H13c.6 0 1 .4 1 1V12c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z"),
+                 tint: TagStyle.accent("blue"), count: model.sharedCopies.count)
+                .hint(SharedSkills.folder)
         case .updates:
-            item(target, L("更新"), glyph: .updates, tint: TagStyle.accent("blue"), count: model.updates.count, hot: true,
+            item(target, L("更新"), glyph: .updates, tint: TagStyle.accent("blue"), count: model.pendingUpdateCount, hot: true,
                  playsOnRise: true)
         case .proposals:
             item(target, L("Agent 請求"), glyph: .proposals, tint: TagStyle.accent("purple"),
@@ -240,7 +243,7 @@ struct SidebarView: View {
         .controlHint(problem ?? Paths.abbreviate(project.path))
         .contextMenu {
             Button("在 Finder 顯示") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path) }
-            Button("重新指定位置…") { relocating = project.id }
+            Button("重新指定位置…") { relocating = project.id; pickingProject = true }
             Divider()
             Button("移除登記", role: .destructive) { model.removeProject(project.id) }
         }

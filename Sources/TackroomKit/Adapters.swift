@@ -172,6 +172,7 @@ public enum DefaultAdapters {
             SkillRoot("~/.agents/skills", .global, rank: 20, searchDepth: .codex),
             SkillRoot("~/.codex/skills", .global, rank: 30, role: .legacy, searchDepth: .codex),
             SkillRoot("~/.codex/skills/.system", .global, rank: 40, role: .builtin, searchDepth: .codex),
+            SkillRoot(SkillPlugin.codexCache + "/*/*/*/skills", .global, rank: 50, role: .builtin, searchDepth: .codex),
         ],
         sameName: .listsAll,
         appPath: nil, accentHex: "#6E6E73",
@@ -190,7 +191,7 @@ public enum DefaultAdapters {
             SkillRoot("~/.gemini/config/skills", .global, rank: 20),
             SkillRoot("~/.gemini/antigravity/skills", .global, rank: 21, role: .legacy),
             // Skills that come with Antigravity plugins: shown, not managed.
-            SkillRoot("~/.gemini/config/plugins/*/skills", .global, rank: 30, role: .builtin),
+            SkillRoot(SkillPlugin.antigravityFolder + "/*/skills", .global, rank: 30, role: .builtin),
         ],
         sameName: .lowestRankWins,
         appPath: "/Applications/Antigravity.app", accentHex: "#3B82F6",

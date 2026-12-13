@@ -360,7 +360,7 @@ struct CommandPalette: View {
             },
         ]
         if q.isEmpty { return pages + actions }
-        pages += model.adapters.map { page("agent:" + $0.id, $0.name, "person.crop.square", .agent($0.id), detail: L("Agent")) }
+        pages += model.installedAdapters.map { page("agent:" + $0.id, $0.name, "person.crop.square", .agent($0.id), detail: L("Agent")) }
         pages += model.projects.map { page("project:" + $0.id.uuidString, $0.name, "folder", .project($0.id), detail: L("專案")) }
         pages += model.tagCounts.map { page("tag:" + $0.name, $0.name, "tag", .tag($0.name), detail: L("標籤")) }
         let skills = model.groups(for: .overview, search: false).filter { !$0.isHarnessOwned }.map { g in

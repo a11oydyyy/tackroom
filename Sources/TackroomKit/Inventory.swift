@@ -51,7 +51,15 @@ public struct Placement: Sendable, Hashable, Identifiable {
     public var state: LoadState
     /// The registered project this copy lives in (nil for global folders).
     public var projectID: UUID? = nil
-    public var isHarnessOwned: Bool { root.role == .builtin }
+    public var plugin: SkillPlugin?
+    public var isHarnessOwned: Bool { root.role == .builtin || plugin != nil }
+    public var declaredName: String {
+        guard let plugin else { return copy.name }
+        return String(copy.name.dropFirst(plugin.qualified("").count))
+    }
+    /// Claude loads plugin-qualified names. Codex can load both the personal
+    /// and the plugin entry under the same unqualified name.
+    var loadName: String { harnessID == DefaultAdapters.claudeCode.id ? copy.name : declaredName }
     /// Whether the agent's AI can pick this skill on its own. When false the
     /// skill only runs when you ask for it by name.
     public var modelCanUse: Bool {
@@ -108,9 +116,21 @@ public enum Inventory {
             let depth: SkillSearchDepth
         }
         // 展開路徑只做一次，掃描與報告共用同一次外掛清單和目錄快照。
+        let locations = PluginLocations(resolvingInstallations: true)
+        var plugins: [String: SkillPlugin] = [:]
         let roots = adapters.map { adapter in
             adapter.roots.sorted { $0.rank < $1.rank }.flatMap { root in
-                absolutePaths(for: root, adapter: adapter, project: project).map { path in
+                let paths: [String]
+                if let owners = pluginRoots(root, adapter: adapter) {
+                    paths = owners.map { $0.directory + "/skills" }
+                    for (path, owner) in zip(paths, owners) {
+                        plugins[path] = owner
+                        if let real = Paths.realpath(path) { plugins[real] = owner }
+                    }
+                } else {
+                    paths = absolutePaths(for: root, adapter: adapter, project: project)
+                }
+                return paths.map { path in
                     (root, Job(path: path, flat: adapter.acceptsFlatMarkdown, depth: root.searchDepth ?? .direct))
                 }
             }
@@ -146,13 +166,15 @@ public enum Inventory {
                     seenReal[real] = path
                 }
                 reports.append(report)
-                // Claude Code names a plugin's skills `plugin:skill`, apart from the user's own.
-                let prefix = ClaudePlugins.isPluginRoot(root) ? Self.pluginName(ofSkillsRoot: path).map { $0 + ":" } : nil
                 for var copy in scan.copies {
-                    if let prefix { copy.name = prefix + copy.name }
+                    let plugin = plugins[path] ?? copy.resolvedPath.flatMap { real in
+                        plugins[(real as NSString).deletingLastPathComponent] ?? locations.owner(of: real)
+                            ?? locations.linkedHeaderOwner(in: real)
+                    }
+                    if let plugin { copy.name = plugin.qualified(copy.name) }
                     placements.append(Placement(harnessID: adapter.id, copy: copy, root: root, rootPath: path,
                                              state: root.scope == .project && !trusted ? .notLoadable(L("Gemini 尚未信任此專案")) : .loaded,
-                                             projectID: root.scope == .project ? project?.id : nil))
+                                             projectID: root.scope == .project ? project?.id : nil, plugin: plugin))
                 }
             }
             resolve(&placements, adapter: adapter, codexDisabled: codexDisabled)
@@ -160,14 +182,33 @@ public enum Inventory {
         }
     }
 
+    private static func pluginRoots(_ root: SkillRoot, adapter: HarnessAdapter) -> [SkillPlugin]? {
+        guard root.role == .builtin else { return nil }
+        if ClaudePlugins.isPluginRoot(root) {
+            let installed = ClaudePlugins.load()
+            let paths = Set(Paths.glob(Paths.expand(root.path)).compactMap { Paths.realpath($0) })
+            return installed.plugins.compactMap { plugin in
+                guard paths.contains(plugin.path + "/skills") else { return nil }
+                return SkillPlugin(harnessID: adapter.id, name: plugin.name, marketplace: plugin.marketplace,
+                                   version: plugin.version, enabled: true, directory: plugin.path)
+            }
+        }
+        if adapter.id == DefaultAdapters.codex.id, root.path.hasSuffix("/plugins/cache/*/*/*/skills") {
+            let cache = String(Paths.expand(root.path).dropLast("/*/*/*/skills".count))
+            let config = URL(fileURLWithPath: cache).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("config.toml")
+            return SkillPlugin.codex(cache: cache, config: config.path)
+        }
+        if adapter.id == DefaultAdapters.antigravity.id, root.path.hasSuffix("/plugins/*/skills") {
+            return Paths.glob(Paths.expand(root.path)).map { SkillPlugin.antigravity(directory: ($0 as NSString).deletingLastPathComponent) }
+        }
+        return nil
+    }
+
     static func absolutePaths(for root: SkillRoot, adapter: HarnessAdapter, project: Project?) -> [String] {
         switch root.scope {
         case .global:
-            let paths = Paths.glob(Paths.expand(root.path))
-            guard ClaudePlugins.isPluginRoot(root) else { return paths }
-            // The cache keeps old versions and turned-off plugins too: only what Claude Code loads.
-            let on = Set(ClaudePlugins.load().skillRoots)
-            return paths.filter { on.contains(Paths.realpath($0) ?? $0) }
+            if let plugins = pluginRoots(root, adapter: adapter) { return plugins.map { $0.directory + "/skills" } }
+            return Paths.glob(Paths.expand(root.path))
         case .project:
             guard let project else { return [] }
             var base = project.path
@@ -187,12 +228,6 @@ public enum Inventory {
             }
             return dirs
         }
-    }
-
-    /// `…/cache/<marketplace>/<plugin>/<version>/skills` → `plugin`.
-    static func pluginName(ofSkillsRoot path: String) -> String? {
-        let parts = path.split(separator: "/")
-        return parts.count >= 3 ? String(parts[parts.count - 3]) : nil
     }
 
     static func afterRemoving(_ paths: Set<String>, from placements: [Placement], adapter: HarnessAdapter) -> [Placement] {
@@ -221,7 +256,7 @@ public enum Inventory {
         }
 
         let byName = Dictionary(grouping: placements.indices.filter { placements[$0].state == .loaded },
-                                by: { placements[$0].copy.name })
+                                by: { placements[$0].loadName })
         for (_, indices) in byName {
             let ordered = indices.sorted { placements[$0].root.rank < placements[$1].root.rank }
             if adapter.id == DefaultAdapters.opencode.id,
@@ -247,11 +282,12 @@ public enum Inventory {
 
 public extension Inventory {
     /// Scans one project (plus the global folders), opening its bookmark first.
-    static func scan(project: Project, adapters: [HarnessAdapter] = AdapterConfig.load()) -> (ProjectAccess, [HarnessResult]) {
+    static func scan(project: Project, adapters: [HarnessAdapter] = AdapterConfig.load(),
+                     forReading: Bool = false) -> (ProjectAccess, [HarnessResult]) {
         project.withAccess { path, access in
             var resolved = project
             resolved.path = path
-            let results = access == .ok ? scan(adapters: adapters, project: resolved) : scan(adapters: adapters, project: nil)
+            let results = scan(adapters: adapters, project: access == .ok ? resolved : nil, forReading: forReading)
             return (access, results)
         }
     }

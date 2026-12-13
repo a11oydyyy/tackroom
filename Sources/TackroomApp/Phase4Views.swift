@@ -32,6 +32,7 @@ extension AppModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try set.encoded().write(to: url, options: .atomic)
+            progress.saved()
             showToast(left.isEmpty ? L("已匯出 \(set.skills.count) 個 skill 的清單")
                       : L("已匯出 \(set.skills.count) 個；\(left.joined(separator: L("、"))) 不是從 GitHub 安裝的，沒有放進去"),
                       plain: true)
@@ -49,6 +50,7 @@ extension AppModel {
     func setDocSync(_ sync: DocSync?) {
         do {
             try DocSync.save(sync)
+            progress.saved()
             docSync = sync
         } catch {
             errorMessage = error.localizedDescription
@@ -144,7 +146,7 @@ struct CreateSkillSheet: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("套用於").font(.system(size: 12)).foregroundStyle(Theme.ink2)
                 FlowRow(spacing: 6) {
-                ForEach(model.adapters.filter { $0.writeDir != nil }) { adapter in
+                ForEach(model.visibleAdapters.filter { $0.writeDir != nil }) { adapter in
                     Button {
                         if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }
                     } label: {
@@ -193,8 +195,8 @@ struct CreateSkillSheet: View {
                 return
             }
             // The agents in use most: those that have any skill on.
-            let used = model.adapters.filter { a in a.writeDir != nil && model.globalResults.first { $0.adapter.id == a.id }?.activeCount ?? 0 > 0 }
-            agents = Set((used.isEmpty ? model.adapters.filter { $0.writeDir != nil } : used).map(\.id))
+            let used = model.installedAdapters.filter { a in a.writeDir != nil && model.globalResults.first { $0.adapter.id == a.id }?.activeCount ?? 0 > 0 }
+            agents = Set((used.isEmpty ? model.installedAdapters.filter { $0.writeDir != nil } : used).map(\.id))
             refreshBody()
         }
     }
@@ -223,12 +225,12 @@ struct CreateSkillSheet: View {
         let draft = CreateDraft(name: name, purpose: purpose, instructions: instructions, edited: bodyEdited, agents: agents)
         let ops = model.operations
         let document = draft.document
-        let harnesses = ops.adapters.map(\.id).filter { draft.agents.contains($0) }
+        let harnesses = model.visibleAdapters.map(\.id).filter { draft.agents.contains($0) }
         let skillName = draft.name
         saving = true
         error = nil
         Task {
-            let result: Result<Plan, Error> = await Task.detached {
+            let result: Result<Plan, Error> = await model.tracked(L("正在準備變更預覽…")) {
                 Result {
                     let found = try NewSkill.stage(name: skillName, document: document)
                     return ops.planAdd([found], harnesses: harnesses, source: NewSkill.source).made(with: ops)

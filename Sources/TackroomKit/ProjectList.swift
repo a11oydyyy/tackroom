@@ -1,7 +1,7 @@
 import Foundation
 
-/// The registered projects, kept in Tackroom's own Application Support folder.
-/// Tackroom never writes anything into a project folder.
+/// Registration stays in Tackroom's Application Support folder. Installing
+/// project skills is a separate, reviewed operation.
 public struct ProjectList: Sendable {
     public var url: URL
 

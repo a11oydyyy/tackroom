@@ -40,7 +40,9 @@ struct UpdateBatchSheet: View {
                                         .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundStyle(Theme.ink2)
                                         .padding(.leading, rowLabelInset)
-                                    ForEach(rows) { row($0) }
+                                    ReviewPages(items: rows, limit: 6) { page in
+                                        ForEach(page) { row($0) }
+                                    }
                                 }
                             }
                         }
@@ -137,10 +139,12 @@ struct UpdateBatchSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, rowLabelInset)
             }
-            ForEach(findings.keys.sorted(), id: \.self) { reason in
-                Text(reason).font(.system(size: 12)).foregroundStyle(findings[reason] == .high ? Theme.red : Theme.amber)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, rowLabelInset)
+            ReviewPages(items: findings.keys.sorted { (findings[$0] ?? .none) > (findings[$1] ?? .none) || (findings[$0] == findings[$1] && $0 < $1) }, limit: 4) { page in
+                ForEach(page, id: \.self) { reason in
+                    Text(reason).font(.system(size: 12)).foregroundStyle(findings[reason] == .high ? Theme.red : Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, rowLabelInset)
+                }
             }
             if isExpanded {
                 PreviewList(lines: item.plan.preview)

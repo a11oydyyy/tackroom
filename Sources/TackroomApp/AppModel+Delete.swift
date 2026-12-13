@@ -20,7 +20,7 @@ extension AppModel {
         recordInteraction()
         let ops = operations
         Task {
-            let review = await detachedInHome { ops.prepareDelete(groups) }.value
+            let review = await tracked(L("正在準備刪除預覽…")) { ops.prepareDelete(groups) }.value
             proposal = review.confirmation
             deleteReview = review
         }
@@ -32,7 +32,7 @@ extension AppModel {
         let next = neighbor(after: Set(review.names), in: page)
         let ops = operations
         Task {
-            let error = await detachedInHome { () -> String? in
+            let error = await tracked(L("正在刪除技能…"), writing: true) { () -> String? in
                 do { try ops.delete(review); return nil } catch { return error.localizedDescription }
             }.value
             isWriting = false
@@ -83,7 +83,8 @@ extension AppModel {
     func removalChoices(_ group: SkillGroup, in item: SidebarItem) -> [(id: String, label: String, run: () -> Void)] {
         guard canDelete(group, in: item) else { return [] }
         if let entry = group.managementEntry {
-            return installedAdapters.filter { $0.writeDir != nil && entry.harnesses.contains($0.id) }.map { adapter in
+            let targets = installedAdapters + [sharedTarget].compactMap { $0 }
+            return targets.filter { $0.writeDir != nil && entry.harnesses.contains($0.id) }.map { adapter in
                 // Previewed first: other agents may read the same link.
                 (adapter.id, adapter.name, { let name = group.name; self.propose { $0.planToggle(name, harness: adapter.id, on: false) } })
             }
@@ -92,7 +93,7 @@ extension AppModel {
         var paths: [String] = []
         for p in active where !paths.contains(p.copy.entryPath) {
             // Only entries directly in a folder Tackroom may write to.
-            let writable = adapters.contains { a in
+            let writable = p.rootPath == sharedTarget?.writeDir || adapters.contains { a in
                 guard let dir = a.writeDir.map(Paths.expand) else { return false }
                 return samePlace(p.rootPath, dir)
             }

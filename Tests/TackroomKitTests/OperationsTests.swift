@@ -14,12 +14,23 @@ struct OpsBox {
             + ((withDSH ? [DefaultAdapters.deepseek] : []) + extra).map(box.adapt)
         let trashDir = box.root.appendingPathComponent(".Trash")
         try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
+        let memberParent = box.root.appendingPathComponent(".tmp")
+        try FileManager.default.createDirectory(at: memberParent, withIntermediateDirectories: true)
         let fail = failTrash
-        ops = Operations(store: Store(root: box.root.appendingPathComponent(".tackroom/store")), adapters: adapters, home: box.root,
+        var ops = Operations(store: Store(root: box.root.appendingPathComponent(".tackroom/store")), adapters: adapters, home: box.root,
                          trash: { url in
                              if fail { throw TackroomError.invalid("simulated crash") }
                              try FileManager.default.moveItem(at: url, to: trashDir.appendingPathComponent(url.lastPathComponent + UUID().uuidString))
                          })
+        ops.memberParent = memberParent
+        self.ops = ops
+    }
+
+    /// An update checker whose temporary member copies go away with the sandbox.
+    func checker() -> UpdateChecker {
+        var checker = UpdateChecker(store: ops.store, home: box.root, adapters: adapters)
+        checker.memberParent = ops.memberParent
+        return checker
     }
 
     func group(_ name: String) -> SkillGroup? {
