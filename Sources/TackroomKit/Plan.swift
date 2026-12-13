@@ -205,6 +205,8 @@ public struct Plan: Codable, Sendable, Hashable {
     /// Something blocks this plan (shown instead of the confirm button).
     public var blocker: String?
     public internal(set) var retryableBlocker: Bool?
+    public internal(set) var adoptionReview: AdoptionReview?
+    public internal(set) var adoptionAccessPath: String?
     var installFingerprints: [String: String]?
     var approvalToken: UUID?
     var batch: String?

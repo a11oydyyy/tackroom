@@ -260,8 +260,13 @@ public enum Scanner {
         return ("sha256:" + hasher.finalize().map { String(format: "%02x", $0) }.joined(), files.count, scripts)
     }
 
+    enum FingerprintContents: Hashable {
+        case directory, link(Data), file(SHA256.Digest)
+    }
+
     /// 恢復會移走整個目錄，連平常掃描略過的檔案、空目錄與權限都必須核對。
-    static func removalFingerprint(at path: String, forInstall: Bool = false) throws -> String? {
+    static func removalFingerprint(at path: String, forInstall: Bool = false,
+                                   observe: ((String, Int, FingerprintContents) -> Void)? = nil) throws -> String? {
         let fm = FileManager.default
         let root = URL(fileURLWithPath: path)
         var digest = SHA256()
@@ -272,10 +277,12 @@ public enum Scanner {
         func visit(_ url: URL, relative: String, attributes: [FileAttributeKey: Any]) throws {
             let type = attributes[.type] as? FileAttributeType
             field(relative)
-            field(String((attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0))
+            let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            field(String(mode))
             field(type?.rawValue ?? "")
             switch type {
             case .typeDirectory:
+                observe?(relative, mode, .directory)
                 for name in try fm.contentsOfDirectory(atPath: url.path).sorted() {
                     let child = url.appendingPathComponent(name)
                     try visit(child, relative: relative + "/" + name, attributes: fm.attributesOfItem(atPath: child.path))
@@ -290,6 +297,7 @@ public enum Scanner {
                     }
                 }
                 field(target)
+                observe?(relative, mode, .link(Data(target.utf8)))
             case .typeRegular:
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
@@ -297,7 +305,9 @@ public enum Scanner {
                 while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty {
                     bytes.update(data: chunk)
                 }
-                digest.update(data: Data(bytes.finalize()))
+                let hash = bytes.finalize()
+                digest.update(data: Data(hash))
+                observe?(relative, mode, .file(hash))
             default:
                 throw TackroomError.invalid(L("無法核對檔案：\(url.path)"))
             }

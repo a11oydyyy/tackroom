@@ -40,27 +40,51 @@ extension Operations {
         var paths: [String: [String]] = [:]
         var harnesses: [String] = []
 
+        func denied(_ path: String, writing: Bool = false) -> Plan {
+            let message = writing ? L("沒有寫入權限：\(short(path))") : L("沒有讀取權限：\(short(path))")
+            var plan = Plan(title: L("納入 Tackroom 管理 \(name)"), op: .adopt(name: name, originals: []), actor: actor,
+                            preview: [], steps: [], blocker: message)
+            plan.adoptionAccessPath = path
+            return plan
+        }
+
+        let canonical = realCopies.first ?? mine[0]
+        let matching = realCopies.filter { $0.copy.contentHash == canonical.copy.contentHash }
+        let moving = Set(matching.compactMap(\.copy.resolvedPath))
+        for p in mine {
+            guard let folder = p.copy.resolvedPath, ownFolder.map({ $0 == folder }) ?? moving.contains(folder) else { continue }
+            if !p.copy.isFlatFile, access(folder, R_OK | X_OK) != 0, errno == EACCES || errno == EPERM { return denied(folder) }
+            if let file = p.copy.skillFile, access(file, R_OK) != 0, errno == EACCES || errno == EPERM { return denied(file) }
+            if ownFolder == nil {
+                let parent = (p.copy.entryPath as NSString).deletingLastPathComponent
+                if access(parent, W_OK | X_OK) != 0, errno != ENOENT { return denied(parent, writing: true) }
+            }
+        }
+        var destination = ownFolder == nil ? store.skillDir(name).deletingLastPathComponent() : store.root
+        while destination.path != "/", access(destination.path, W_OK | X_OK) != 0 {
+            guard errno == ENOENT else { return denied(destination.path, writing: true) }
+            destination.deleteLastPathComponent()
+        }
+
         if let own = ownFolder {
             // Stays in your folder; Tackroom only records it.
             preview.append(PreviewLine(kind: .keep, text: L("檔案留在 \(short(own))，不搬動")))
+            preview.append(PreviewLine(kind: .warning, text: L("沒有上游來源，不會收到更新")))
             for p in mine where p.copy.resolvedPath == own {
+                if let link = p.copy.linkTarget { steps.append(.verifyEntry(path: p.copy.entryPath, link: link)) }
                 paths[p.harnessID, default: []].append(p.copy.entryPath)
                 harnesses.append(p.harnessID)
             }
             entry = LockEntry(source: "linked:" + own, contentHash: Scanner.hashFolder(own).0, harnesses: harnesses)
         } else {
-            let canonical = realCopies[0]
-            let source = canonical.copy.resolvedPath!
+            guard let source = canonical.copy.resolvedPath else { return denied(canonical.copy.entryPath) }
             let target = store.skillDir(name).path
             let hash = canonical.copy.contentHash ?? Scanner.hashFolder(source).0
             var reviewed: String?
-            if shares {
-                // A shared copy may be read by several agents. The scan hash
-                // alone does not check mode bits, large files or ignored paths.
+            if shares || matching.count > 1 {
                 do {
-                    guard let expected = try Scanner.removalFingerprint(at: source, forInstall: true) else { throw FoundSkill.changed }
                     var parents = Set<String>()
-                    for p in realCopies where p.copy.contentHash == hash {
+                    for p in matching {
                         let path = p.copy.entryPath
                         try rejectGitMetadata(path)
                         var parent = (path as NSString).deletingLastPathComponent
@@ -71,15 +95,21 @@ extension Operations {
                             steps.append(.verifyEntry(path: parent + "/.git", link: nil))
                             parent = (parent as NSString).deletingLastPathComponent
                         }
-                        guard try Scanner.removalFingerprint(at: path, forInstall: true) == expected else {
-                            throw TackroomError.conflict(L("副本內容或權限不同，請先比較：\(short(path))"))
-                        }
-                        steps.append(.verifyUpdateSource(path: path, fingerprint: expected))
                     }
+                    let review = try AdoptionReview(name: name, paths: matching.map(\.copy.entryPath))
+                    guard let expected = review.fingerprints[canonical.copy.entryPath] else { throw FoundSkill.changed }
+                    if let other = review.paths.first(where: { review.fingerprints[$0] != expected }) {
+                        var plan = Plan(title: L("納入 Tackroom 管理 \(name)"), op: .adopt(name: name, originals: []), actor: actor,
+                                        preview: [], steps: [], blocker: blocker ?? L("副本內容或權限不同，請先比較：\(short(other))"))
+                        if blocker == nil { plan.adoptionReview = review }
+                        return plan
+                    }
+                    for path in review.paths { steps.append(.verifyUpdateSource(path: path, fingerprint: expected)) }
                     reviewed = expected
+                } catch let error as CocoaError where error.code == .fileReadNoPermission {
+                    return denied(error.filePath ?? source)
                 } catch { blocker = error.localizedDescription }
             }
-            let moving = Set(realCopies.filter { $0.copy.contentHash == hash }.compactMap(\.copy.resolvedPath))
             steps.append(.verifyEntry(path: target, link: nil))
             if let reviewed {
                 steps.append(.publishUpdate(from: source, to: target, previous: nil, reviewed: reviewed))
@@ -116,11 +146,7 @@ extension Operations {
                 paths[p.harnessID, default: []].append(destination)
                 harnesses.append(p.harnessID)
             }
-            entry = LockEntry(source: "adopted", contentHash: hash, harnesses: harnesses)
-            if !canonical.copy.isFlatFile, let known = SkillsShLock.load().source(for: name) {
-                entry.source = known.source
-                entry.path = known.path
-            }
+            entry = adoptedEntry(name: name, hash: hash, flat: canonical.copy.isFlatFile, harnesses: harnesses)
         }
         for p in group.placements where !writableIDs.contains(p.harnessID) && !p.isHarnessOwned && p.rootPath != sharedTarget?.writeDir {
             let agent = adapters.first { $0.id == p.harnessID }?.name ?? p.harnessID
@@ -138,6 +164,15 @@ extension Operations {
         steps.append(.commit(title))
         return Plan(title: title, op: .adopt(name: name, originals: originals, links: priorLinks), actor: actor,
                     preview: preview, steps: steps, blocker: blocker)
+    }
+
+    func adoptedEntry(name: String, hash: String, flat: Bool, harnesses: [String]) -> LockEntry {
+        var entry = LockEntry(source: "adopted", contentHash: hash, harnesses: harnesses)
+        if !flat, let known = SkillsShLock.load().source(for: name) {
+            entry.source = known.source
+            entry.path = known.path
+        }
+        return entry
     }
 
     /// Several skills at once: one confirmation, but each skill gets its own

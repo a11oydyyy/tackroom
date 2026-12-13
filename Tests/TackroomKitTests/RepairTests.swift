@@ -33,6 +33,94 @@ import Testing
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: t.box.path(".claude/skills/tk-broken"))) == gone)
     }
 
+    @Test func repairingBrokenLinksPreviewsOtherReadersAndRestoresRelativeTargets() throws {
+        var cursor = DefaultAdapters.cursor
+        cursor.markers = []
+        let t = try OpsBox(extra: [cursor])
+        let path = t.box.path(".claude/skills/review")
+        let prior = "../../old/review"
+        try link(t, ".claude/skills/review", to: prior)
+        let target = try t.box.skill("moved", "review")
+        let group = try #require(t.group("review"))
+        #expect(t.ops.canRepairBrokenLinks(group))
+        let plan = t.ops.planRepairBrokenLinks(group, targetPath: target)
+        #expect(plan.blocker == nil)
+        #expect(plan.preview.filter { $0.kind == .change }.count == 1)
+        #expect(plan.preview.contains { $0.text.contains(prior) && $0.text.contains("moved/review") })
+        #expect(plan.preview.contains { $0.kind == .warning && $0.text.contains("Cursor") })
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: path) == prior)
+        try t.ops.execute(plan)
+        #expect(Paths.realpath(path) == Paths.realpath(target))
+        #expect(t.group("review")?.activeHarnessIDs.contains("claude-code") == true)
+        try t.ops.execute(t.ops.planUndo(try #require(Activity.load(store: t.ops.store).first)))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: path) == prior)
+        #expect(FileManager.default.fileExists(atPath: target + "/SKILL.md"))
+    }
+
+    @Test func brokenLinksRequireMatchingSkillFoldersAndPersonalUnmanagedEntries() throws {
+        let t = try OpsBox()
+        try link(t, ".claude/skills/review", to: t.box.path("old/review"))
+        let group = try #require(t.group("review"))
+        let other = try t.box.skill("moved", "other")
+        let target = try t.box.skill("moved", "review")
+        let managed = try t.box.skill(".tackroom/store/skills", "review")
+        let malformed = try t.box.skill("invalid", "review", description: "")
+        for invalid in [other, managed, malformed, t.box.path("moved"), target + "/SKILL.md"] {
+            #expect(t.ops.planRepairBrokenLinks(group, targetPath: invalid).blocker != nil)
+        }
+        try link(t, ".agents/skills/shared", to: t.box.path("old/shared"))
+        try link(t, ".claude/skills/alias", to: t.ops.store.skillDir("missing").path)
+        for name in ["shared", "alias"] {
+            let broken = try #require(t.group(name))
+            let folder = try t.box.skill("moved", name)
+            #expect(t.ops.planRepairBrokenLinks(broken, targetPath: folder).blocker != nil)
+        }
+        var readOnly = t.ops
+        readOnly.adapters[0].writeDir = nil
+        #expect(!readOnly.canRepairBrokenLinks(group))
+        #expect(readOnly.planRepairBrokenLinks(group, targetPath: target).blocker != nil)
+        for root in [DefaultAdapters.claudeCode.projectRoots.first, DefaultAdapters.claudeCode.globalRoots.last] {
+            var excluded = group
+            excluded.placements[0].root = try #require(root)
+            #expect(!t.ops.canRepairBrokenLinks(excluded))
+            #expect(t.ops.planRepairBrokenLinks(excluded, targetPath: target).blocker != nil)
+        }
+    }
+
+    @Test func staleBrokenLinkRepairsLeaveAllEntriesUntouched() throws {
+        let t = try OpsBox()
+        let target = try t.box.skill("moved", "review")
+        let original = t.box.path("old/review")
+        try link(t, ".claude/skills/review", to: original)
+        try link(t, ".codex/skills/review", to: original)
+        let group = try #require(t.group("review"))
+        let plan = t.ops.planRepairBrokenLinks(group, targetPath: target)
+        #expect(plan.blocker == nil)
+        func expectConflict() throws {
+            #expect(throws: TackroomError.self) { try t.ops.execute(plan) }
+            #expect(t.ops.pendingPlan() == nil)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: t.box.path(".claude/skills/review")) == original)
+        }
+        let fm = FileManager.default
+        try "changed".write(toFile: target + "/extra", atomically: true, encoding: .utf8)
+        try expectConflict()
+        try fm.removeItem(atPath: target + "/extra")
+        try t.box.skill("old", "review")
+        try expectConflict()
+        try fm.removeItem(atPath: original)
+        try fm.removeItem(atPath: t.box.path(".codex/skills/review"))
+        try link(t, ".codex/skills/review", to: "another")
+        try expectConflict()
+        try fm.removeItem(atPath: t.box.path(".codex/skills/review"))
+        try link(t, ".codex/skills/review", to: original)
+        try t.ops.store.ensureExists()
+        var lock = Lockfile()
+        lock.skills["review"] = LockEntry(source: "linked:" + original, contentHash: "x", harnesses: ["codex"])
+        try t.ops.store.writeLock(lock)
+        try expectConflict()
+        #expect(t.ops.planRepairBrokenLinks(group, targetPath: target).blocker != nil)
+    }
+
     @Test func extraLinkToTheSameCopyIsRemovedOnlyWhenNobodyLosesIt() throws {
         let t = try OpsBox()
         let real = try t.box.skill("dev", "tk-dup")
@@ -202,6 +290,24 @@ import Testing
         try FileManager.default.createDirectory(atPath: t.box.path("dev"), withIntermediateDirectories: true)
         try "---\nname: tk-flat\ndescription: x\n---\n".write(toFile: file, atomically: true, encoding: .utf8)
         #expect(t.ops.planUseOneCopy(try #require(t.group("tk-flat")), keepPath: file).blocker != nil)
+    }
+
+    @Test func choosingBetweenTwoVersionsPreservesTheThird() throws {
+        let t = try OpsBox(withDSH: true)
+        let folders = [".claude/skills", ".codex/skills", ".dsh/skills"]
+        let paths = try folders.map { try t.box.skill($0, "sample", description: $0) }
+        let group = try #require(t.group("sample"))
+        try #require(Set(group.placements.filter { $0.state.isActive }.compactMap { $0.copy.contentHash }).count == 3)
+        let pair = try #require(group.differingPair)
+        let keep = try #require(pair.left.copy.resolvedPath)
+        let compared = [pair.left.copy.entryPath, pair.right.copy.entryPath]
+        let third = try #require(paths.first { !compared.contains($0) })
+        let plan = t.ops.planUseOneCopy(group, keepPath: keep)
+        try t.ops.execute(plan)
+        #expect(Paths.pointsTo(pair.right.copy.entryPath, keep))
+        #expect(!t.ops.isSymlink(third))
+        #expect(t.group("sample")?.issues.contains(.versionsDiffer) == true)
+        #expect(t.ops.planUseOneCopy(group, keepPath: third).blocker != nil)
     }
 
     @Test func oneCopyForEveryoneKeepsTheReplacedFolderForUndo() throws {
