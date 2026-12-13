@@ -8,7 +8,9 @@ struct VariantControls: View {
     @State private var comparing: HarnessAdapter?
 
     var body: some View {
+        let shared = model.lock.skills[group.name]?.variants?[SharedSkills.id] == nil ? nil : model.sharedTarget
         let agents = model.installedAdapters.filter { $0.writeDir != nil || $0.projectWriteDir != nil }
+            + [shared].compactMap { $0 }
         if let entry = model.lock.skills[group.name], entry.removedUpstreamAt == nil,
            group.managementEntry != nil, group.projectOwner == nil, !group.isHarnessOwned,
            model.storedCopies[group.name]?.isFlatFile != true, !agents.isEmpty || entry.readaptations?.isEmpty == false {
@@ -71,7 +73,7 @@ struct VariantControls: View {
                 model.propose { $0.planVariant(name, harness: agent.id) }
             }
         }
-        VariantAssistantButton(name: name, agent: agent)
+        if agent.id != SharedSkills.id { VariantAssistantButton(name: name, agent: agent) }
     }
 }
 

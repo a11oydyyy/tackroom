@@ -38,6 +38,14 @@ struct SettingsView: View {
                 SkillAssistantSettings()
             }
             Section {
+                if let shared = model.sharedTarget {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(shared.name, systemImage: "folder.badge.person.crop").font(.headline)
+                        Text(SharedSkills.folder).font(.caption.monospaced()).textSelection(.enabled)
+                        Text(L("在側邊欄的「共用目錄」納管 skill。關閉個別 agent 會保留共用入口。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 2)
+                }
                 ForEach(model.adapters) { adapter in
                     AgentFolderRow(adapter: adapter)
                 }

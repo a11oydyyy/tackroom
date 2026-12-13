@@ -24,6 +24,9 @@ public struct SkillGroup: Sendable, Hashable, Identifiable {
     public var description: String
     public var placements: [Placement]
     public var issues: [SkillIssue]
+    /// Read-only peers can include a plugin displayed in a different row.
+    /// Keep them separate from placements used to plan changes.
+    public internal(set) var duplicateLoads: [DuplicateLoad] = []
     /// The copy kept in Tackroom's store, for a managed skill no agent has
     /// turned on right now (so it stays listed and can be turned back on).
     public var projectOwner: ProjectReceipts.Owner?
@@ -143,6 +146,9 @@ public enum Overview {
     public static func groups(placements all: [Placement], harnessOrder: [String],
                               lock: Lockfile? = nil, store: Store? = nil) -> [SkillGroup] {
         let byName = Dictionary(grouping: all, by: { $0.copy.name })
+        let duplicateNames = Set(all.lazy.filter { $0.state == .loadedDuplicate }.map(\.loadName))
+        let peers = Dictionary(grouping: all.filter { $0.state.isActive && duplicateNames.contains($0.loadName) },
+                               by: \.loadName)
         return byName.map { name, placements in
             let sorted = placements.sorted { a, b in
                 let ai = harnessOrder.firstIndex(of: a.harnessID) ?? 0
@@ -154,8 +160,13 @@ public enum Overview {
             for p in sorted where p.copy.isBrokenLink && brokenSeen.insert(p.copy.entryPath).inserted {
                 issues.append(.brokenLink(entry: p.copy.entryPath))
             }
+            var duplicates: [DuplicateLoad] = []
             for h in Set(sorted.filter { $0.state == .loadedDuplicate }.map(\.harnessID)).sorted() {
                 issues.append(.duplicate(harnessID: h))
+                if let anchor = sorted.first(where: { $0.harnessID == h && $0.state == .loadedDuplicate }),
+                   let load = DuplicateLoad(anchor: anchor, candidates: peers[anchor.loadName] ?? []) {
+                    duplicates.append(load)
+                }
             }
             // Compare intentional adaptations as their base, while keeping
             // the actual loaded files and agents for the comparison columns.
@@ -172,6 +183,7 @@ public enum Overview {
             let preferred = sorted.filter { $0.state.isActive && $0.scope == .project } + sorted.filter { $0.state.isActive } + sorted
             let description = preferred.first(where: { !$0.copy.description.isEmpty })?.copy.description ?? ""
             var group = SkillGroup(name: name, description: description, placements: sorted, issues: issues)
+            group.duplicateLoads = duplicates
             group.variantBaseHashes = variants
             return group
         }

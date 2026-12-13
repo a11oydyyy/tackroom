@@ -7,6 +7,7 @@ Skill overview lets a user inspect every skill loaded across agents, spot differ
 - `overview-cli` lists every agent's loaded and broken skills as JSON or text.
 - `overview-status` reports where a single skill lives, who uses it, and whether Tackroom manages it.
 - `overview-compare` shows differing copies side by side, including flat Markdown skills, and refreshes them after a scan.
+- `duplicate-loads` compares one agent’s loaded paths and their files, including identical copies, linked folders and plugin entries. Shortcut cleanup has a separate preview.
 - `overview-project` includes project-local skills when passed a project path.
 - `overview-sort` changes the skill list order while keeping pinned skills first in their sections.
 - `overview-gui` renders the main Tackroom three-column window with counts and issue badges.
@@ -18,6 +19,8 @@ Skill overview lets a user inspect every skill loaded across agents, spot differ
 - `overview-row-agents` shows separate agent icons and groups extra agents in a `+N` menu. Both shortcuts open the agent page and keep the same skill in view.
 
 ## How to get to it (user POV)
+
+- Choose a skill marked 重複載入. Click 並排比較 on that notice or choose 比較重複載入的副本 from the top-right menu. With more than two entries, pick the paths above the comparison. Use 移除多餘的捷徑… when available to preview cleanup.
 
 - Open TackroomApp to the default `Skill 總覽` sidebar item.
 - Select a skill row to inspect it in the detail pane: name, description, one line of particulars, the agent icon row, then the skill's text on a receipt whose head puts what needs a look first in colour (a pending update, health suggestions, extra copies, ignored reminders), then source, update state and context cost, and below a perforation a small stub of version, dates and health (where it is kept is in the stub's hint). Agents Tackroom can only view carry a small lock on their icon.
@@ -38,6 +41,8 @@ Preconditions:
 
 - `./scripts/verify-tackroom.sh doctor` passes and `seed` has run.
 - Real agent folders on the host may still appear if not inside `TACKROOM_HOME`, while seeded skills live inside `$TACKROOM_VERIFY_DIR/home`.
+
+- **Compare duplicate loads.** After a fresh seed run `./scripts/verify-tackroom.sh seed-duplicates` once. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/double-copy.png" -- -welcomeSeen YES -selectSkill double-copy -compareDuplicates codex`. Check two different paths, matching contents and no removal action. Repeat with double-link for one target, double-diff for changed lines, review and tools@market:review for plugin ownership, and triple-copy for the two selectors. On double-link, open the removal preview, cancel it, and confirm both links remain. Use `./scripts/verify-tackroom.sh cli -- status double-copy --json` to check both Codex entries are loaded as duplicates.
 
 - **List skills as JSON.** Query all agents. Run `./scripts/verify-tackroom.sh cli -- list --json`. Exit code `0` and stdout list `alpha-skill` (`loaded`), `beta-skill` (`loaded`), `shared-diff`, and `broken-link` (`not-loadable`).
 - **Compare two copies.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/compare.png" -- -selectSkill shared-diff -openCompare YES -welcomeSeen YES`. Confirm the two descriptions and body lines are paired under the correct agent names. Cursor belongs only on the Claude Code side because it skips the Codex copy. Repeat with `-mockListWidth 560` and check that both version buttons fit below their respective columns. Each opens a preview for the corresponding path. In the isolated app, change one fixture while the comparison stays open. After a scan, check that the edited side refreshes.

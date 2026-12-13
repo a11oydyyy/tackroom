@@ -43,18 +43,29 @@ extension View {
         whenChanged(of: value, initial: initial) { _, _ in action() }
     }
 
-    @ViewBuilder func whenPressed(_ key: KeyEquivalent, action: @escaping () -> KeyResponse) -> some View {
+    func whenPressed(_ key: KeyEquivalent, action: @escaping () -> KeyResponse) -> some View {
+        modifier(KeyPressHandler(key: key, action: action))
+    }
+}
+
+// Keep the compatibility branches inside the modifier. Otherwise each shortcut
+// repeats the entire preceding view type in every branch when the list opens.
+private struct KeyPressHandler: ViewModifier {
+    let key: KeyEquivalent
+    let action: () -> KeyResponse
+
+    func body(content: Content) -> some View {
         if #available(macOS 14, *) {
-            onKeyPress(key) { action() == .handled ? .handled : .ignored }
+            content.onKeyPress(key) { action() == .handled ? .handled : .ignored }
         } else {
             switch key.character {
-            case KeyEquivalent.escape.character: onExitCommand { _ = action() }
-            case KeyEquivalent.delete.character: onDeleteCommand { _ = action() }
-            case KeyEquivalent.return.character: onSubmit { _ = action() }
-            case KeyEquivalent.upArrow.character: onCommand(#selector(NSResponder.moveUp(_:))) { _ = action() }
-            case KeyEquivalent.downArrow.character: onCommand(#selector(NSResponder.moveDown(_:))) { _ = action() }
-            case KeyEquivalent.space.character: modifier(QuickLookShortcut(action: action))
-            default: self
+            case KeyEquivalent.escape.character: content.onExitCommand { _ = action() }
+            case KeyEquivalent.delete.character: content.onDeleteCommand { _ = action() }
+            case KeyEquivalent.return.character: content.onSubmit { _ = action() }
+            case KeyEquivalent.upArrow.character: content.onCommand(#selector(NSResponder.moveUp(_:))) { _ = action() }
+            case KeyEquivalent.downArrow.character: content.onCommand(#selector(NSResponder.moveDown(_:))) { _ = action() }
+            case KeyEquivalent.space.character: content.modifier(QuickLookShortcut(action: action))
+            default: content
             }
         }
     }

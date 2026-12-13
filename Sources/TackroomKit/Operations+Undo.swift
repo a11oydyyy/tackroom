@@ -413,7 +413,7 @@ extension Operations {
         let flat = entry.linkedPath != nil ? isRegularFile(target)
             : (try? store.git.run(["cat-file", "-t", "\(commit)^:skills/\(name)"]).trimmingCharacters(in: .whitespacesAndNewlines)) == "blob"
         for id in entry.harnesses {
-            guard let adapter = adapters.first(where: { $0.id == id }) else { continue }
+            guard let adapter = globalTargets.first(where: { $0.id == id }) else { continue }
             let deployed = store.location(of: name, entry: entry, harness: id)
             for link in entryPaths(adapter, name: name, entry: entry) {
                 if FileManager.default.fileExists(atPath: link) || isSymlink(link) { continue }

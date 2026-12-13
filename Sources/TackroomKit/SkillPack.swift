@@ -186,7 +186,12 @@ extension Operations {
                           let fingerprint = try Scanner.removalFingerprint(at: path, forInstall: true) else { throw FoundSkill.changed }
                     return fingerprint
                 }
-                let originals = adopt.steps.compactMap { if case .trash(let path) = $0 { return path }; return nil }
+                let originals = adopt.steps.compactMap { step -> String? in
+                    switch step {
+                    case .trash(let path), .trashPath(let path, _): return path
+                    default: return nil
+                    }
+                }
                 guard !originals.contains(where: { parent in originals.contains { $0.hasPrefix(parent + "/") } }) else {
                     throw FoundSkill.changed
                 }

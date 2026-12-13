@@ -25,7 +25,7 @@ extension Operations {
     }
 
     func nestedDependent(in path: String, adapter: HarnessAdapter, lock: Lockfile) -> String? {
-        guard [DefaultAdapters.opencode.id, DefaultAdapters.codex.id].contains(adapter.id), let root = writeDir(adapter) else { return nil }
+        guard [DefaultAdapters.opencode.id, DefaultAdapters.codex.id, SharedSkills.id].contains(adapter.id), let root = writeDir(adapter) else { return nil }
         return lock.skills.keys.sorted().first { name in
             guard let entry = lock.skills[name], entry.harnesses.contains(adapter.id) else { return false }
             return (entry.entryFolders?[adapter.id] ?? []).contains { (root + "/" + $0).hasPrefix(path + "/") }

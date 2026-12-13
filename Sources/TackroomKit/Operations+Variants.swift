@@ -49,7 +49,7 @@ extension Operations {
 
     func variantPlan(_ name: String, harness: String, source: String?, reset: Bool, original: Lockfile,
                      adaptation: VariantAdaptation? = nil) -> Plan {
-        let agent = adapters.first { $0.id == harness }
+        let agent = globalTargets.first { $0.id == harness }
         let label = agent?.shortName ?? harness
         let title = reset ? L("將 \(label) 的 \(name) 重設為通用版") : L("為 \(label) 建立 \(name) 適配版")
         func blocked(_ why: String) -> Plan {

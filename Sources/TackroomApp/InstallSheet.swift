@@ -270,6 +270,7 @@ struct InstallSheet: View {
 
     /// Agents Tackroom can install for, at the chosen place.
     private var defaultAgents: Set<String> {
+        if target == nil, model.selection == .shared, let shared = model.sharedTarget { return [shared.id] }
         var roots = Set<String>()
         let installed = Set(model.installedAdapters.map(\.id))
         return Set(choosableAgents.compactMap { adapter in
@@ -280,7 +281,8 @@ struct InstallSheet: View {
     }
 
     private var choosableAgents: [HarnessAdapter] {
-        model.visibleAdapters.filter { target == nil ? $0.writeDir != nil : $0.projectWriteDir != nil }
+        let choices = model.visibleAdapters.filter { target == nil ? $0.writeDir != nil : $0.projectWriteDir != nil }
+        return target == nil ? choices + [model.sharedTarget].compactMap { $0 } : choices
     }
 
     private func fetch() {

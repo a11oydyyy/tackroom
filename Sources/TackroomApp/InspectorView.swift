@@ -139,7 +139,12 @@ struct SkillDetail: View {
     @State private var shakeCount: CGFloat = 0
     /// Why the clicked agent can't be switched here, beside the icons for a moment.
     @State private var shakeReason: String?
-    @State private var comparing = false
+    private enum ComparisonMode: Equatable {
+        case versions
+        case duplicates(String)
+        case shared
+    }
+    @State private var comparing: ComparisonMode?
     @State private var scrolled = false
     private struct Comparison: Equatable, Sendable {
         let old: String
@@ -210,9 +215,16 @@ struct SkillDetail: View {
             .onAppear {
                 withAnimation(Theme.ease.speed(0.92)) { appeared = true }
                 DispatchQueue.main.async { settled = true }
-                // Screen check in a stand-in home: `-openCompare YES`.
-                if Paths.standInHome() != nil, UserDefaults.standard.bool(forKey: "openCompare"),
-                   group.issues.contains(.versionsDiffer) { comparing = true }
+                if Paths.standInHome() != nil {
+                    let defaults = UserDefaults.standard
+                    if let agent = defaults.string(forKey: "compareDuplicates"),
+                       group.duplicateLoads.contains(where: { $0.id == agent }) {
+                        comparing = .duplicates(agent)
+                    } else if defaults.bool(forKey: "openCompare") {
+                        if group.issues.contains(.versionsDiffer) { comparing = .versions }
+                        else if let load = group.duplicateLoads.first { comparing = .duplicates(load.id) }
+                    }
+                }
             }
         }
     }
@@ -245,7 +257,12 @@ struct SkillDetail: View {
                 Button { NSWorkspace.shared.open(url) } label: { Label(L("開啟來源網頁"), systemImage: "safari") }
             }
             if group.issues.contains(.versionsDiffer) {
-                Button { toggleComparison() } label: { Label(L("比較兩份副本"), systemImage: "rectangle.split.2x1") }
+                Button { toggleComparison(.versions) } label: { Label(L("比較兩份副本"), systemImage: "rectangle.split.2x1") }
+            }
+            ForEach(group.duplicateLoads) { load in
+                Button { toggleComparison(.duplicates(load.id)) } label: {
+                    Label(L("比較重複載入的副本") + " · " + (model.adapter(load.id)?.name ?? load.id), systemImage: "rectangle.split.2x1")
+                }
             }
             if let subject = explainSubject {
                 if let waiting = model.explanation(for: subject, status: .waiting) {
@@ -437,7 +454,7 @@ struct SkillDetail: View {
             // Plain rows between hairlines rather than cards, so they read as
             // margin notes and the skill itself stays the centre of the page.
             VStack(spacing: 0) {
-                ForEach(list, id: \.head) { n in
+                ForEach(list, id: \.id) { n in
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: n.red ? "exclamationmark.octagon" : n.neutral ? "tray.and.arrow.down" : "exclamationmark.triangle")
                             .font(.system(size: 13))
@@ -448,11 +465,11 @@ struct SkillDetail: View {
                             HStack(spacing: 12) {
                                 noticeText(n).fixedSize(horizontal: true, vertical: false)
                                 Spacer(minLength: 6)
-                                noticeButtons(n)
+                                HStack(spacing: 2) { noticeButtons(n) }.fixedSize()
                             }
                             VStack(alignment: .leading, spacing: 8) {
                                 noticeText(n)
-                                noticeButtons(n).padding(.leading, n.dismiss == nil ? 0 : -10)
+                                FlowRow(spacing: 2) { noticeButtons(n) }.padding(.leading, n.dismiss == nil ? 0 : -10)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -476,24 +493,22 @@ struct SkillDetail: View {
         }
     }
 
-    private func noticeButtons(_ n: Notice) -> some View {
-        HStack(spacing: 2) {
-            if let dismiss = n.dismiss {
-                Button("忽略", action: dismiss)
-                    .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
-                    .controlHint(L("不再提醒；狀況變更時會重新顯示"), wash: false)
-            }
-            if let second = n.secondary {
-                Button(second.title, action: second.run)
-                    .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
-                    .font(.system(size: 12))
-            }
-            if let act = n.action {
-                Button(act.title, action: act.run)
-                    .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
-                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.brand)
-            }
+    @ViewBuilder private func noticeButtons(_ n: Notice) -> some View {
+        if let dismiss = n.dismiss {
+            Button("忽略", action: dismiss)
+                .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
+                .font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
+                .controlHint(L("不再提醒；狀況變更時會重新顯示"), wash: false)
+        }
+        if let second = n.secondary {
+            Button(second.title, action: second.run)
+                .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
+                .font(.system(size: 12))
+        }
+        if let act = n.action {
+            Button(act.title, action: act.run)
+                .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.brand)
         }
     }
 
@@ -508,6 +523,8 @@ struct SkillDetail: View {
         /// How Tackroom decided this, in plain words.
         var why: String?
         var dismiss: (() -> Void)?
+        var harness: String?
+        var id: String { head + (harness ?? "") }
     }
 
     private func noticeList(_ group: SkillGroup) -> [Notice] {
@@ -527,8 +544,9 @@ struct SkillDetail: View {
             let quiet = { withAnimation(Theme.ease) { model.setDismissed(group, issue, true) } }
             switch issue {
             case .versionsDiffer:
+                let compare = group.duplicateLoads.isEmpty ? L("並排比較") : L("比較不同版本")
                 out.append(Notice(head: L("各 agent 使用的版本不同"),
-                                  action: (comparing ? L("收起比較") : L("並排比較"), { toggleComparison() }),
+                                  action: (comparing == .versions ? L("收起比較") : compare, { toggleComparison(.versions) }),
                                   why: L("Tackroom 逐一比對各份的所有檔案後發現內容不同，其中可能有較舊的版本。若為刻意保留，可選擇「忽略」。"),
                                   dismiss: quiet))
             case .drifted:
@@ -539,13 +557,18 @@ struct SkillDetail: View {
                                   secondary: (showingDrift ? L("收起修改") : L("查看修改"), { withAnimation(Theme.ease) { showingDrift.toggle() } }),
                                   why: L("檔案內容與 Tackroom 上次記錄的不同，可能由使用者或 agent 修改。選擇「保留」會記為本機版本，日後上游更新時將分別列出本機修改與作者修改；若要捨棄，請在比較下方選擇「還原」。")))
             case .duplicate(let id):
-                let loaded = group.placements.filter { $0.harnessID == id && $0.state.isActive }
-                let sameContent = Set(loaded.map { $0.copy.contentHash ?? $0.copy.entryPath }).count < loaded.count
-                let g = group
-                out.append(Notice(head: L("重複載入"), text: L("\(model.adapter(id)?.name ?? id) 會同時載入每一份。"),
-                                  action: sameContent ? (L("移除多餘的捷徑…"), { model.propose { $0.planRemoveDuplicateLinks(g, harness: id) } }) : nil,
-                                  why: L("此 agent 讀取的資料夾中有多份同名 skill，AI 可能收到不一致的說明。移除前會先列出要動哪些捷徑，之後可在紀錄裡恢復。"),
-                                  dismiss: quiet))
+                let agent = model.adapter(id)?.name ?? id
+                let mode = ComparisonMode.duplicates(id)
+                var notice = Notice(head: L("重複載入"), text: L("\(agent) 會同時載入每一份。"),
+                                    why: L("可並排檢視入口與檔案。只能移除內容相同且可安全移除的全域捷徑。"),
+                                    dismiss: quiet, harness: id)
+                if group.duplicateLoads.contains(where: { $0.id == id }) {
+                    notice.action = (comparing == mode ? L("收起比較") : L("並排比較"), { toggleComparison(mode) })
+                }
+                if group.hasDuplicateShortcut(for: id) {
+                    notice.secondary = (L("移除多餘的捷徑…"), { model.propose { $0.planRemoveDuplicateLinks(group, harness: id) } })
+                }
+                out.append(notice)
             case .brokenLink:
                 let g = group
                 out.append(Notice(head: L("捷徑失效"), text: L("連結指向的資料夾已不存在，agent 無法載入。"), red: true,
@@ -627,7 +650,11 @@ struct SkillDetail: View {
             AgentStrip(skill: group.name, switches: switches, notice: shakeReason != nil) { sw, keep in
                 switchIcon(group, sw, keep: keep)
             } trailing: {
-                onCount(on)
+                onCount(on, indirect: switches.contains { $0.via != nil })
+            }
+            if !item.isProject, group.projectOwner == nil, !group.isHarnessOwned,
+               let entry = group.managementEntry, let shared = model.sharedTarget {
+                sharedRow(group.name, entry: entry, shared: shared)
             }
             if case .project(let id) = item, let project = model.project(id), group.projectOwner == nil,
                let entry = model.lock.skills[group.name] {
@@ -644,6 +671,42 @@ struct SkillDetail: View {
                 Text(L("專案副本由專案管理。要切換啟用範圍，請先納管全域技能。")).font(Typeface.aux).foregroundStyle(Theme.ink2)
             }
         }
+    }
+
+    private func sharedRow(_ name: String, entry: LockEntry, shared: HarnessAdapter) -> some View {
+        let configured = entry.harnesses.contains(shared.id)
+        let copies = model.unclaimedSharedCopies([name])
+        let readers = model.installedAdapters.filter { model.sharedLoads[$0.id]?.contains(name) == true }.map(\.shortName)
+        let path = model.sharedCopies[name]?.first.map { Paths.abbreviate($0.entryPath) } ?? SharedSkills.folder
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Image(systemName: "folder.badge.person.crop").foregroundStyle(Theme.ink2)
+                Text(shared.name)
+                Text(SharedSkills.folder).foregroundStyle(Theme.ink2).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if !copies.isEmpty {
+                    if model.storedCopies[name] != nil {
+                        Button(comparing == .shared ? L("收起比較") : L("並排比較")) { toggleComparison(.shared) }
+                            .buttonStyle(.link)
+                    }
+                    Button(L("納管現有副本…")) { model.propose { $0.planAdoptSharedCopies(copies) } }
+                        .buttonStyle(.link)
+                } else {
+                    Toggle(shared.name, isOn: Binding(get: { configured }, set: { on in
+                        model.propose { $0.planToggle(name, harness: shared.id, on: on) }
+                    })).labelsHidden().toggleStyle(.switch).controlSize(.mini).tint(Theme.brand)
+                        .disabled(!configured && entry.removedUpstreamAt != nil)
+                }
+            }
+            if !readers.isEmpty {
+                Text(L("從此處載入的 agent 有 \(readers.joined(separator: L("、")))"))
+                    .foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            if comparing == .shared, let stored = model.storedCopies[name], !copies.isEmpty {
+                SharedComparison(stored: stored, copies: copies)
+            }
+        }
+        .font(Typeface.aux).hint(path).disabled(model.isWriting || model.proposal != nil)
     }
 
     @ViewBuilder
@@ -681,13 +744,15 @@ struct SkillDetail: View {
     }
 
     /// 「已開啟 N 個」, or for a moment why the clicked agent can't be switched.
-    private func onCount(_ on: Int) -> some View {
+    private func onCount(_ on: Int, indirect: Bool) -> some View {
         Group {
             if let reason = shakeReason {
                 Text(reason).foregroundStyle(Theme.amber)
             } else {
                 Group {
-                    if on == 0 { Text(L("都未開啟")) } else { Odometer.inline(L("已開啟 \(on) 個"), on) }
+                    if indirect { Text(L("單獨開啟 \(on) 個")) }
+                    else if on == 0 { Text(L("都未開啟")) }
+                    else { Odometer.inline(L("已開啟 \(on) 個"), on) }
                 }
                 .foregroundStyle(Theme.ink2)
             }
@@ -868,7 +933,8 @@ struct SkillDetail: View {
         let isOn = usesGlobalSwitch ? globalSwitch == .on
             : active != nil || placements.contains { $0.state == .runtimeCandidate }
         let via = managed && !isOn ? active.flatMap { p in
-            model.adapters.first { other in
+            if p.rootPath == model.sharedTarget?.writeDir { return model.sharedTarget }
+            return model.adapters.first { other in
                 other.id != adapter.id && other.writeDir.map { dir in
                     return model.samePlace(Paths.expand(dir), p.rootPath)
                 } == true
@@ -1047,8 +1113,8 @@ struct SkillDetail: View {
         return names.isEmpty ? Paths.abbreviate(side.copy.entryPath) : L("\(names.joined(separator: L("、"))) 用的")
     }
 
-    private func toggleComparison() {
-        withAnimation(Theme.ease) { comparing.toggle() }
+    private func toggleComparison(_ mode: ComparisonMode) {
+        withAnimation(Theme.ease) { comparing = comparing == mode ? nil : mode }
     }
 
     private func driftInput(_ group: SkillGroup) -> Drift? {
@@ -1082,7 +1148,13 @@ struct SkillDetail: View {
 
     @ViewBuilder
     private func comparison(_ group: SkillGroup) -> some View {
-        if comparing, let pair = group.differingPair, let a = pair.left.copy.resolvedPath, let b = pair.right.copy.resolvedPath {
+        if case .duplicates(let id) = comparing, let load = group.duplicateLoads.first(where: { $0.id == id }) {
+            VStack(alignment: .leading, spacing: 0) {
+                label(L("並排比較") + " · " + (model.adapter(id)?.name ?? id), hint: L("唯讀，不會修改檔案"))
+                DuplicateComparison(load: load).id(id)
+            }
+            .transition(Motion.rise(-8))
+        } else if comparing == .versions, let pair = group.differingPair, let a = pair.left.copy.resolvedPath, let b = pair.right.copy.resolvedPath {
             let input = Comparison(old: a, new: b, scan: model.lastScan)
             VStack(alignment: .leading, spacing: 0) {
                 label(L("並排比較"), hint: L("唯讀，不會修改檔案"))

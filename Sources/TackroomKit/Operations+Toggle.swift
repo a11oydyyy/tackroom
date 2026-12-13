@@ -46,7 +46,7 @@ extension Operations {
     func planToggle(_ name: String, harness: String, on: Bool, base: Lockfile?, projectCache: ProjectScanCache?) -> Plan {
         let original = base ?? store.readLock()
         var lock = original
-        let agent = adapters.first { $0.id == harness }
+        let agent = globalTargets.first { $0.id == harness }
         let label = agent?.shortName ?? harness
         let title = on ? L("開啟 \(name)（\(label)）") : L("關閉 \(name)（\(label)）")
         func blocked(_ why: String) -> Plan {
@@ -110,6 +110,7 @@ extension Operations {
                 }
             }
         }
+        if let why = sharedLinkBlocker(steps[...], cache: projectCache) { return blocked(why) }
         if on {
             if !entry.harnesses.contains(harness) { entry.harnesses.append(harness) }
         } else {
@@ -118,8 +119,8 @@ extension Operations {
         if on, hasFlatCopy(agent, name: name), !wanted.contains(linkPath(agent, name)! + ".md") {
             return blocked(L("\(agent.name) 已經有另一個同名的 skill：\(short((writeDir(agent)! as NSString).appendingPathComponent(SkillName.folder(name) + ".md")))"))
         }
-        preview += otherCopyLines(agent, name: name, on: on)
-        if !on, !steps.isEmpty {
+        preview += otherCopyLines(agent, name: name, on: on, entry: entry)
+        if !on, !steps.isEmpty, harness != SharedSkills.id {
             let removed = Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
             for (project, all) in projectPlacements(agent, cache: projectCache) {
                 let placements = all.filter { $0.copy.name == name }
@@ -131,7 +132,9 @@ extension Operations {
             }
         }
         let readers = sharedReaders(of: agent).joined(separator: L("、"))
-        if !steps.isEmpty && !readers.isEmpty {
+        if !steps.isEmpty && harness == SharedSkills.id {
+            preview.append(sharedImpact(on: on))
+        } else if !steps.isEmpty && !readers.isEmpty {
             preview.append(PreviewLine(kind: .warning, text: on ? L("\(readers) 也會讀取此份") : L("\(readers) 也將無法讀取此份")))
         }
         lock.skills[name] = entry
@@ -209,7 +212,7 @@ extension Operations {
         var tidied: [String] = []
         var verifies: [Step] = []
         for change in changes {
-            let agent = adapters.first { $0.id == change.harness }?.shortName ?? change.harness
+            let agent = globalTargets.first { $0.id == change.harness }?.shortName ?? change.harness
             let plan = planToggle(change.name, harness: change.harness, on: change.on, base: lock, projectCache: cache)
             if let blocker = plan.blocker {
                 skipped.append(L("略過 \(change.name)（\(agent)）：\(blocker)"))
@@ -310,4 +313,5 @@ extension Operations {
 /// Scans reused across one batch of switches.
 final class ProjectScanCache {
     var byAgent: [String: [(Project, [Placement])]] = [:]
+    var sharedDependencies: [Bool: [String: Set<String>]] = [:]
 }

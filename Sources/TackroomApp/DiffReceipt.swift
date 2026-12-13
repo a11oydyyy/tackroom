@@ -14,13 +14,14 @@ struct DiffReceipt: View {
     let right: String
     /// Said on the paper when no file's text differs.
     var empty: String? = nil
+    var entries: (left: SkillCopy, right: SkillCopy)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DiffColumns {
-                Text(left)
+                heading(left, copy: entries?.left)
             } right: {
-                Text(right)
+                heading(right, copy: entries?.right)
             }
             .font(Typeface.aux).foregroundStyle(Theme.ink2)
             .fixedSize(horizontal: false, vertical: true)
@@ -42,6 +43,114 @@ struct DiffReceipt: View {
             ReceiptShape().fill(Theme.paper)
                 .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
                 .shadow(color: .black.opacity(0.06), radius: 14, y: 6)
+        }
+    }
+
+    @ViewBuilder private func heading(_ title: String, copy: SkillCopy?) -> some View {
+        if let copy {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).fontWeight(.medium)
+                Text(Paths.abbreviate(copy.entryPath)).foregroundStyle(Theme.ink)
+                if copy.isSymlink, let target = copy.resolvedPath {
+                    Text("→ " + Paths.abbreviate(target))
+                }
+            }
+            .textSelection(.enabled)
+        } else {
+            Text(title)
+        }
+    }
+}
+
+/// Duplicate entries can share a target or belong to a plugin. This view only
+/// compares them. The existing global shortcut repair has its own confirmation.
+struct DuplicateComparison: View {
+    @EnvironmentObject private var model: AppModel
+    let load: DuplicateLoad
+    @State private var left: String?
+    @State private var right: String?
+    var body: some View {
+        let pair = load.pair(left: left, right: right)
+        if load.entries.count > 2 {
+            DiffColumns {
+                chooser(L("左側副本"), entries: load.entries, selected: pair.left) { left = $0 }
+            } right: {
+                chooser(L("右側副本"), entries: load.alternatives(to: pair.left), selected: pair.right) { right = $0 }
+            }
+            .padding(.bottom, 10)
+        }
+        ReadOnlyComparison(left: pair.left.copy, right: pair.right.copy,
+                           leftTitle: title(pair.left), rightTitle: title(pair.right))
+    }
+
+    private func chooser(_ label: String, entries: [Placement], selected: Placement, select: @escaping @MainActor @Sendable (String) -> Void) -> some View {
+        Picker(label, selection: Binding(get: { selected.id }, set: select)) {
+            ForEach(entries) { entry in
+                Text(Paths.abbreviate(entry.copy.entryPath)).tag(entry.id)
+            }
+        }
+        .labelsHidden().controlSize(.small).lineLimit(1).truncationMode(.middle)
+        .disabled(entries.count < 2)
+    }
+
+    private func title(_ entry: Placement) -> String {
+        if let plugin = entry.plugin { return plugin.name + " · " + L("外掛") + " · " + L("唯讀") }
+        if entry.isHarnessOwned { return L("內建") + " · " + L("唯讀") }
+        let scope = entry.projectID.map { model.project($0)?.name ?? L("專案") } ?? L("全域")
+        let kind = entry.copy.isSymlink ? L("捷徑") : entry.copy.isFlatFile ? L("檔案") : L("資料夾")
+        return scope + " · " + kind
+    }
+}
+
+struct SharedComparison: View {
+    let stored: SkillCopy
+    let copies: [SkillCopy]
+    @State private var selected: String?
+
+    var body: some View {
+        if let current = copies.first(where: { $0.entryPath == selected }) ?? copies.first {
+            if copies.count > 1 {
+                Picker(L("共用目錄"), selection: Binding(get: { current.entryPath }, set: { selected = $0 })) {
+                    ForEach(copies, id: \.entryPath) { Text(Paths.abbreviate($0.entryPath)).tag($0.entryPath) }
+                }.controlSize(.small)
+            }
+            ReadOnlyComparison(left: stored, right: current, leftTitle: "Tackroom", rightTitle: L("共用目錄"))
+        }
+    }
+}
+
+private struct ReadOnlyComparison: View {
+    @EnvironmentObject private var model: AppModel
+    let left: SkillCopy
+    let right: SkillCopy
+    let leftTitle: String
+    let rightTitle: String
+    private struct Input: Hashable, Sendable {
+        let old: String
+        let new: String
+        let scan: Date?
+    }
+    @StateObject private var preview = ReviewLoader<Input, [FileChange]>()
+
+    var body: some View {
+        if let old = left.resolvedPath, let new = right.resolvedPath {
+            let input = Input(old: old, new: new, scan: model.lastScan)
+            VStack(alignment: .leading, spacing: 0) {
+                if let changes = preview.value(for: input) {
+                    DiffReceipt(changes: changes, left: leftTitle, right: rightTitle,
+                                empty: old == new ? L("這兩個入口指向同一份副本。") : L("兩份檔案內容相同，載入路徑不同。"),
+                                entries: (left, right))
+                        .id(input)
+                } else {
+                    ProgressLine(title: L("正在比較檔案…")).padding(20)
+                }
+            }
+            .task(id: input) {
+                await preview.load(input) { query in
+                    if query.old == query.new { return [] }
+                    return Differ.compare(old: query.old, new: query.new)
+                }
+            }
         }
     }
 }

@@ -33,6 +33,15 @@ struct PluginSkillTests {
             #expect(plugin.plugin?.version == "1.10")
             #expect(plugin.plugin?.marketplace == "market")
             #expect(plugin.placements.first?.declaredName == "review")
+            for (group, peer) in [(personal, plugin), (plugin, personal)] {
+                let duplicate = try #require(group.duplicateLoads.first)
+                #expect(duplicate.pair().left.copy.name == group.name)
+                #expect(duplicate.pair().right.copy.name == peer.name)
+                #expect(group.placements.count == 1)
+                #expect(group.differingPair == nil)
+                #expect(!group.hasDuplicateShortcut(for: "codex"))
+                #expect(t.ops.planRemoveDuplicateLinks(group, harness: "codex").blocker != nil)
+            }
             #expect(t.ops.planAdopt(plugin).blocker != nil)
             let source = try #require(plugin.placements.first?.copy.entryPath)
             let read = try SkillReader.read(name: plugin.name, at: source, scope: .global, managed: false)

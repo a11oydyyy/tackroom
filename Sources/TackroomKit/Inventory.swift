@@ -57,6 +57,9 @@ public struct Placement: Sendable, Hashable, Identifiable {
         guard let plugin else { return copy.name }
         return String(copy.name.dropFirst(plugin.qualified("").count))
     }
+    /// Claude loads plugin-qualified names. Codex can load both the personal
+    /// and the plugin entry under the same unqualified name.
+    var loadName: String { harnessID == DefaultAdapters.claudeCode.id ? copy.name : declaredName }
     /// Whether the agent's AI can pick this skill on its own. When false the
     /// skill only runs when you ask for it by name.
     public var modelCanUse: Bool {
@@ -253,7 +256,7 @@ public enum Inventory {
         }
 
         let byName = Dictionary(grouping: placements.indices.filter { placements[$0].state == .loaded },
-                                by: { adapter.id == DefaultAdapters.claudeCode.id ? placements[$0].copy.name : placements[$0].declaredName })
+                                by: { placements[$0].loadName })
         for (_, indices) in byName {
             let ordered = indices.sorted { placements[$0].root.rank < placements[$1].root.rank }
             if adapter.id == DefaultAdapters.opencode.id,

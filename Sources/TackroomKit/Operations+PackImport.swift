@@ -78,16 +78,68 @@ extension Operations {
                     commit: commit, ref: ref, settings: settings, keepEdits: keepEdits,
                     placements: placements.filter { $0.declaredName == skill.name && $0.scope == .global })
             }
-            let receipt = builder.folder + "/receipt.json"
-            try builder.protect(receipt)
-            builder.checks.append(.verifyEntry(path: receipt, link: nil))
-            let json = try JSONEncoder().encode(builder.receipt)
             plan.preview = [.init(kind: .change, text: L("來源：\(source)")),
-                            .init(kind: .keep, text: L("現有成員保留原本的啟用範圍，所選 agent 只套用於新成員。"))] + builder.preview
-            plan.steps = builder.checks + builder.backups + builder.writes + [
-                .writeFile(path: receipt, contents: String(decoding: json, as: UTF8.self)),
-                .patchLock(base: original, new: lock), .commit(title)]
-            plan.projectUpdateTargets = builder.roots
+                            .init(kind: .keep, text: L("現有成員保留原本的啟用範圍，所選 agent 只套用於新成員。"))]
+            try builder.finish(&plan, original: original, next: lock)
+        } catch { plan.blocker = error.localizedDescription }
+        return plan
+    }
+
+    /// Older subscriptions could leave a separate original in ~/.agents/skills.
+    /// Attach only the reviewed entries, without reinstalling the subscription,
+    /// changing its upstream identity, or turning on additional agent switches.
+    public func planAdoptSharedCopies(_ copies: [SkillCopy], pack: SkillPack? = nil) -> Plan {
+        let original = store.readLock()
+        let names = Set(copies.map(\.name)).sorted()
+        let id = UUID()
+        var plan = Plan(title: L("納管共用目錄的副本"), op: .packImport(names: names, receipt: id),
+                        actor: actor, preview: [], steps: [], blocker: nil)
+        do {
+            guard let target = sharedTarget, let root = writeDir(target), !names.isEmpty else { throw FoundSkill.changed }
+            if let pack {
+                guard let first = names.first, SkillPack.indexed(in: original)[first] == pack,
+                      Set(names).isSubset(of: pack.members) else { throw FoundSkill.changed }
+                plan.packAuthorization = original.skills.filter { pack.members.contains($0.key) }
+            }
+            var next = original
+            var builder = PackImportBuilder(ops: self, id: id, receipt: .init(
+                previous: Lockfile(skills: original.skills.filter { names.contains($0.key) })))
+            for name in names {
+                guard var entry = original.skills[name], !entry.harnesses.contains(target.id),
+                      entry.linkedPath == nil, entry.removedUpstreamAt == nil else { throw FoundSkill.changed }
+                let source = store.location(of: name, entry: entry, harness: target.id)
+                try builder.protect(source)
+                let base = try builder.checkedCopy(source, name: name)
+                builder.checks.append(.verifyUpdateSource(path: source, fingerprint: base.fingerprint))
+                var paths: [String] = []
+                for copy in copies where copy.name == name {
+                    let path = copy.entryPath
+                    guard relativeEntry(path, root: root) != nil, !paths.contains(path) else { throw FoundSkill.changed }
+                    try builder.protect(path, root: root)
+                    if let link = copy.linkTarget {
+                        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+                        guard URL(fileURLWithPath: link, relativeTo: parent).standardizedFileURL.path == source,
+                              Paths.pointsTo(path, source) else {
+                            throw TackroomError.conflict(L("保留外部捷徑，無法接管：\(short(path))"))
+                        }
+                        builder.checks.append(.verifyEntry(path: path, link: link))
+                        builder.preview.append(.init(kind: .keep, text: L("保留已納管的捷徑：\(short(path))")))
+                    } else {
+                        let local = try builder.checkedCopy(path, name: name)
+                        guard local.fingerprint == base.fingerprint, local.contentHash == copy.contentHash else {
+                            throw TackroomError.conflict(L("副本內容或權限不同，請先比較：\(short(path))"))
+                        }
+                        try builder.record(path, before: local.fingerprint, link: source)
+                        builder.writes += [.trashPath(path: path, fingerprint: local.fingerprint), .link(at: path, to: source)]
+                        builder.preview.append(.init(kind: .change, text: L("原資料夾移到垃圾桶，改成捷徑：\(short(path))")))
+                    }
+                    paths.append(path)
+                }
+                rememberPaths(paths, agent: target.id, name: name, entry: &entry)
+                entry.harnesses.append(target.id)
+                next.skills[name] = entry
+            }
+            try builder.finish(&plan, original: original, next: next)
         } catch { plan.blocker = error.localizedDescription }
         return plan
     }
@@ -155,6 +207,21 @@ private struct PackImportBuilder {
     var writes: [Step] = []
     var folder: String { ops.store.root.appendingPathComponent(PackImportReceipt.folder(id)).path }
 
+    mutating func finish(_ plan: inout Plan, original: Lockfile, next: Lockfile) throws {
+        let path = folder + "/receipt.json"
+        try protect(path)
+        checks.append(.verifyEntry(path: path, link: nil))
+        let json = try JSONEncoder().encode(receipt)
+        if next.skills.contains(where: { original.skills[$0.key] != $0.value && $0.value.harnesses.contains(SharedSkills.id) }) {
+            plan.preview.append(ops.sharedImpact(on: true))
+        }
+        plan.preview += preview
+        plan.steps = checks + backups + writes + [
+            .writeFile(path: path, contents: String(decoding: json, as: UTF8.self)),
+            .patchLock(base: original, new: next), .commit(plan.title)]
+        plan.projectUpdateTargets = roots
+    }
+
     mutating func protect(_ path: String, root: String? = nil) throws {
         let anchor = root.map { $0.hasPrefix(ops.home.path + "/") ? ops.home.path : ($0 as NSString).deletingLastPathComponent }
             ?? ops.store.root.path
@@ -162,6 +229,7 @@ private struct PackImportBuilder {
         if let root {
             let plugins = PluginLocations(home: ops.home)
             guard !plugins.contains(path), !plugins.contains(Paths.resolveAllowingMissing(URL(fileURLWithPath: path)).path),
+                  root != SharedSkills.path(in: ops.home) || ops.isSymlink(path) || ops.nestedSkill(in: path) == nil,
                   !ops.hasSkillAncestor(path, root: root), Paths.gitRoot(above: (path as NSString).deletingLastPathComponent) == nil else {
                 throw TackroomError.conflict(L("無法接管 Git 工作區、巢狀技能或外掛的檔案：\(ops.short(path))"))
             }
@@ -249,7 +317,7 @@ private struct PackImportBuilder {
         for agent in ops.writable {
             guard let root = ops.writeDir(agent) else { continue }
             let paths = Set(placements.filter {
-                !$0.isHarnessOwned && $0.harnessID == agent.id && $0.rootPath == root
+                !$0.isHarnessOwned && ($0.harnessID == agent.id || agent.id == SharedSkills.id) && $0.rootPath == root
             }.map(\.copy.entryPath)).sorted()
             guard !paths.isEmpty else { continue }
             handled.formUnion(paths)
@@ -319,13 +387,13 @@ private struct PackImportBuilder {
         return entry
     }
 
-    private struct Copy {
+    struct Copy {
         var path: String
         var contentHash: String
         var fingerprint: String
     }
 
-    private func checkedCopy(_ path: String, name: String) throws -> Copy {
+    func checkedCopy(_ path: String, name: String) throws -> Copy {
         try ops.rejectGitMetadata(path)
         guard let fingerprint = try Scanner.removalFingerprint(at: path, forInstall: true),
               let copy = Scanner.readEntry(path, name: name, acceptFlatMarkdown: false), copy.name == name,

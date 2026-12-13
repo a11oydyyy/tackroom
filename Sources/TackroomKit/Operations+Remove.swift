@@ -29,8 +29,9 @@ extension Operations {
                 guard let raw = try? FileManager.default.destinationOfSymbolicLink(atPath: link) else { continue }
                 steps.append(.unlinkMatching(path: link, link: raw))
                 preview.append(PreviewLine(kind: .remove, text: L("\(adapter.name)：移除捷徑 \(short(link))")))
+                if adapter.id == SharedSkills.id { preview.append(sharedImpact(on: false)) }
             }
-            if entry.harnesses.contains(adapter.id) { preview += otherCopyLines(adapter, name: name, on: false) }
+            if entry.harnesses.contains(adapter.id) { preview += otherCopyLines(adapter, name: name, on: false, entry: entry, removingAll: true) }
         }
         steps += removeFlatDocument(name: name, entry: entry)
         if let variants = entry.variants, !variants.isEmpty {

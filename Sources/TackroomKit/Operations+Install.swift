@@ -7,7 +7,7 @@ extension Operations {
     public func installTargetProblem(_ ids: [String], inProject: Bool) -> String? {
         guard !ids.isEmpty else { return L("至少選一個 agent。") }
         for id in ids {
-            guard let agent = adapters.first(where: { $0.id == id }) else { return L("找不到可用的 agent：\(id)") }
+            guard let agent = globalTargets.first(where: { $0.id == id }) else { return L("找不到可用的 agent：\(id)") }
             if (inProject ? agent.projectWriteDir : agent.writeDir) == nil {
                 return L("無法安裝到 \(agent.name)：這個範圍沒有可寫入的技能資料夾。")
             }
@@ -51,7 +51,7 @@ extension Operations {
             steps.append(.copyDir(from: skill.path, to: target))
             preview.append(PreviewLine(kind: .add, text: L("加入 Tackroom：\(skill.name)")))
             for id in harnesses {
-                guard let adapter = adapters.first(where: { $0.id == id }), let link = linkPath(adapter, skill.name) else { continue }
+                guard let adapter = globalTargets.first(where: { $0.id == id }), let link = linkPath(adapter, skill.name) else { continue }
                 if FileManager.default.fileExists(atPath: link) || isSymlink(link) {
                     blocker = L("\(adapter.name) 已經有一個叫「\(skill.name)」的 skill：\(short(link))")
                     break

@@ -145,6 +145,9 @@ extension Operations {
             throw TackroomError.invalid(L("未完成的操作紀錄無法讀取。"))
         }
         try verifyPlanProjectLocation(start.plan)
+        if let why = sharedLinkBlocker(start.plan.steps[start.done...]) {
+            throw TackroomError.conflict(why)
+        }
         for (path, root) in start.plan.projectUpdateTargets ?? [:] {
             try ProjectInstallationLocation.checkTarget(path, under: root)
         }
@@ -375,6 +378,12 @@ extension Operations {
         }
         if !writes.isEmpty {
             for path in writes {
+                if path.hasPrefix(SharedSkills.path(in: home) + "/") {
+                    try ProjectInstallationLocation.checkTarget(path, under: home.path)
+                    if Paths.gitRoot(above: (path as NSString).deletingLastPathComponent) != nil {
+                        throw TackroomError.conflict(L("無法接管 Git 工作區、巢狀技能或外掛的檔案：\(short(path))"))
+                    }
+                }
                 if path.hasPrefix(store.root.path + "/") {
                     try ProjectInstallationLocation.checkTarget(path, under: store.root.path)
                 }
@@ -393,7 +402,7 @@ extension Operations {
             path = at
         default: return
         }
-        for root in adapters.compactMap(writeDir) where path.hasPrefix(root + "/") {
+        for root in globalTargets.compactMap(writeDir) where path.hasPrefix(root + "/") {
             guard relativeEntry(path, root: root) != nil else {
                 throw TackroomError.conflict(L("入口已變更：\(short(path))"))
             }
@@ -529,6 +538,9 @@ extension Operations {
             }
         case .verifyUpdateSource(let path, let fingerprint):
             guard (try? Scanner.removalFingerprint(at: path)) == fingerprint else {
+                if case .repair = plan.op {
+                    throw TackroomError.conflict(L("預覽之後 \(short(path)) 的內容有變動，請重新檢視。"))
+                }
                 throw TackroomError.conflict(L("審閱後新版本的檔案又有變更，請重新檢查更新後再審閱。"))
             }
         case .verifyHash(let path, let hash):

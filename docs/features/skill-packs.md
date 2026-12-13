@@ -5,6 +5,7 @@ Settings controls which agents appear. A pack groups skills from one repository 
 ## Sub-features
 
 - `agent-visibility` remembers automatic, shown and hidden agents.
+- `shared-folder` lists global `~/.agents/skills` entries once across all readers. Its own switch controls the shared entry for a skill or pack.
 - `scope-switch` moves a managed entrance between global and project scope, including its Git exclusion.
 - `pack-install` creates a collapsed pack with a searchable alias and per-agent switches.
 - `pack-detail` opens a right-hand inspector with scope, agent counts, a searchable, paged member list and pack options.
@@ -15,6 +16,7 @@ Settings controls which agents appear. A pack groups skills from one repository 
 
 ## How to get to it (user POV)
 
+- Open **Shared folder** in the sidebar to find skills in `~/.agents/skills`. Select a skill or a pack. Use **Manage existing copies…** to attach matching originals left over from an earlier installation. Review the paths and readers, then confirm. Use the shared switch to remove or restore those shortcuts for all readers. The agent switches control their own folders.
 - Open Settings and choose a display mode alongside an agent. Use the sidebar to add a project or the project context menu to relocate it.
 - In a project, select a managed skill and choose an agent. Use the Git exclusion option to switch between a personal link and a shareable copy. Enabling globally clears that agent’s managed project entrances.
 - Install a folder or repository. Choose takeover to reconcile existing copies. For a local pack, select several skills and use their context menu. Click the pack name to open its settings in the right column. Click the chevron to expand or collapse the list. The ellipsis menu still offers the same actions.
@@ -34,12 +36,18 @@ Preconditions: Run the baseline seed and doctor checks. Save screenshots to `$TA
 - **Preview the pack.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/install.png" -- -welcomeSeen YES -showInstall "$TACKROOM_VERIFY_DIR/fixtures/pack" -snapshotWindow sheet`. Confirm both members and the scope picker. Repeating the preview after installation should show the existing installation warning.
 - **Install the pack.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/pack.png" -- -welcomeSeen YES -proposePack "$TACKROOM_VERIFY_DIR/fixtures/pack" -autoConfirm 0.2`. Inspect the two lock entries with `./scripts/verify-tackroom.sh inspect`. Reopen the overview to see the collapsed pack.
 - **Inspect a pack.** After installing the fixture, run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/detail.png" -- -welcomeSeen YES -selectPack pack-one`. Check the right column for both members, the agent counts and repository binding. Repeat with `-selectProject sample-project -selectPack pack-one` to check the project counts and with `-listSearch pack-one -selectPack pack-one` to see the whole-pack warning.
+- **Find shared skills.** After installing the pack fixture, run `./scripts/verify-tackroom.sh seed-shared` once. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/shared.png" -- -welcomeSeen YES -selectShared YES -selectSkill shared-only`. Expect one personal skill and the two members of the pack. Codex and DSH both read the shared skill.
+- **Attach existing copies.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/attach.png" -- -welcomeSeen YES -proposeShared pack-one@adopt -autoConfirm 0.2`. Run `./scripts/verify-tackroom.sh inspect` and check that both shared originals became shortcuts and Claude Code retained its own links.
+- **Switch the shared pack.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/shared-off.png" -- -welcomeSeen YES -selectPack pack-one -proposeShared pack-one@off -autoConfirm 0.2`. Verify with `./scripts/verify-tackroom.sh inspect` that the two shared shortcuts disappeared. Repeat with `pack-one@on` and a fresh image name to restore them. In `./scripts/verify-tackroom.sh cli -- status pack-one --json`, expect `globalManagement.sharedFolderEnabled` to reflect the switch, `enabledAgents` to list private switches and `agents` to list the real readers.
 - **Inspect a plugin pack.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/plugin-pack.png" -- -welcomeSeen YES -selectPack tools@market:review`. Confirm the version, read-only notice and member list, with no activation or update controls.
 - **Check Settings.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/settings.png" -- -welcomeSeen YES -snapshotWindow settings`. Verify display modes and CLI selection. The settings screenshot captures the full scrolling form, including rows below the window.
 - **Check model and reasoning controls.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/adapter-model.png" -- -welcomeSeen YES -showAdaptation alpha-skill@claude-code -skillAssistant codex -assistantModel.codex fixture-codex -assistantEffort.codex high -snapshotWindow sheet`. Confirm the fixture model, high effort and the target agent. No real CLI runs.
 - **Check an unavailable CLI.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-packs/assistant-uninstalled.png" -- -welcomeSeen YES -skillAssistant agy -snapshotWindow settings`. Confirm the missing CLI message, disabled model and effort controls, and unavailable Antigravity menu item. The fixture includes only Claude and Codex commands.
 
 ## Gotchas
+
+- Shared adoption proceeds from a preview to a verified backup, then replaces the reviewed originals with links and records the switches. On interruption the same content and permission checks apply before moving any remaining originals. Changes to a file or parent path must stop the operation. Undo restores originals only when the reviewed entries and installation still match.
+- The shared folder page lists entries on disk. After switching an entry off, use Skill overview to enable it again. Project folders named `.agents/skills` keep their own scope.
 
 - The project and pack verification flags submit one plan per run. Omit `-autoConfirm` to inspect the preview before a mutation.
 - Agents may read a shared folder even when hidden. A shared project entrance has one owner and one variant at a time.

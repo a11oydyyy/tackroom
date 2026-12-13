@@ -7,6 +7,7 @@ import TackroomKit
 enum SidebarItem: Hashable {
     case overview
     case global
+    case shared
     case project(UUID)
     case agent(String)
     case activity
@@ -66,7 +67,36 @@ final class AppModel: ObservableObject {
     // Display preferences never narrow the operations' view of shared directories.
     @Published var agentVisibility: [String: Bool] = [:] { didSet { groupCache = [:] } }
     @Published var projects: [Project] = []
-    @Published var globalResults: [HarnessResult] = [] { didSet { groupCache = [:] } }
+    @Published var globalResults: [HarnessResult] = [] {
+        didSet {
+            groupCache = [:]
+            let root = SharedSkills.path(in: home)
+            var seen = Set<String>()
+            sharedCopies = [:]
+            sharedLoads = [:]
+            for result in globalResults {
+                for p in result.placements where p.scope == .global && !p.isHarnessOwned && p.rootPath == root {
+                    if seen.insert(p.copy.entryPath).inserted {
+                        sharedCopies[p.copy.name, default: []].append(p.copy)
+                    }
+                    if p.state.isActive { sharedLoads[p.harnessID, default: []].insert(p.copy.name) }
+                }
+            }
+        }
+    }
+    private(set) var sharedCopies: [String: [SkillCopy]] = [:]
+    private(set) var sharedLoads: [String: Set<String>] = [:]
+    var sharedTarget: HarnessAdapter? {
+        Paths.$scopedHome.withValue(home) { SharedSkills.target(in: home, adapters: adapters) }
+    }
+
+    func unclaimedSharedCopies(_ names: [String]) -> [SkillCopy] {
+        names.flatMap { name -> [SkillCopy] in
+            guard let entry = lock.skills[name], !entry.harnesses.contains(SharedSkills.id),
+                  entry.removedUpstreamAt == nil, entry.linkedPath == nil else { return [] }
+            return sharedCopies[name]?.filter { !$0.isBrokenLink } ?? []
+        }
+    }
     @Published var projectScans: [UUID: ProjectScan] = [:] { didSet { groupCache = [:] } }
     /// Grouped rows per page, reused across redraws until a scan or the tags change.
     var groupCache: [SidebarItem: [SkillGroup]] = [:]
@@ -462,6 +492,8 @@ final class AppModel: ObservableObject {
         // Screen checks in a stand-in home only: `-proposeAdopt <name>` opens that
         // preview after the first scan; `-autoConfirm <seconds>` then confirms it.
         if Paths.standInHome() != nil {
+            if defaults.bool(forKey: "selectShared") { selection = .shared }
+            demoShared = defaults.string(forKey: "proposeShared")
             demoAdopt = defaults.string(forKey: "proposeAdopt")
             demoVariant = defaults.string(forKey: "proposeVariant")
             demoAdaptation = defaults.string(forKey: "showAdaptation")
@@ -479,7 +511,16 @@ final class AppModel: ObservableObject {
     private func verificationPlan() -> Plan? {
         guard Paths.standInHome() != nil else { return nil }
         let ops = operations
-        defer { demoAdopt = nil; demoProject = nil; demoVariant = nil; demoPack = nil; demoAdaptation = nil }
+        defer { demoAdopt = nil; demoProject = nil; demoVariant = nil; demoPack = nil; demoAdaptation = nil; demoShared = nil }
+        if let input = demoShared {
+            let parts = input.split(separator: "@").map(String.init)
+            guard parts.count == 2, let pack = packs[parts[0]] else { return nil }
+            switch parts[1] {
+            case "adopt": return ops.planAdoptSharedCopies(unclaimedSharedCopies(pack.members), pack: pack).made(with: ops)
+            case "off", "on": return ops.planPackToggle(pack, harness: SharedSkills.id, on: parts[1] == "on").made(with: ops)
+            default: return nil
+            }
+        }
         if let input = demoAdaptation {
             let parts = input.split(separator: "@").map(String.init)
             if parts.count == 2, lock.skills[parts[0]] != nil, let agent = adapter(parts[1]) {
@@ -510,6 +551,7 @@ final class AppModel: ObservableObject {
     private var demoAdaptation: String?
     private var demoProject: String?
     private var demoPack: String?
+    private var demoShared: String?
     private var demoPackMember: String?
     var demoConfirmAfter: Double = 0
     var demoInstall: String?
@@ -833,6 +875,10 @@ final class AppModel: ObservableObject {
             }
         case .global:
             placements = globalResults.flatMap(\.placements)
+        case .shared:
+            let groups = scannedGroups(for: .global).filter { sharedCopies[$0.name] != nil }
+            groupCache[item] = groups
+            return groups
         case .project(let id):
             placements = projectScans[id]?.results.flatMap(\.placements) ?? []
         case .agent(let id):
@@ -891,7 +937,7 @@ final class AppModel: ObservableObject {
     func detailGroup(named name: String, in item: SidebarItem) -> SkillGroup? {
         let scope: SidebarItem
         switch item {
-        case .project, .global: scope = item
+        case .project, .global, .shared: scope = item
         default: scope = spotlightInstallations[name].map { $0.projectID == nil } == true ? .global : .overview
         }
         guard var group = singleGroup(named: name, in: scope) else { return nil }

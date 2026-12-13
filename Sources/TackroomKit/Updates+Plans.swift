@@ -381,7 +381,7 @@ public extension Operations {
     }
 
     private func agentsLine(_ entry: LockEntry) -> [PreviewLine] {
-        let names = entry.harnesses.compactMap { id in adapters.first { $0.id == id }?.name }
+        let names = entry.harnesses.compactMap { id in globalTargets.first { $0.id == id }?.name }
         return names.isEmpty ? [] : [PreviewLine(kind: .keep, text: L("會影響：\(names.joined(separator: L("、")))"))]
     }
 }

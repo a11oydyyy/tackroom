@@ -47,6 +47,8 @@ Commands:
   doctor                          Read-only check of build binaries, isolation, and seeded state
   seed                            Reset and populate isolated TACKROOM_HOME, fixtures, and project
   seed-bulk                       Add a 60-skill folder and plugin overlaps to the isolated home
+  seed-duplicates                 Add identical, linked, differing and plugin duplicate entries
+  seed-shared                     Add shared originals for the pack fixture and a standalone skill
   seed-row-agents                 Add many-agents to seven global agent folders in the stand-in home
   seed-updates                    Add four managed skills with pending local Git updates
   cli [--] <args...>              Run tackroom CLI inside isolated TACKROOM_HOME
@@ -75,6 +77,9 @@ Screen checks:
   install pack                    -proposePack "$TACKROOM_VERIFY_DIR/fixtures/pack" -autoConfirm 0.2
   pack fixture                    -showInstall "$TACKROOM_VERIFY_DIR/fixtures/pack" -snapshotWindow sheet
   pack details after install      -selectPack pack-one
+  shared folder after seed-shared -selectShared YES -selectSkill shared-only
+  attach previous pack originals  -proposeShared pack-one@adopt -autoConfirm 0.2
+  shared pack switch              -proposeShared pack-one@off (or @on) -autoConfirm 0.2
   project pack settings           -selectProject sample-project -selectPack pack-one
   read-only plugin details        -selectPack tools@market:review
   invalid GitHub link             -showInstall https://github.com/org/ -snapshotWindow sheet
@@ -82,6 +87,7 @@ Screen checks:
   row agent icons                -mockAgentHover <skill>[:<agent>]
   narrow row with overflow       seed-row-agents, then -selectSkill many-agents -mockListWidth 300
   compare copies                 -selectSkill shared-diff -openCompare YES -welcomeSeen YES
+  compare duplicate loads        seed-duplicates, then -selectSkill double-copy -compareDuplicates codex -welcomeSeen YES
   narrow comparison              -selectSkill shared-diff -openCompare YES -welcomeSeen YES -mockListWidth 560
   install sheet                  -showInstall <folder> -snapshotWindow sheet -welcomeSeen YES
   same-name choices              -showInstall "$TACKROOM_VERIFY_DIR/fixtures/duplicates" -snapshotWindow sheet -welcomeSeen YES
@@ -340,6 +346,47 @@ PYPROJECT
         echo "  ARTIFACTS_DIR=$ARTIFACTS_DIR"
         ;;
 
+    seed-shared)
+        require_seeded
+        python3 -I - "$FIXTURES_DIR" "$HOME_DIR" <<'PYSHARED'
+import pathlib, shutil, sys
+fixtures, home = map(pathlib.Path, sys.argv[1:])
+root = home / ".agents" / "skills"
+assert not root.parent.is_symlink() and not root.is_symlink()
+for member in ("one", "two"):
+    shutil.copytree(fixtures / "pack" / member, root / ("pack-" + member))
+folder = root / "shared-only"
+folder.mkdir()
+(folder / "SKILL.md").write_text("---\nname: shared-only\ndescription: Shared folder example\n---\nRead me.\n")
+PYSHARED
+        ;;
+
+    seed-duplicates)
+        require_seeded
+        # Add only fresh, disposable fixture paths. Never write through a previous link.
+        python3 -I - "$HOME_DIR" "$FIXTURES_DIR" <<'PYDUP'
+import pathlib, sys
+home, fixtures = map(pathlib.Path, sys.argv[1:])
+def skill(root, name, body, folder=None):
+    directory = root / (folder or name)
+    if directory.resolve() != directory:
+        sys.exit("Refusing a redirected duplicate fixture")
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Duplicate load example\n---\n{body}\n")
+    return directory
+codex, shared = (home / agent / "skills" for agent in (".codex", ".agents"))
+for root in (codex, shared):
+    skill(root, "double-copy", "Same instructions.")
+    skill(root, "double-diff", root.parent.name + " instructions.")
+target = skill(fixtures, "double-link", "One target.")
+for root in (codex, shared):
+    (root / "double-link").symlink_to(target, target_is_directory=True)
+skill(codex, "review", "Personal review instructions.")
+for i in range(3):
+    skill(codex, "triple-copy", f"Variant {i}", f"third-{i}")
+PYDUP
+        ;;
+
     seed-bulk)
         require_seeded
         python3 -I - "$FIXTURES_DIR" "$HOME_DIR" <<'PYBULK'
@@ -594,7 +641,7 @@ PYLOCK
             echo "(no proposals dir)"
         fi
         echo "=== AGENT SKILL ENTRIES ==="
-        for dir in "$HOME_DIR/.claude/skills" "$HOME_DIR/.codex/skills" "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.agents/skills"; do
+        for dir in "$HOME_DIR/.claude/skills" "$HOME_DIR/.codex/skills" "$HOME_DIR/.agents/skills" "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.agents/skills"; do
             echo "[$dir]"
             if [[ -d "$dir" ]]; then
                 ls -la "$dir"

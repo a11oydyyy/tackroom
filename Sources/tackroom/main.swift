@@ -241,7 +241,8 @@ case "status", "show":
             "managementProject": owner?.project.path ?? (deployed != nil ? projectPath ?? "" : ""),
             "managementScope": projectScope ? "project" : "global",
             "globalManagement": ["managed": global != nil, "source": global?.source ?? "", "storedPath": stored ?? "",
-                                 "enabledAgents": global?.harnesses ?? []] as [String: Any],
+                                 "sharedFolderEnabled": global?.harnesses.contains(SharedSkills.id) == true,
+                                 "enabledAgents": global?.harnesses.filter { $0 != SharedSkills.id } ?? []] as [String: Any],
             "storedPath": storedPath ?? "",
             "copies": group.placements.map(copyRow),
 

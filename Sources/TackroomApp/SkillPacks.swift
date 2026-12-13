@@ -129,6 +129,8 @@ struct PackScope {
         let adapter: HarnessAdapter
         let enabled: Int
         let total: Int
+        let viaShared: Int
+        let unclaimed: [SkillCopy]
         var id: String { adapter.id }
         var count: String { "\(enabled)/\(total)" }
     }
@@ -143,7 +145,8 @@ struct PackScope {
         project = target
         guard !page.isProject || target != nil else { agents = []; return }
         let entries = pack.members.compactMap { model.lock.skills[$0] }.filter { $0.removedUpstreamAt == nil }
-        agents = model.installedAdapters.compactMap { adapter in
+        let targets = model.installedAdapters + (target == nil ? [model.sharedTarget].compactMap { $0 } : [])
+        agents = targets.compactMap { adapter in
             guard target != nil ? adapter.projectWriteDir != nil : adapter.writeDir != nil else { return nil }
             let enabled = entries.filter { entry in
                 if let target {
@@ -151,7 +154,9 @@ struct PackScope {
                 }
                 return entry.harnesses.contains(adapter.id)
             }.count
-            return Agent(adapter: adapter, enabled: enabled, total: entries.count)
+            let via = target == nil ? model.sharedLoads[adapter.id]?.intersection(pack.members).count ?? 0 : 0
+            let unclaimed = adapter.id == SharedSkills.id ? model.unclaimedSharedCopies(pack.members) : []
+            return Agent(adapter: adapter, enabled: enabled, total: entries.count, viaShared: via, unclaimed: unclaimed)
         }
     }
 }
@@ -243,8 +248,14 @@ private struct PackSwitchButtons: View {
     let project: Project?
 
     var body: some View {
+        if !agent.unclaimed.isEmpty {
+            Button(L("納管現有副本…")) {
+                let copies = agent.unclaimed
+                model.propose { $0.planAdoptSharedCopies(copies, pack: pack) }
+            }
+        }
         Button(L("整包開啟")) { model.switchPack(pack, agent: agent.id, project: project, on: true) }
-            .disabled(agent.enabled == agent.total)
+            .disabled(agent.enabled == agent.total || !agent.unclaimed.isEmpty)
         Button(L("整包關閉")) { model.switchPack(pack, agent: agent.id, project: project, on: false) }
             .disabled(agent.enabled == 0)
     }
@@ -258,7 +269,7 @@ struct PackDetail: View {
     @State private var memberSearch = ""
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
                 heading
                 if let pack = row.managed {
@@ -304,10 +315,28 @@ struct PackDetail: View {
                 ForEach(scope.agents) { agent in
                     HStack(spacing: 9) {
                         AgentLogo(adapter: agent.adapter, size: 19)
-                        Text(agent.adapter.name).lineLimit(1)
-                        Text(agent.count).monospacedDigit().foregroundStyle(Theme.ink2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(agent.adapter.name).lineLimit(1)
+                                Text(agent.count).monospacedDigit().foregroundStyle(Theme.ink2)
+                            }
+                            if agent.id == SharedSkills.id {
+                                Text(SharedSkills.folder).font(.caption).foregroundStyle(Theme.ink2)
+                            } else if agent.viaShared > 0 {
+                                Text(L("從共用目錄載入 \(agent.viaShared) 個")).font(.caption).foregroundStyle(Theme.ink2)
+                            }
+                        }
                         Spacer(minLength: 4)
-                        if agent.enabled > 0 && agent.enabled < agent.total {
+                        if !agent.unclaimed.isEmpty {
+                            Button(L("納管現有副本…")) {
+                                let copies = agent.unclaimed
+                                model.propose { $0.planAdoptSharedCopies(copies, pack: pack) }
+                            }.controlSize(.small)
+                            if agent.enabled > 0 {
+                                Button(L("整包關閉")) { model.switchPack(pack, agent: agent.id, project: nil, on: false) }
+                                    .controlSize(.small)
+                            }
+                        } else if agent.enabled > 0 && agent.enabled < agent.total {
                             PackSwitchButtons(pack: pack, agent: agent, project: scope.project).controlSize(.small)
                         } else {
                             Toggle(agent.adapter.name, isOn: Binding(get: { agent.enabled > 0 }, set: { on in

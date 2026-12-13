@@ -58,6 +58,33 @@ import Testing
         #expect(model.progress.current == nil)
     }
 
+    @Test func sharedFolderCountsEachSkillOnceAndKeepsAgentSwitchesIndependent() throws {
+        let box = try AppTestSandbox()
+        defer { box.remove() }
+        let agents = [DefaultAdapters.codex, DefaultAdapters.deepseek]
+        let model = AppModel(home: box.root, adapters: agents, defaults: nil)
+        for name in ["one", "two"] {
+            let folder = box.url(".agents/skills/" + name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "---\nname: \(name)\ndescription: Test\n---\nBody.".write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+            model.lock.skills[name] = LockEntry(source: "github:acme/tools", contentHash: name,
+                                                harnesses: name == "one" ? [SharedSkills.id] : [])
+        }
+        model.globalResults = Paths.$scopedHome.withValue(box.root) { Inventory.scan(adapters: agents, codexDisabled: []) }
+        #expect(model.groups(for: .shared).count == 2)
+        #expect(model.sharedCopies["two"]?.count == 1)
+        #expect(!model.installedAdapters.contains { $0.id == SharedSkills.id })
+        let pack = try #require(model.packs["one"])
+        let scope = PackScope(pack, page: .shared, model: model)
+        let shared = try #require(scope.agents.first { $0.id == SharedSkills.id })
+        #expect(shared.count == "1/2")
+        #expect(shared.unclaimed.map(\.name) == ["two"])
+        #expect(scope.agents.filter { $0.id != shared.id && $0.viaShared == 2 && $0.enabled == 0 }.count == 2)
+        let project = Project(name: "sample", path: box.root.path)
+        model.projects = [project]
+        #expect(!PackScope(pack, page: .project(project.id), model: model).agents.contains { $0.id == SharedSkills.id })
+    }
+
     @Test func packSelectionDoesNotTargetAnUnrelatedSkillOrLeakBetweenScopes() throws {
         let box = try AppTestSandbox()
         defer { box.remove() }

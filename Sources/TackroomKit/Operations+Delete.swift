@@ -174,7 +174,7 @@ extension Operations {
     }
 
     /// The first SKILL.md below a folder's own, if any (links are not followed).
-    private func nestedSkill(in folder: String) -> String? {
+    func nestedSkill(in folder: String) -> String? {
         let root = URL(fileURLWithPath: folder)
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
         for case let url as URL in walker {
@@ -186,7 +186,7 @@ extension Operations {
     }
 
     /// A path with its folder's links resolved, the entry itself left as is.
-    private func physical(_ path: String) -> String {
+    func physical(_ path: String) -> String {
         let url = URL(fileURLWithPath: path)
         let parent = Paths.realpath(url.deletingLastPathComponent().path) ?? url.deletingLastPathComponent().path
         return parent + "/" + url.lastPathComponent

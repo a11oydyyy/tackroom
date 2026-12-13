@@ -18,18 +18,15 @@ extension Operations {
 
         // Copies in folders Tackroom may write to.
         let writableIDs = Set(writable.map(\.id))
-        let mine = group.placements.filter { p in
-            guard writableIDs.contains(p.harnessID), p.scope == .global, !p.isHarnessOwned, !p.copy.isBrokenLink,
-                  let adapter = adapters.first(where: { $0.id == p.harnessID }) else { return false }
-            guard let dir = writeDir(adapter), relativeEntry(p.copy.entryPath, root: p.rootPath) != nil else { return false }
-            return (Paths.realpath(p.rootPath) ?? p.rootPath) == (Paths.realpath(dir) ?? dir)
-        }
+        let mine = adoptionPlacements(group.placements)
         guard !mine.isEmpty else {
             return Plan(title: L("納入 Tackroom 管理 \(name)"), op: .adopt(name: name, originals: []), actor: actor,
                         preview: [], steps: [], blocker: L("這個 skill 不在 Tackroom 可以寫入的資料夾（\(writable.map(\.name).joined(separator: L("、")))）。"))
         }
 
         let realCopies = mine.filter { !$0.copy.isSymlink }
+        let shares = mine.contains { $0.harnessID == SharedSkills.id }
+        if shares { preview.append(sharedImpact(on: true)) }
         let ownFolder: String? = {
             if let real = realCopies.first, let path = real.copy.resolvedPath,
                FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) { return path }
@@ -56,13 +53,41 @@ extension Operations {
             let source = canonical.copy.resolvedPath!
             let target = store.skillDir(name).path
             let hash = canonical.copy.contentHash ?? Scanner.hashFolder(source).0
+            var reviewed: String?
+            if shares {
+                // A shared copy may be read by several agents. The scan hash
+                // alone does not check mode bits, large files or ignored paths.
+                do {
+                    guard let expected = try Scanner.removalFingerprint(at: source, forInstall: true) else { throw FoundSkill.changed }
+                    var parents = Set<String>()
+                    for p in realCopies where p.copy.contentHash == hash {
+                        let path = p.copy.entryPath
+                        try rejectGitMetadata(path)
+                        var parent = (path as NSString).deletingLastPathComponent
+                        guard Paths.gitRoot(above: parent) == nil, nestedSkill(in: path) == nil else {
+                            throw TackroomError.conflict(L("無法接管 Git 工作區、巢狀技能或外掛的檔案：\(short(path))"))
+                        }
+                        while parent != "/" && !parent.isEmpty && parents.insert(parent).inserted {
+                            steps.append(.verifyEntry(path: parent + "/.git", link: nil))
+                            parent = (parent as NSString).deletingLastPathComponent
+                        }
+                        guard try Scanner.removalFingerprint(at: path, forInstall: true) == expected else {
+                            throw TackroomError.conflict(L("副本內容或權限不同，請先比較：\(short(path))"))
+                        }
+                        steps.append(.verifyUpdateSource(path: path, fingerprint: expected))
+                    }
+                    reviewed = expected
+                } catch { blocker = error.localizedDescription }
+            }
             let moving = Set(realCopies.filter { $0.copy.contentHash == hash }.compactMap(\.copy.resolvedPath))
             steps.append(.verifyEntry(path: target, link: nil))
-            steps.append(.createCopy(from: source, to: target))
+            if let reviewed {
+                steps.append(.publishUpdate(from: source, to: target, previous: nil, reviewed: reviewed))
+            } else { steps.append(.createCopy(from: source, to: target)) }
             preview.append(PreviewLine(kind: .add, text: L("複製到 Tackroom：\(short(source))")))
             for p in mine {
                 let entryPath = p.copy.entryPath
-                let nested = [DefaultAdapters.opencode.id, DefaultAdapters.codex.id].contains(p.harnessID) && hasSkillAncestor(entryPath, root: p.rootPath)
+                let nested = [DefaultAdapters.opencode.id, DefaultAdapters.codex.id, SharedSkills.id].contains(p.harnessID) && hasSkillAncestor(entryPath, root: p.rootPath)
                 let destination = nested ? p.rootPath + "/" + independentFolder(for: name, adapter: p.harnessID,
                                                                               root: p.rootPath, lock: lock) : entryPath
                 if destination != entryPath {
@@ -74,7 +99,7 @@ extension Operations {
                         preview.append(PreviewLine(kind: .warning, text: L("內容不同，保持原樣：\(short(entryPath))")))
                         continue
                     }
-                    steps.append(.trash(entryPath))
+                    steps.append(reviewed.map { .trashPath(path: entryPath, fingerprint: $0) } ?? .trash(entryPath))
                     steps.append(.link(at: destination, to: target))
                     preview.append(PreviewLine(kind: .change, text: nested ? L("原資料夾移到垃圾桶：\(short(entryPath))") : L("原資料夾移到垃圾桶，改成捷徑：\(short(entryPath))")))
                     originals.append(entryPath)
@@ -97,7 +122,7 @@ extension Operations {
                 entry.path = known.path
             }
         }
-        for p in group.placements where !writableIDs.contains(p.harnessID) && !p.isHarnessOwned {
+        for p in group.placements where !writableIDs.contains(p.harnessID) && !p.isHarnessOwned && p.rootPath != sharedTarget?.writeDir {
             let agent = adapters.first { $0.id == p.harnessID }?.name ?? p.harnessID
             preview.append(PreviewLine(kind: .keep, text: L("\(agent) 的那一份不動（目前唯讀）：\(short(p.copy.entryPath))")))
         }
@@ -108,7 +133,7 @@ extension Operations {
         var newLock = lock
         newLock.skills[name] = entry
         steps.append(.patchLock(base: lock, new: newLock))
-        let agents = entry.harnesses.compactMap { id in adapters.first { $0.id == id }?.shortName }.joined(separator: L("、"))
+        let agents = entry.harnesses.compactMap { id in globalTargets.first { $0.id == id }?.shortName }.joined(separator: L("、"))
         let title = L("納入 Tackroom 管理 \(name)") + (agents.isEmpty ? "" : L("（\(agents)）"))
         steps.append(.commit(title))
         return Plan(title: title, op: .adopt(name: name, originals: originals, links: priorLinks), actor: actor,
@@ -127,7 +152,7 @@ extension Operations {
         var firstOp: JournalOp?
         // 子層獨立後，父層真正收編的內容不再包含已搬出的子目錄。
         func depth(_ group: SkillGroup) -> Int {
-            group.placements.filter { [DefaultAdapters.opencode.id, DefaultAdapters.codex.id].contains($0.harnessID) && $0.scope == .global }
+            group.placements.filter { [DefaultAdapters.opencode.id, DefaultAdapters.codex.id, SharedSkills.id].contains($0.harnessID) && $0.scope == .global }
                 .map { $0.copy.entryPath.dropFirst($0.rootPath.count).split(separator: "/").count }.max() ?? 0
         }
         var moved: Set<String> = []
@@ -148,7 +173,7 @@ extension Operations {
             let linked = Set(plan.steps.compactMap { if case .link(let at, _) = $0 { return at }; return nil })
             for step in plan.steps {
                 switch step {
-                case .trash(let path), .unlinkMatching(let path, _):
+                case .trash(let path), .trashPath(let path, _), .unlinkMatching(let path, _):
                     if !linked.contains(path) { moved.insert(path) }
                     steps.append(step)
                 case .commit(let title): steps.append(.commitAs(title: title, op: plan.op))

@@ -103,8 +103,9 @@ extension AppModel {
         if group.isHarnessOwned { return L("隨 agent 附帶") }
         if !SkillName.isSafe(group.name) { return SkillName.problem }
         let usable = group.placements.contains { p in
-            guard p.scope == .global, !p.isHarnessOwned, !p.copy.isBrokenLink,
-                  let dir = adapter(p.harnessID)?.writeDir.map(Paths.expand) else { return false }
+            guard p.scope == .global, !p.isHarnessOwned, !p.copy.isBrokenLink else { return false }
+            if p.rootPath == sharedTarget?.writeDir { return true }
+            guard let dir = adapter(p.harnessID)?.writeDir.map(Paths.expand) else { return false }
             return samePlace(p.rootPath, dir)
         }
         if usable { return nil }

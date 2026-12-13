@@ -332,6 +332,7 @@ struct SkillListColumn: View {
     private var title: String {
         switch item {
         case .overview: return L("Skill 總覽")
+        case .shared: return L("共用目錄")
         case .project(let id): return model.project(id)?.name ?? L("專案")
         case .agent(let id): return model.adapter(id)?.name ?? id
         case .tag(let name): return name
@@ -344,6 +345,7 @@ struct SkillListColumn: View {
 
     private func subtitle(total: Int, attention: Int) -> String {
         switch item {
+        case .shared: return SharedSkills.folder
         default:
             return L("\(total) 個 skill。")
         }
