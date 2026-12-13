@@ -112,10 +112,7 @@ final class AppModel: ObservableObject {
     var reveal: (name: String, page: SidebarItem)?
     /// The skill to reveal, while the page it was meant for is the one shown.
     var revealName: String? { reveal.flatMap { $0.page == (selection ?? .overview) ? $0.name : nil } }
-    /// A refresh asked for while a scan was running (for example after
-    /// Settings moved a folder): run once more when that scan ends, so the
-    /// new settings are always read.
-    var queuedRefreshForceUsage: Bool?
+    private var queuedRefresh: RefreshScope?
     @Published var hasScanned = false
     @Published var lastScan: Date?
     @Published var errorMessage: String?
@@ -338,7 +335,7 @@ final class AppModel: ObservableObject {
         let generation = checkGeneration
         let checker = UpdateChecker(store: operations.store, home: home, adapters: adapters)
         Task {
-            let (result, sev, counts) = await tracked(L("正在檢查更新…"), priority: fetch ? .userInitiated : .utility) {
+            let compare: @Sendable () -> (UpdateCheckResult, [String: RiskSeverity], [String: (Int, Int)]) = {
                 let result = checker.run(fetch: fetch, includeProjects: true, inspectPacks: true)
                 var sev: [String: RiskSeverity] = [:]
                 var counts: [String: (Int, Int)] = [:]
@@ -349,7 +346,9 @@ final class AppModel: ObservableObject {
                     counts[u.id] = (risks.filter { $0.severity == .high }.count, risks.filter { $0.severity == .medium }.count)
                 }
                 return (result, sev, counts)
-            }.value
+            }
+            let task = fetch ? tracked(L("正在檢查更新…"), compare) : detachedInHome(priority: .utility, compare)
+            let (result, sev, counts) = await task.value
             defer {
                 updateCheckInFlight = false
                 updateCheckFetching = false
@@ -592,15 +591,33 @@ final class AppModel: ObservableObject {
     // MARK: Scanning
 
     func refresh(forceUsage: Bool = false) async {
-        await Paths.$scopedHome.withValue(home) { await scanAndPublish(forceUsage: forceUsage) }
+        await refresh(.full(forceUsage: forceUsage))
     }
 
-    private func scanAndPublish(forceUsage: Bool) async {
+    private func refresh(_ scope: RefreshScope) async {
         guard !isScanning else {
-            queuedRefreshForceUsage = forceUsage || queuedRefreshForceUsage == true
+            queuedRefresh = queuedRefresh?.merging(scope) ?? scope
             return
         }
         isScanning = true
+        var next: RefreshScope? = scope
+        while let current = next {
+            await Paths.$scopedHome.withValue(home) {
+                switch current {
+                case .full(let forceUsage): await scanAndPublish(forceUsage: forceUsage)
+                case .switches(let changes):
+                    if watcher != nil { scanEventID = FSEventsGetCurrentEventId() }
+                    await refreshSwitches(changes)
+                    startWatching()
+                }
+            }
+            next = queuedRefresh
+            queuedRefresh = nil
+        }
+        isScanning = false
+    }
+
+    private func scanAndPublish(forceUsage: Bool) async {
         let scan = progress.begin(L("正在掃描技能與專案…"))
         refreshAssistants()
         let eventID = FSEventsGetCurrentEventId()
@@ -722,11 +739,6 @@ final class AppModel: ObservableObject {
         recomputeUnused()
         refreshDocs()
         progress.finish(scan)
-        self.isScanning = false
-        if let forceUsage = queuedRefreshForceUsage {
-            queuedRefreshForceUsage = nil
-            Task { await self.refresh(forceUsage: forceUsage) }
-        }
         self.hasScanned = true
         scanEventID = eventID
         self.lastScan = Date()
@@ -1091,7 +1103,9 @@ final class AppModel: ObservableObject {
                 if let book { tagBook = TagBook(url: book.url) }
                 showToast(plan.title)
                 done?(nil)
-                if let next {
+                if case .toggle(let name, let harness, let on) = plan.op, hasScanned, request == nil {
+                    await refresh(.switches([ToggleChange(name: name, harness: harness, on: on)]))
+                } else if let next {
                     if await refreshForSkillAction(interaction) { continueSkillAction(next) }
                 } else {
                     await refreshAfterInstalling([plan], interaction: interaction)
@@ -1120,13 +1134,15 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let (wanted, roots, home) = self.watchedLocations()
             let next = await Task.detached(priority: .userInitiated) {
-                FolderWatcher.Locations.resolve(wanted, projectRoots: roots, home: home)
+                var next = FolderWatcher.Locations.resolve(wanted, projectRoots: roots, home: home)
+                next.history = Paths.realpath(home.appendingPathComponent(".tackroom/store/.git").path)
+                return next
             }.value
             guard !Task.isCancelled else { return }
             if self.watcher == nil {
-                self.watcher = FolderWatcher { [weak self] in
-                    Task { @MainActor in self?.folderChanged() }
-                }
+                self.watcher = FolderWatcher(externalChanges: { [weak self] change in
+                    Task { @MainActor in self?.folderChanged(change) }
+                })
             }
             if self.watcher?.watch(next, since: self.scanEventID) == true, self.watcher?.needsCatchUp == true {
                 self.folderChanged()
@@ -1152,9 +1168,9 @@ final class AppModel: ObservableObject {
             }.value
             guard !Task.isCancelled else { return }
             if self.explanationWatcher == nil {
-                self.explanationWatcher = FolderWatcher { [weak self] in
-                    Task { @MainActor in self?.folderChanged() }
-                }
+                self.explanationWatcher = FolderWatcher(externalChanges: { [weak self] change in
+                    Task { @MainActor in self?.folderChanged(change) }
+                })
             }
             // The folders it lives in are already watched above; this adds a
             // linked folder's own contents.
@@ -1184,13 +1200,23 @@ final class AppModel: ObservableObject {
         return (Set(paths), projectRoots, home)
     }
 
-    func folderChanged() {
+    private var filesChanged = false
+
+    func folderChanged(_ change: FolderWatcher.Change = .files) {
+        filesChanged = filesChanged || change == .files
         changeTask?.cancel()
         changeTask = Task {
             do {
                 try await Task.sleep(for: .seconds(1))
                 while isWriting || isScanning { try await Task.sleep(for: .milliseconds(200)) }
                 try Task.checkCancellation()
+                if !filesChanged {
+                    let store = operations.store
+                    let head = await detachedInHome { Activity.load(store: store, limit: 1).first?.id }.value
+                    try Task.checkCancellation()
+                    if let head, head == activity.first?.id { return }
+                }
+                filesChanged = false
                 await refresh()
             } catch { /* A later event has already scheduled the rescan. */ }
         }

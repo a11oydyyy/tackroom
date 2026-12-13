@@ -79,6 +79,17 @@ owns `pendingToggle` until the preview opens or the request becomes invalid.
 Cancelling the preview leaves the disk unchanged. Confirmation claims the same
 writer as other plans and rechecks the folders and the journal.
 
+After a successful global `.toggle`, the app refreshes the affected placements,
+including inherited project placements, the lock, and Activity. Existing update
+results stay valid because the upstream and installed content have not changed.
+Other plans and failed writes keep their full refresh. A full refresh requested
+during a focused read still runs afterward.
+
+The inventory watcher coalesces the app's own writes with the explicit refresh.
+External edits still request a full scan, including edits during a write.
+A comparison against cached upstream data runs silently. Only a fetch displays
+the update check indicator.
+
 ### Retrying after access is granted
 
 Retry closes the blocked preview and reserves a new preview ID. It waits for

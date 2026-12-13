@@ -180,7 +180,7 @@ extension Operations {
         var visited = Set<String>()
         var out: [(Project, [Placement])] = []
         for project in known where visited.insert(Paths.realpath(project.path) ?? project.path).inserted {
-            let (_, results) = Inventory.scan(project: project, adapters: [agent])
+            let (_, results) = Inventory.scan(project: project, adapters: [agent], forReading: true)
             out.append((project, results.flatMap(\.placements)))
         }
         cache?.byAgent[agent.id] = out

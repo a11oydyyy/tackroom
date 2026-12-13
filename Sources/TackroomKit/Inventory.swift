@@ -282,11 +282,12 @@ public enum Inventory {
 
 public extension Inventory {
     /// Scans one project (plus the global folders), opening its bookmark first.
-    static func scan(project: Project, adapters: [HarnessAdapter] = AdapterConfig.load()) -> (ProjectAccess, [HarnessResult]) {
+    static func scan(project: Project, adapters: [HarnessAdapter] = AdapterConfig.load(),
+                     forReading: Bool = false) -> (ProjectAccess, [HarnessResult]) {
         project.withAccess { path, access in
             var resolved = project
             resolved.path = path
-            let results = access == .ok ? scan(adapters: adapters, project: resolved) : scan(adapters: adapters, project: nil)
+            let results = scan(adapters: adapters, project: access == .ok ? resolved : nil, forReading: forReading)
             return (access, results)
         }
     }
