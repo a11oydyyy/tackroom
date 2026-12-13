@@ -32,7 +32,7 @@ public extension Operations {
         guard let plugin = placement.plugin, let original = pluginSource(placement, plugin: plugin),
               let row = InstallReview([original], source: plugin.id, lock: lock).members.first, row.reuse,
               let entry = lock.skills[row.name], entry.source == plugin.id,
-              let skill = try? row.prepared(), let fingerprint = skill.fingerprint else { return changedPlugin(placement) }
+              let skill = try? row.prepared(in: memberParent), let fingerprint = skill.fingerprint else { return changedPlugin(placement) }
         let old = store.skillDir(skill.name).path
         guard let before = try? Scanner.removalFingerprint(at: old) else { return changedPlugin(placement) }
         let hash = Scanner.hashFolder(old).0

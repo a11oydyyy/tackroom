@@ -157,11 +157,11 @@ struct SkillNamespace {
 }
 
 extension InstallReview.Member {
-    func prepared() throws -> FoundSkill {
+    func prepared(in parent: URL = FileManager.default.temporaryDirectory) throws -> FoundSkill {
         guard name != skill.name else { return skill }
         try skill.validateReview()
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("tackroom-member-" + UUID().uuidString)
+        let root = parent.appendingPathComponent("tackroom-member-" + UUID().uuidString)
         let directory = root.appendingPathComponent(name)
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {

@@ -8,8 +8,9 @@ struct PackSyncTests {
         let upstream = try Upstream(in: t.box)
         try upstream.write("skills/b/SKILL.md", "---\nname: b\ndescription: Test\n---\nB\n")
         try upstream.commit("two skills")
-        let checker = UpdateChecker(store: t.ops.store, home: t.box.root, adapters: t.adapters)
+        let checker = t.checker()
         let downloaded = try checker.downloadForInstall(upstream.url)
+        defer { try? FileManager.default.removeItem(at: downloaded.folder) }
         let found = SkillFinder.find(in: downloaded.folder.path)
         try t.ops.execute(t.ops.planInstallSelection(found, harnesses: ["codex"], source: "git:" + upstream.url, commit: downloaded.commit))
         return (t, upstream, checker)

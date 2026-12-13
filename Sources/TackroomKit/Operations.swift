@@ -8,6 +8,8 @@ public struct Operations: Sendable {
     /// Only update flows in the app can run the user's saved adaptation rules.
     public var permitsReadaptation = false
     public var variantMergeAssistant: SkillAssistant?
+    /// Where renamed member copies wait for confirmation. Tests keep them in their own folder.
+    var memberParent = FileManager.default.temporaryDirectory
     let home: URL
     let mcp: MCPEditor
     var projectList: ProjectList {

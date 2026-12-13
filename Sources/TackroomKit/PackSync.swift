@@ -12,7 +12,8 @@ public struct PackCheck: Sendable, Identifiable {
     let entries: [String: LockEntry]
     let commit: String
 
-    init(pack: SkillPack, lock: Lockfile, commit: String, found: [FoundSkill], result: UpdateCheckResult) throws {
+    init(pack: SkillPack, lock: Lockfile, commit: String, found: [FoundSkill], result: UpdateCheckResult,
+         memberParent: URL = FileManager.default.temporaryDirectory) throws {
         guard let first = pack.members.first, let template = lock.skills[first] else { throw FoundSkill.changed }
         let review = InstallReview(found, source: template.source, ref: template.ref,
                                    sourceFolder: pack.settings.sourceFolder, lock: lock)
@@ -35,7 +36,7 @@ public struct PackCheck: Sendable, Identifiable {
         self.commit = commit
         let members = Set(pack.members)
         entries = lock.skills.filter { members.contains($0.key) }
-        added = try resolved.filter { !$0.reuse }.map { try $0.prepared() }
+        added = try resolved.filter { !$0.reuse }.map { try $0.prepared(in: memberParent) }
         var missing: [String] = [], inactive: [String] = [], restored: [String] = []
         for name in pack.members {
             guard let entry = lock.skills[name], !entry.pinned else { throw FoundSkill.changed }

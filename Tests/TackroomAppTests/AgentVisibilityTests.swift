@@ -7,9 +7,10 @@ import Testing
 struct AgentVisibilityTests {
     @Test func assistantPreferencesAreIndependentAndADeletedToolCannotFallBack() async throws {
         let box = try AppTestSandbox()
-        let suite = "Tackroom-test-" + UUID().uuidString
+        // A path keeps the preferences file in the sandbox instead of ~/Library/Preferences.
+        let suite = box.url("defaults").path
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { box.remove(); defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite); box.remove() }
         let bin = box.url(".local/bin")
         let fm = FileManager.default
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)

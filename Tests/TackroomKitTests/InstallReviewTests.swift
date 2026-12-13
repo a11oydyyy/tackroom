@@ -32,8 +32,9 @@ struct InstallReviewTests {
         let up = try Upstream(in: t.box)
         try up.write("skills/other/SKILL.md", "---\nname: other\ndescription: other\n---\n")
         try up.commit("pack")
-        let checker = UpdateChecker(store: t.ops.store, home: t.box.root, adapters: t.adapters)
+        let checker = t.checker()
         let tree = try checker.downloadForInstall(up.url)
+        defer { try? FileManager.default.removeItem(at: tree.folder) }
         let found = SkillFinder.find(in: tree.folder.path)
         let source = "git:" + up.url
         let plan = t.ops.planInstallSelection(found, harnesses: ["claude-code", "codex"], source: source, commit: tree.commit)

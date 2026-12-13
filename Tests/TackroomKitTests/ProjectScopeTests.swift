@@ -264,8 +264,9 @@ import Testing
         let up = try Upstream(in: f.t.box)
         try up.write("skills/past/SKILL.md", "---\nname: past\ndescription: Test\n---\nOld\n")
         try up.commit("two members")
-        let checker = UpdateChecker(store: ops.store, home: f.t.box.root, adapters: f.t.adapters)
+        let checker = f.t.checker()
         let downloaded = try checker.downloadForInstall(up.url)
+        defer { try? FileManager.default.removeItem(at: downloaded.folder) }
         let found = SkillFinder.find(in: downloaded.folder.path)
         try ops.execute(ops.planInstallSelection(found, harnesses: ["codex"], source: "git:" + up.url,
                                                  commit: downloaded.commit, project: project))

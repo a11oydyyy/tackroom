@@ -33,7 +33,7 @@ extension Operations {
                 summary.append(.init(kind: .keep, text: L("沿用已納管的同一個技能：\(member.name)")))
             }
             for member in picked {
-                let prepared = try member.prepared()
+                let prepared = try member.prepared(in: memberParent)
                 if member.separate {
                     guard let original = member.skill.fingerprint else { throw FoundSkill.changed }
                     checks.append(.verifyUpdateSource(path: member.skill.path, fingerprint: original))

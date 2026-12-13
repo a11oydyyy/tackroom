@@ -83,8 +83,9 @@ struct GitHubSourceTests {
             try up.write("\(folder)/\(name)/SKILL.md", "---\nname: \(name)\ndescription: Test\n---\n\(name)")
         }
         try up.commit("nested pack")
-        let checker = UpdateChecker(store: t.ops.store, home: t.box.root, adapters: t.adapters)
+        let checker = t.checker()
         let tree = try checker.downloadForInstall(up.url, ref: "main")
+        defer { try? FileManager.default.removeItem(at: tree.folder) }
         let skills = try source.skills(in: tree.folder)
         let plan = t.ops.planInstallSelection(skills, harnesses: ["codex"], source: "git:" + up.url, commit: tree.commit,
                                               ref: source.ref, sourceFolder: source.sourceFolder)
