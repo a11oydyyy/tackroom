@@ -24,7 +24,7 @@ Skill overview lets a user inspect every skill loaded across agents, spot differ
 
 - Open TackroomApp to the default `Skill 總覽` sidebar item.
 - Select a skill row to inspect it in the detail pane: name, description, one line of particulars, the agent icon row, then the skill's text on a receipt whose head puts what needs a look first in colour (a pending update, health suggestions, extra copies, ignored reminders), then source, update state and context cost, and below a perforation a small stub of version, dates and health (where it is kept is in the stub's hint). Agents Tackroom can only view carry a small lock on their icon.
-- Select a skill with differing copies and click `並排比較`.
+- Select a skill with differing copies and click `並排比較`. Choose either version to preview the folders, shortcuts and shared readers affected. For a managed skill, the selected files become the managed version. The skill keeps its pack and subscription. A linked installation moves into the store, and the active agent entries become shortcuts. External repositories and other versions outside the comparison stay in place. Use Activity to restore the previous folders and shortcuts. If a shortcut's external target has moved or changed, restore that target first.
 - Open the sort menu to the right of the search field on a skill page.
 - Run `tackroom list [--project <folder>] [--json]` or `tackroom status <skill> [--json]` in a terminal.
 - Start automatic tagging with the button on `未分類`, the `標籤` header's context menu, or `前往 → 自動分類…` (⇧⌘T).
@@ -41,6 +41,8 @@ Preconditions:
 
 - `./scripts/verify-tackroom.sh doctor` passes and `seed` has run.
 - Real agent folders on the host may still appear if not inside `TACKROOM_HOME`, while seeded skills live inside `$TACKROOM_VERIFY_DIR/home`.
+
+- **Choose the version of a managed skill.** In a fresh seeded home run `./scripts/verify-tackroom.sh seed-managed-comparison`. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/choose.png" -- -selectSkill compare-linked -openCompare YES -proposeVersion right -welcomeSeen YES`. The preview lists both entrances. Compare `inspect` before and after the preview. Add `-autoConfirm 0.2` in the stand-in home to apply it. Check that the shared and DeepSeek shortcuts resolve to the stored copy with “Three routes.” and the original repository remains unchanged. Repeat in a fresh home with `left` for “Two routes.”. The two agents should no longer show a version conflict.
 
 - **Compare duplicate loads.** After a fresh seed run `./scripts/verify-tackroom.sh seed-duplicates` once. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/skill-overview/double-copy.png" -- -welcomeSeen YES -selectSkill double-copy -compareDuplicates codex`. Check two different paths, matching contents and no removal action. Repeat with double-link for one target, double-diff for changed lines, review and tools@market:review for plugin ownership, and triple-copy for the two selectors. On double-link, open the removal preview, cancel it, and confirm both links remain. Use `./scripts/verify-tackroom.sh cli -- status double-copy --json` to check both Codex entries are loaded as duplicates.
 

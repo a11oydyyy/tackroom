@@ -1555,3 +1555,7 @@
 "從共用目錄載入 %lld 個" = "%lld loaded from the shared folder";
 "在側邊欄的「共用目錄」納管 skill。關閉個別 agent 會保留共用入口。" = "Manage skills under Shared folder in the sidebar. Turning off one agent leaves shared entries in place.";
 "單獨開啟 %lld 個" = "%lld enabled directly";
+"採用版本：%@" = "Use the version from %@";
+"將選定版本存入 Tackroom，保留原有的技能包與設定。" = "Save the selected version in Tackroom and keep the existing pack and settings.";
+"備份並更新已管理的副本：%@" = "Back up and update the managed copy at %@";
+"原捷徑的目標已移動或變更，無法恢復：%@" = "Cannot restore the original shortcut because its target moved or changed: %@";

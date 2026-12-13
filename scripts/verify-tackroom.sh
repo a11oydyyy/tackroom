@@ -48,6 +48,7 @@ Commands:
   seed                            Reset and populate isolated TACKROOM_HOME, fixtures, and project
   seed-bulk                       Add a 60-skill folder and plugin overlaps to the isolated home
   seed-duplicates                 Add identical, linked, differing and plugin duplicate entries
+  seed-managed-comparison         Add a linked shared skill and a different DSH checkout
   seed-shared                     Add shared originals for the pack fixture and a standalone skill
   seed-row-agents                 Add many-agents to seven global agent folders in the stand-in home
   seed-updates                    Add four managed skills with pending local Git updates
@@ -80,6 +81,7 @@ Screen checks:
   shared folder after seed-shared -selectShared YES -selectSkill shared-only
   attach previous pack originals  -proposeShared pack-one@adopt -autoConfirm 0.2
   shared pack switch              -proposeShared pack-one@off (or @on) -autoConfirm 0.2
+  choose managed version          -selectSkill compare-linked -openCompare YES -proposeVersion left (or right)
   project pack settings           -selectProject sample-project -selectPack pack-one
   read-only plugin details        -selectPack tools@market:review
   invalid GitHub link             -showInstall https://github.com/org/ -snapshotWindow sheet
@@ -344,6 +346,44 @@ PYPROJECT
         echo "  FIXTURES_DIR=$FIXTURES_DIR"
         echo "  PROJECT_DIR=$PROJECT_DIR"
         echo "  ARTIFACTS_DIR=$ARTIFACTS_DIR"
+        ;;
+
+    seed-managed-comparison)
+        require_seeded
+        (
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+            store="$HOME_DIR/.tackroom/store"
+            checkout="$HOME_DIR/.dsh/skill-repos/sample"
+            python3 -I - "$HOME_DIR" "$store" "$checkout" <<'PY'
+import hashlib, json, pathlib, sys
+home, store, checkout = map(pathlib.Path, sys.argv[1:])
+shared = home / ".agents/skills/compare-linked"
+source = checkout / "skills/engineering/compare-linked"
+shortcut = home / ".dsh/skills/compare-linked"
+for path in (store, checkout, shared, shortcut):
+    if path.exists() or path.is_symlink() or path.resolve() != path:
+        raise SystemExit("seed-managed-comparison requires a freshly seeded home")
+for path, text in ((shared, "Two routes."), (source, "Three routes.")):
+    path.mkdir(parents=True)
+    (path / "SKILL.md").write_text("---\nname: compare-linked\ndescription: Compare a managed skill\n---\n" + text + "\n")
+shortcut.parent.mkdir(parents=True, exist_ok=True)
+shortcut.symlink_to(source)
+(store / "skills").mkdir(parents=True)
+(store / ".tackroom").mkdir()
+(store / ".gitignore").write_text("/.tackroom/\n")
+digest = hashlib.sha256(b"SKILL.md\0" + (shared / "SKILL.md").read_bytes() + b"\0").hexdigest()
+(store / "tackroom.lock").write_text("\n".join([
+    "version = 1", "", '[skills."compare-linked"]', "source = " + json.dumps("linked:" + str(shared)),
+    f'content_hash = "sha256:{digest}"', "harnesses = []", 'pack_id = "local:sample"',
+    'pack_alias = "sample"', 'pack_policy = "manual"', 'installation_id = "comparison"',
+    'installed_at = "2026-01-01T00:00:00Z"', ""]))
+PY
+            for dir in "$checkout" "$store"; do
+                git init -q --template= "$dir"
+                git -C "$dir" add .
+                git -C "$dir" -c user.name=Tackroom -c user.email=fixture@example.test commit -qm "Managed comparison fixture"
+            done
+        )
         ;;
 
     seed-shared)
@@ -641,7 +681,7 @@ PYLOCK
             echo "(no proposals dir)"
         fi
         echo "=== AGENT SKILL ENTRIES ==="
-        for dir in "$HOME_DIR/.claude/skills" "$HOME_DIR/.codex/skills" "$HOME_DIR/.agents/skills" "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.agents/skills"; do
+        for dir in "$HOME_DIR/.claude/skills" "$HOME_DIR/.codex/skills" "$HOME_DIR/.dsh/skills" "$HOME_DIR/.agents/skills" "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.agents/skills"; do
             echo "[$dir]"
             if [[ -d "$dir" ]]; then
                 ls -la "$dir"

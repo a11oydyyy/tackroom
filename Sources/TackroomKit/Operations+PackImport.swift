@@ -11,12 +11,15 @@ extension LockEntry {
 /// then originals are backed up, store copies published, and agent links switched.
 /// The commit identifies an immutable receipt. Undo checks that commit's lock
 /// and every affected path before restoring the original (possibly edited) bytes.
-private struct PackImportReceipt: Codable {
+struct PackImportReceipt: Codable {
     struct Change: Codable {
         let path: String
         let before: String?
         let after: String?
         let link: String?
+        /// Exact destination of an existing shortcut, including relative paths.
+        var priorLink: String?
+        var priorFingerprint: String?
     }
     let previous: Lockfile
     var changes: [Change] = []
@@ -175,7 +178,13 @@ extension Operations {
                 builder.checks.append(.verifyEntry(path: path, link: change.link))
                 if let link = change.link { builder.writes.append(.unlinkMatching(path: path, link: link)) }
             }
-            if let before = change.before {
+            if let prior = change.priorLink {
+                guard change.link != nil, change.before == nil, change.after == nil,
+                      let expected = change.priorFingerprint else { throw FoundSkill.changed }
+                try builder.verifyPriorDestination(prior, at: path, expected: expected)
+                builder.writes.append(.link(at: path, to: prior))
+                builder.preview.append(.init(kind: .change, text: L("放回捷徑 \(short(path))")))
+            } else if let before = change.before {
                 let backup = builder.folder + "/\(index)"
                 try builder.protect(backup)
                 guard try Scanner.removalFingerprint(at: backup, forInstall: true) == before else { throw FoundSkill.changed }
@@ -195,7 +204,7 @@ extension Operations {
     }
 }
 
-private struct PackImportBuilder {
+struct PackImportBuilder {
     let ops: Operations
     let id: UUID
     var receipt: PackImportReceipt
@@ -242,10 +251,35 @@ private struct PackImportBuilder {
         roots[path] = anchor
     }
 
-    mutating func record(_ path: String, before: String?, after: String? = nil, link: String? = nil) throws {
+    /// A prior shortcut can point either to a folder restored by this same
+    /// receipt or to an independent checkout. Never recreate a dangling link.
+    mutating func verifyPriorDestination(_ prior: String, at path: String, expected: String) throws {
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        let destination = URL(fileURLWithPath: prior, relativeTo: parent).standardizedFileURL.path
+        let chain = ops.linkChain(destination)
+        for via in chain {
+            if receipt.changes.contains(where: { ops.physical($0.path) == ops.physical(via) && $0.link != nil }) { return }
+            if let raw = try? FileManager.default.destinationOfSymbolicLink(atPath: via) {
+                checks.append(.verifyEntry(path: via, link: raw))
+            }
+        }
+        // Keep the original parent components. Resolving them here would
+        // miss a parent shortcut moved between preview and confirmation.
+        guard let folder = chain.last, !ops.isSymlink(folder), try Scanner.removalFingerprint(at: folder) == expected else {
+            throw TackroomError.conflict(L("原捷徑的目標已移動或變更，無法恢復：\(ops.short(destination))"))
+        }
+        checks.append(.verifyUpdateSource(path: folder, fingerprint: expected))
+    }
+
+    mutating func record(_ path: String, before: String?, after: String? = nil, link: String? = nil,
+                         priorLink: String? = nil, priorFingerprint: String? = nil) throws {
         guard !receipt.changes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame
             || path.hasPrefix($0.path + "/") || $0.path.hasPrefix(path + "/") }) else { throw FoundSkill.changed }
-        if let before {
+        if let priorLink {
+            guard before == nil, after == nil, link != nil, priorFingerprint != nil else { throw FoundSkill.changed }
+            try ops.verifyEntry(path, expected: priorLink)
+            checks.append(.verifyEntry(path: path, link: priorLink))
+        } else if let before {
             let backup = folder + "/\(receipt.changes.count)"
             try protect(backup)
             checks.append(.verifyUpdateSource(path: path, fingerprint: before))
@@ -257,7 +291,8 @@ private struct PackImportBuilder {
             }
             checks.append(.verifyEntry(path: path, link: nil))
         }
-        receipt.changes.append(.init(path: path, before: before, after: after, link: link))
+        receipt.changes.append(.init(path: path, before: before, after: after, link: link,
+                                     priorLink: priorLink, priorFingerprint: priorFingerprint))
     }
 
     mutating func add(_ skill: FoundSkill, old: LockEntry?, harnesses: [String], source: String, commit: String?, ref: String?,

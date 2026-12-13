@@ -190,6 +190,13 @@ extension Operations {
                 try applyPatch(base: base, new: new, to: &projects[project, default: store.readProjectLock(project)],
                                replay: resuming && index == start.done)
             case .patchLock(let base, let new, nil):
+                // A comparison can replace only a shortcut, leaving its lock
+                // entry identical. The receipt still belongs to that install.
+                if !resuming, case .packImport(let names, _) = start.plan.op {
+                    for name in names where base.skills[name] == new.skills[name] && projected.skills[name] != base.skills[name] {
+                        throw FoundSkill.changed
+                    }
+                }
                 try applyPatch(base: base, new: new, to: &projected, replay: resuming)
             case .publishUpdate(_, let to, let previous, let reviewed):
                 if previous == nil && start.plan.op.project == nil && start.plan.undoProject == nil { break }

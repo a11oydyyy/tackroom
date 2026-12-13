@@ -1157,7 +1157,7 @@ struct SkillDetail: View {
         } else if comparing == .versions, let pair = group.differingPair, let a = pair.left.copy.resolvedPath, let b = pair.right.copy.resolvedPath {
             let input = Comparison(old: a, new: b, scan: model.lastScan)
             VStack(alignment: .leading, spacing: 0) {
-                label(L("並排比較"), hint: L("唯讀，不會修改檔案"))
+                label(L("並排比較"), hint: L("確認前不會進行任何變更。"))
                 if let changes = copies.value(for: input) {
                     VStack(spacing: 10) {
                         DiffReceipt(changes: changes, left: users(of: pair.left), right: users(of: pair.right),

@@ -149,18 +149,29 @@ extension Operations {
                           empty: empty)
     }
 
-    /// Every agent uses the copy at `keepPath`: other copies in writable
-    /// folders become links to it. Folders that are replaced are kept in the
-    /// store, so undoing brings them back exactly.
+    /// Managed skills keep their installation and use the chosen files as
+    /// their base. For unmanaged skills the chosen folder remains the target.
     public func planUseOneCopy(_ group: SkillGroup, keepPath: String) -> Plan {
         let title = L("讓各 agent 使用同一份 \(group.name)")
-        let keepHash = Scanner.hashFolder(keepPath).0
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: keepPath, isDirectory: &isDir), isDir.boolValue else {
             // A single .md file (DSH's flat form) can't stand in for folder entries.
             return Plan(title: title, op: .repair(name: group.name, entries: []), actor: actor, preview: [], steps: [],
                         blocker: L("這一份是單一檔案格式，其他 agent 需要資料夾格式，無法直接共用。請改選另一份。"))
         }
+        let original = store.readLock()
+        if let displayed = group.managementEntry, displayed != original.skills[group.name] {
+            return Plan(title: title, op: .repair(name: group.name, entries: []), actor: actor,
+                        preview: [], steps: [], blocker: FoundSkill.changed.localizedDescription)
+        }
+        if let entry = original.skills[group.name] {
+            return managedComparison(group, keepPath: keepPath, entry: entry, original: original, title: title)
+        }
+        return redirectCopies(group, keepPath: keepPath, title: title)
+    }
+
+    func redirectCopies(_ group: SkillGroup, keepPath: String, title: String, compared: Set<String>? = nil) -> Plan {
+        let keepHash = Scanner.hashFolder(keepPath).0
         var preview: [PreviewLine] = [PreviewLine(kind: .keep, text: L("保留 \(short(keepPath))"))]
         var entries: [RepairEntry] = []
         var checks: [Step] = [.verifyUnchanged(path: keepPath, hash: keepHash)]
@@ -170,6 +181,7 @@ extension Operations {
             && seen.insert(p.copy.entryPath).inserted {
             let copy = p.copy
             guard let resolved = copy.resolvedPath, resolved != keepPath, copy.contentHash != keepHash else { continue }
+            if let compared, !compared.contains(copy.contentHash ?? "") { continue }
             let agent = adapters.first { $0.id == p.harnessID }?.name ?? p.harnessID
             guard isWritableEntry(copy.entryPath), !copy.isFlatFile else {
                 preview.append(PreviewLine(kind: .keep, text: L("\(agent) 的資料夾 Tackroom 目前只能查看，保持原樣：\(short(copy.entryPath))")))

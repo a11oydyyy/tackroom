@@ -494,6 +494,7 @@ final class AppModel: ObservableObject {
         if Paths.standInHome() != nil {
             if defaults.bool(forKey: "selectShared") { selection = .shared }
             demoShared = defaults.string(forKey: "proposeShared")
+            demoVersion = defaults.string(forKey: "proposeVersion")
             demoAdopt = defaults.string(forKey: "proposeAdopt")
             demoVariant = defaults.string(forKey: "proposeVariant")
             demoAdaptation = defaults.string(forKey: "showAdaptation")
@@ -511,7 +512,12 @@ final class AppModel: ObservableObject {
     private func verificationPlan() -> Plan? {
         guard Paths.standInHome() != nil else { return nil }
         let ops = operations
-        defer { demoAdopt = nil; demoProject = nil; demoVariant = nil; demoPack = nil; demoAdaptation = nil; demoShared = nil }
+        defer { demoAdopt = nil; demoProject = nil; demoVariant = nil; demoPack = nil; demoAdaptation = nil; demoShared = nil; demoVersion = nil }
+        if let side = demoVersion, ["left", "right"].contains(side), let name = pendingSkill,
+           let group = detailGroup(named: name, in: selection ?? .overview), let pair = group.differingPair,
+           let keep = (side == "left" ? pair.left : pair.right).copy.resolvedPath {
+            return ops.planUseOneCopy(group, keepPath: keep).made(with: ops)
+        }
         if let input = demoShared {
             let parts = input.split(separator: "@").map(String.init)
             guard parts.count == 2, let pack = packs[parts[0]] else { return nil }
@@ -552,6 +558,7 @@ final class AppModel: ObservableObject {
     private var demoProject: String?
     private var demoPack: String?
     private var demoShared: String?
+    private var demoVersion: String?
     private var demoPackMember: String?
     var demoConfirmAfter: Double = 0
     var demoInstall: String?
