@@ -60,3 +60,28 @@ writer. The batch uses the existing single-writer checks, revalidates each item
 and reports completed items across successes and failures. Nested plan steps
 cannot report that the entire batch has finished. A cancelled review ignores
 later preparation results.
+
+
+### Skill actions
+
+Choosing a version can lead to an adoption preview. Requesting a switch on
+an unmanaged skill starts with adoption. Each preview owns at most one next
+step. Replacing or cancelling it discards that step. Only a successful write
+can offer the next preview, after refreshing the inventory. Navigating away,
+starting another preview, or starting another write cancels the handoff.
+A follow-up never approves a write. Choosing a permission source replaces
+the blocked preview and carries the same request into the new preview.
+
+### Skill switches
+
+Global and project switches share the preview request ID. The latest request
+owns `pendingToggle` until the preview opens or the request becomes invalid.
+Cancelling the preview leaves the disk unchanged. Confirmation claims the same
+writer as other plans and rechecks the folders and the journal.
+
+### Retrying after access is granted
+
+Retry closes the blocked preview and reserves a new preview ID. It waits for
+a fresh inventory before choosing copies because an unreadable file can have
+an incomplete hash. Navigation, a newer preview or a write invalidates the
+request. A changed or missing skill stops the retry. No retry confirms a plan.

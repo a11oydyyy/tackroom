@@ -510,17 +510,6 @@ struct TwoTone: View {
     }
 }
 
-struct Shake: GeometryEffect {
-    var amount: CGFloat
-    var animatableData: CGFloat {
-        get { amount }
-        set { amount = newValue }
-    }
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: 3 * sin(amount * .pi * 4), y: 0))
-    }
-}
-
 extension View {
     /// Card surface: white, rounded, hairline and soft lift.
     func card(_ radius: CGFloat = 12) -> some View {

@@ -43,7 +43,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 - [Skill overview](./skill-overview.md) covers inventory scanning, agent shortcuts and overflow menus, comparisons of active versions and duplicate load paths, choosing either version of a managed skill, shortcut cleanup, broken links, project scopes, list sorting with known usage counts, fixed urgency order in 需留意, automatic tagging, sidebar sections, and drag-to-filter.
 - [Projects, packs and plugin skills](./skill-packs.md) covers the global shared folder, agent visibility, project scope, searchable pack members, pack updates, plugin ownership, variants, and the model and reasoning controls for CLI assistance.
-- [Adopt and toggle](./adopt-and-toggle.md) covers bringing skills under management, per-agent symlinks, and git history.
+- [Adopt and toggle](./adopt-and-toggle.md) covers managing a skill, choosing file permissions, reconnecting broken shortcuts, confirming per-agent switches and undoing changes in Activity. See `seed-actions` for the isolated fixtures.
 - [Delete skills](./delete-skills.md) covers deleting managed and unmanaged skills, removing one agent's copy, and restoring from the toast or History.
 - [Agent proposals](./agent-proposals.md) covers CLI proposal submission, status polling, and app review UI.
 - [Install and updates](./install-and-updates.md) covers manual app updates with daily checks off by default, install risk checks, bulk search and paging, same-source reuse, namespaced copies, selection-specific previews, the new-skill spotlight, offline update inspection, and batch review, shared selection, and restore.

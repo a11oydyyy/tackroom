@@ -47,6 +47,7 @@ Commands:
   doctor                          Read-only check of build binaries, isolation, and seeded state
   seed                            Reset and populate isolated TACKROOM_HOME, fixtures, and project
   seed-bulk                       Add a 60-skill folder and plugin overlaps to the isolated home
+  seed-actions                    Add copies with different modes, a live link and a repair target
   seed-duplicates                 Add identical, linked, differing and plugin duplicate entries
   seed-managed-comparison         Add a linked shared skill and a different DSH checkout
   seed-shared                     Add shared originals for the pack fixture and a standalone skill
@@ -73,6 +74,9 @@ Screen checks:
   dock drag                      -dockDragDemo YES (add -dockFrames <dir> to record)
   assistant model and effort      -showAdaptation alpha-skill@claude-code -skillAssistant codex -assistantModel.codex fixture-codex -assistantEffort.codex high -snapshotWindow sheet
   missing CLI                     -skillAssistant agy -snapshotWindow settings
+  permission review               seed-actions, then -selectSkill mode-only -proposeAdopt mode-only [-permissionCopy 1]
+  broken link preview             seed-actions, then -selectSkill broken-link -repairFrom "$TACKROOM_VERIFY_DIR/fixtures/broken-link"
+  single switch preview           -selectSkill alpha-skill -proposeSwitch codex@on
   managed skill preview           -proposeVariant alpha-skill@codex -autoConfirm 0.2
   project activation             -proposeProject alpha-skill@claude-code -autoConfirm 0.2
   install pack                    -proposePack "$TACKROOM_VERIFY_DIR/fixtures/pack" -autoConfirm 0.2
@@ -399,6 +403,29 @@ folder = root / "shared-only"
 folder.mkdir()
 (folder / "SKILL.md").write_text("---\nname: shared-only\ndescription: Shared folder example\n---\nRead me.\n")
 PYSHARED
+        ;;
+
+    seed-actions)
+        require_seeded
+        python3 -I - "$HOME_DIR" "$FIXTURES_DIR" <<'PYACTIONS'
+from pathlib import Path
+import sys
+home, fixtures = map(Path, sys.argv[1:])
+claude = home / ".claude/skills"
+folders = {claude / "mode-only": 0o644, home / ".agents/skills/mode-only": 0o600,
+           fixtures / "demo-linked": 0o644, fixtures / "broken-link": 0o644}
+link = claude / "demo-linked"
+for folder in [*folders, link]:
+    if folder.exists() or folder.is_symlink() or folder.resolve() != folder:
+        sys.exit("Use a fresh seed before seed-actions.")
+for folder, mode in folders.items():
+    folder.mkdir(parents=True)
+    skill = folder / "SKILL.md"
+    skill.write_text(f"---\nname: {folder.name}\ndescription: Skill action check\n---\nSame instructions.\n")
+    skill.chmod(mode)
+link.symlink_to(fixtures / "demo-linked")
+PYACTIONS
+        echo "seeded: mode-only, demo-linked, and a target for broken-link"
         ;;
 
     seed-duplicates)

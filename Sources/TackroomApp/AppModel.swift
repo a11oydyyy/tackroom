@@ -136,6 +136,7 @@ final class AppModel: ObservableObject {
             }
             if selection != oldValue {
                 previewID = nil
+                requestedComparison = nil
                 selectedPackID = nil
                 autoTagDraft = nil
                 recordInteraction()
@@ -190,9 +191,12 @@ final class AppModel: ObservableObject {
     @Published var drifted: Set<String> = []
     @Published var activity: [ActivityEntry] = []
     @Published var undoableActivityBatches: Set<String> = []
+    var skillFollowUp: SkillFollowUp?
+    @Published var requestedComparison: String?
     /// A plan waiting for the user to look at and confirm.
     @Published var proposal: Plan? {
         didSet {
+            skillFollowUp = nil
             if proposal != nil { updateBatch = nil }
             previewID = nil
             mcpInputs = [:]
@@ -213,7 +217,10 @@ final class AppModel: ObservableObject {
         showToast(L("已保留操作紀錄。按 ⌘R 可再次查看。"))
     }
     func revisitRecovery() { recoveryDeferred = false }
-    var previewID: UUID?
+    @Published private(set) var pendingToggle: ToggleChange?
+    var previewID: UUID? {
+        didSet { if previewID == nil, pendingToggle != nil { pendingToggle = nil } }
+    }
     @Published var isWriting = false {
         didSet { if isWriting { previewID = nil } }
     }
@@ -503,7 +510,7 @@ final class AppModel: ObservableObject {
             demoPackMember = defaults.string(forKey: "selectPack")
             // `-multiSelect a,b` opens with several skills picked.
             if let list = defaults.string(forKey: "multiSelect") { selectedSkills = Set(list.split(separator: ",").map(String.init)) }
-            demoConfirmAfter = defaults.double(forKey: "autoConfirm")
+            demoConfirmAfter = Paths.isIsolatedStandInHome(home) ? defaults.double(forKey: "autoConfirm") : 0
             demoInstall = defaults.string(forKey: "showInstall")
             demoDelete = defaults.string(forKey: "proposeDelete")
         }
@@ -513,6 +520,16 @@ final class AppModel: ObservableObject {
         guard Paths.standInHome() != nil else { return nil }
         let ops = operations
         defer { demoAdopt = nil; demoProject = nil; demoVariant = nil; demoPack = nil; demoAdaptation = nil; demoShared = nil; demoVersion = nil }
+        if !launchSelectionApplied, let name = pendingSkill, let defaults {
+            if let input = defaults.string(forKey: "proposeSwitch") {
+                let parts = input.split(separator: "@").map(String.init)
+                guard parts.count == 2, ["on", "off"].contains(parts[1]) else { return nil }
+                return ops.planToggle(name, harness: parts[0], on: parts[1] == "on").made(with: ops)
+            }
+            if let target = defaults.string(forKey: "repairFrom"), let group = singleGroup(named: name, in: .global) {
+                return ops.planRepairBrokenLinks(group, targetPath: target).made(with: ops)
+            }
+        }
         if let side = demoVersion, ["left", "right"].contains(side), let name = pendingSkill,
            let group = detailGroup(named: name, in: selection ?? .overview), let pair = group.differingPair,
            let keep = (side == "left" ? pair.left : pair.right).copy.resolvedPath {
@@ -535,7 +552,12 @@ final class AppModel: ObservableObject {
             return nil
         }
         if let name = demoAdopt, let group = group(named: name, in: .overview) {
-            return ops.planAdopt(group).made(with: ops)
+            let plan = ops.planAdopt(group)
+            if let review = plan.adoptionReview, let choice = defaults?.integer(forKey: "permissionCopy"),
+               choice > 0, review.paths.indices.contains(choice - 1) {
+                return ops.planAdopt(group, reviewing: review, sourcePath: review.paths[choice - 1]).made(with: ops)
+            }
+            return plan.made(with: ops)
         }
         if let pack = demoPack {
             let found = SkillFinder.find(in: pack)
@@ -726,7 +748,7 @@ final class AppModel: ObservableObject {
                 let wait = demoConfirmAfter
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(wait))
-                    self.run(plan)
+                    if plan.blocker == nil { self.confirmProposal(plan) }
                 }
             }
         }
@@ -984,11 +1006,12 @@ final class AppModel: ObservableObject {
     }
 
     /// Shows a plan for the user to confirm.
-    func propose(_ make: @escaping @Sendable (Operations) -> Plan) {
-        guard !isWriting, proposal == nil else { return }
+    func propose(toggle: ToggleChange? = nil, next: SkillFollowUp? = nil, _ make: @escaping @Sendable (Operations) -> Plan) {
+        guard !isWriting, proposal == nil, updateBatch == nil else { return }
         packPreviewID = nil
         let ops = operations, request = UUID()
         previewID = request
+        pendingToggle = toggle
         Task {
             guard previewID == request else { return }
             let plan = await tracked(L("正在準備變更預覽…")) { make(ops).made(with: ops) }.value
@@ -996,6 +1019,7 @@ final class AppModel: ObservableObject {
             previewID = nil
             guard !isWriting, proposal == nil, !showingInstall else { return }
             proposal = plan
+            skillFollowUp = next
         }
     }
 
@@ -1037,8 +1061,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Runs a plan right away (switches flip without a confirm step).
     func run(_ plan: Plan, approving request: Proposal? = nil, then done: (@MainActor (Error?) -> Void)? = nil) {
+        guard plan.blocker == nil else { return }
+        let next = proposal == plan ? skillFollowUp : nil
         let launches = proposal == plan ? mcpInputs : [:]
         guard beginWrite([plan], then: done) else { return }
         let interaction = interactionStamp
@@ -1066,7 +1091,11 @@ final class AppModel: ObservableObject {
                 if let book { tagBook = TagBook(url: book.url) }
                 showToast(plan.title)
                 done?(nil)
-                await refreshAfterInstalling([plan], interaction: interaction)
+                if let next {
+                    if await refreshForSkillAction(interaction) { continueSkillAction(next) }
+                } else {
+                    await refreshAfterInstalling([plan], interaction: interaction)
+                }
                 return
             }
             await refresh()

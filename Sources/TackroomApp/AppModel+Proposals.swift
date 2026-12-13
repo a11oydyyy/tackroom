@@ -222,18 +222,12 @@ extension AppModel {
     }
 
     func toggle(_ name: String, harness: String, on: Bool, in item: SidebarItem, replacingSharedOwner: Bool = false) {
+        let change = ToggleChange(name: name, harness: harness, on: on)
         if case .project(let id) = item {
             guard let selected = project(id) else { return }
-            let change = ToggleChange(name: name, harness: harness, on: on)
-            propose { $0.planProjectToggle([change], project: selected, replacingSharedOwner: replacingSharedOwner) }
-            return
-        }
-        let ops = operations
-        Task {
-            let plan = await tracked(L("正在準備變更預覽…")) { ops.planToggle(name, harness: harness, on: on).made(with: ops) }.value
-            if let blocker = plan.blocker { errorMessage = blocker }
-            else if case .scope = plan.op { proposal = plan }
-            else { run(plan) }
+            propose(toggle: change) { $0.planProjectToggle([change], project: selected, replacingSharedOwner: replacingSharedOwner) }
+        } else {
+            propose(toggle: change) { $0.planToggle(name, harness: harness, on: on) }
         }
     }
 

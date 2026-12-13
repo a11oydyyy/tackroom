@@ -515,11 +515,18 @@ struct SkillListColumn: View {
                         Button(model.note(of: group.name) == nil ? L("寫備註") : L("改寫備註")) { model.writeNote(for: group.name) }
                     }
                     let adoptable = model.adoptableGroups(targets, in: item)
-                    if !adoptable.isEmpty {
+                    if adoptable.count == 1, let candidate = adoptable.first, model.management(of: candidate, in: item) == .chooseVersion {
+                        Divider()
+                        Button(L("比較並納管…")) {
+                            model.selectedSkills = []
+                            model.selectedSkill = candidate.name
+                            model.requestedComparison = candidate.name
+                        }
+                    } else if !adoptable.isEmpty {
                         Divider()
                         Button(adoptable.count == 1 ? L("納入 Tackroom 管理…") : L("納入 Tackroom 管理 \(adoptable.count) 個…")) {
-                            let groups = adoptable
-                            model.propose { adoptable.count == 1 ? $0.planAdopt(groups[0]) : $0.planAdoptMany(groups) }
+                            if adoptable.count == 1 { model.proposeAdoption(adoptable[0]) }
+                            else { model.propose { $0.planAdoptMany(adoptable) } }
                         }
                     }
                     let deletable = model.deletableGroups(targets, in: item)
