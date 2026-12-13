@@ -23,15 +23,29 @@ public struct LockEntry: Sendable, Hashable, Codable {
     public var upstreamHash: String?
     /// Agents that have it turned on (adapter ids).
     public var harnesses: [String]
+    /// Per-agent forks. The value is the last recorded content hash, not a path.
+    public var variants: [String: String]?
+    /// Only the approved tool and digest belong in Git. Instructions are private.
+    public var readaptations: [String: String]?
     /// 各 agent 使用非預設名稱的入口；關閉後仍保留，供再次啟用。
     public var entryFolders: [String: [String]]?
     /// 從登記專案到實際寫入的 Git 根目錄，例如 ../..。舊紀錄一律對應原專案。
     public var projectGitRoot: String?
+    /// Scope switches for a skill held in the global store, independent of project installs.
+    public var projectDeployments: [ProjectDeployment]?
     /// Filesystem identities and the installed agent paths relative to the recorded base.
     var projectIdentity: String?
     var projectGitIdentity: String?
     var projectGitDirectory: String?
     var projectCopyPaths: [String: String]?
+    /// The name declared upstream when this copy uses a pack-qualified local name.
+    public var upstreamName: String?
+    /// Unmodified plugin manifest hash, before applying a local namespace.
+    var pluginSourceHash: String?
+    public var pack: SkillPackSettings?
+    public var removedUpstreamAt: Date?
+    /// Full-content snapshot at retirement, covering modes, ignored files and large files.
+    var retirementFingerprints: [String: String]?
     public var pinned: Bool
     /// Upstream versions the user chose to skip: content hashes (older
     /// records may hold commits).
@@ -89,13 +103,29 @@ public struct Lockfile: Sendable, Hashable, Codable {
                 harnesses: v["harnesses"]?.strings ?? [],
                 pinned: v["pinned"]?.bool ?? false, tags: v["tags"]?.strings ?? [],
                 installedAt: v["installed_at"]?.string ?? "")
+            lock.skills[name]?.upstreamName = v["upstream_name"]?.string
+            lock.skills[name]?.pluginSourceHash = v["plugin_source_hash"]?.string
             lock.skills[name]?.installationID = v["installation_id"]?.string
+            lock.skills[name]?.variants = v["variants"]?.table?.compactMapValues(\.string)
+            lock.skills[name]?.readaptations = v["readaptations"]?.table?.compactMapValues(\.string)
             lock.skills[name]?.projectGitRoot = v["project_git_root"]?.string
+            if let records = v["project_deployments"]?.strings {
+                lock.skills[name]?.projectDeployments = records.compactMap(ProjectDeployment.init(record:))
+            }
             lock.skills[name]?.projectIdentity = v["project_identity"]?.string
             lock.skills[name]?.projectGitIdentity = v["project_git_identity"]?.string
             lock.skills[name]?.projectGitDirectory = v["project_git_directory"]?.string
             lock.skills[name]?.projectCopyPaths = v["project_copy_paths"]?.table?.compactMapValues(\.string)
             lock.skills[name]?.entryFolders = v["entry_folders"]?.table?.compactMapValues(\.strings)
+            if let id = v["pack_id"]?.string {
+                lock.skills[name]?.pack = SkillPackSettings(id: id, alias: v["pack_alias"]?.string,
+                    policy: v["pack_policy"]?.string.flatMap(PackPolicy.init(rawValue:)) ?? .manual,
+                    sourceFolder: v["pack_folder"]?.string)
+            }
+            if let removed = v["removed_upstream_at"]?.string.flatMap(TimeInterval.init), removed.isFinite {
+                lock.skills[name]?.removedUpstreamAt = Date(timeIntervalSince1970: removed)
+                lock.skills[name]?.retirementFingerprints = v["retirement_fingerprints"]?.table?.compactMapValues(\.string)
+            }
             lock.skills[name]?.skipped = v["skipped"]?.strings ?? []
         }
         return lock
@@ -120,7 +150,18 @@ public struct Lockfile: Sendable, Hashable, Codable {
             out += "content_hash = \(q(e.contentHash))\n"
             if let up = e.upstreamHash { out += "upstream_hash = \(q(up))\n" }
             out += "harnesses = \(list(e.harnesses))\n"
+            if let variants = e.variants {
+                let pairs = variants.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
+                out += "variants = { " + pairs.joined(separator: ", ") + " }\n"
+            }
+            if let rules = e.readaptations {
+                let pairs = rules.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
+                out += "readaptations = { " + pairs.joined(separator: ", ") + " }\n"
+            }
             if let root = e.projectGitRoot { out += "project_git_root = \(q(root))\n" }
+            if let deployments = e.projectDeployments, !deployments.isEmpty {
+                out += "project_deployments = \(list(deployments.map(\.record)))\n"
+            }
             if let identity = e.projectIdentity { out += "project_identity = \(q(identity))\n" }
             if let identity = e.projectGitIdentity { out += "project_git_identity = \(q(identity))\n" }
             if let directory = e.projectGitDirectory { out += "project_git_directory = \(q(directory))\n" }
@@ -133,6 +174,20 @@ public struct Lockfile: Sendable, Hashable, Codable {
                 out += "entry_folders = { " + pairs.joined(separator: ", ") + " }\n"
             }
             out += "pinned = \(e.pinned)\n"
+            if let upstream = e.upstreamName { out += "upstream_name = \(q(upstream))\n" }
+            if let hash = e.pluginSourceHash { out += "plugin_source_hash = \(q(hash))\n" }
+            if let pack = e.pack {
+                out += "pack_id = \(q(pack.id))\npack_policy = \(q(pack.policy.rawValue))\n"
+                if let alias = pack.alias { out += "pack_alias = \(q(alias))\n" }
+                if let folder = pack.sourceFolder { out += "pack_folder = \(q(folder))\n" }
+            }
+            if let removed = e.removedUpstreamAt {
+                out += "removed_upstream_at = \(q(String(removed.timeIntervalSince1970)))\n"
+                if let fingerprints = e.retirementFingerprints {
+                    let pairs = fingerprints.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
+                    out += "retirement_fingerprints = { " + pairs.joined(separator: ", ") + " }\n"
+                }
+            }
             if !e.skipped.isEmpty { out += "skipped = \(list(e.skipped))\n" }
             if !e.tags.isEmpty { out += "tags = \(list(e.tags))\n" }
             if let id = e.installationID { out += "installation_id = \(q(id))\n" }

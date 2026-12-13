@@ -30,8 +30,13 @@ struct ProposalBatchReview: View {
                         Text(L("理由")).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2)
                             .padding(.top, 16)
                         ProposalReasonCard(reason: first.reason)
+                        if pending && plans.count < items.count {
+                            ProgressLine(title: L("正在準備請求預覽…"), completed: plans.count, total: items.count)
+                        }
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(items) { item in itemCard(item) }
+                            ReviewPages(items: items, limit: 5) { page in
+                                ForEach(page) { item in itemCard(item) }
+                            }
                         }
                         .padding(.top, 10)
                     }

@@ -10,6 +10,7 @@ extension Operations {
     }
 
     private func recordShortcutRepair(_ original: Plan, name: String, harness: String, on: Bool) -> Plan {
+        if case .scope = original.op { return original }
         guard case .patchLock(let base, let next, _)? = original.steps.dropLast().last,
               let before = base.skills[name], let after = next.skills[name],
               before.harnesses.contains(harness) == after.harnesses.contains(harness) else { return original }
@@ -52,10 +53,21 @@ extension Operations {
             Plan(title: title, op: .toggle(name: name, harness: harness, on: on), actor: actor, preview: [], steps: [], blocker: why)
         }
         guard var entry = lock.skills[name] else { return blocked(L("「\(name)」尚未納入 Tackroom 管理。")) }
+        if on, entry.removedUpstreamAt != nil { return blocked(L("請先將已下架的 skill 保留為本機副本。")) }
         guard let agent, agent.writeDir != nil else { return blocked(L("這個 agent 目前唯讀。")) }
-        let target = store.location(of: name, entry: entry)
+        let target = store.location(of: name, entry: entry, harness: harness)
         var steps: [Step] = []
         var preview: [PreviewLine] = []
+        var operation = JournalOp.toggle(name: name, harness: harness, on: on)
+        if on, let deployments = entry.projectDeployments, deployments.contains(where: { $0.harness == harness }) {
+            let prior = entry
+            let remaining = deployments.filter { $0.harness != harness }
+            entry.projectDeployments = remaining.isEmpty ? nil : remaining
+            do {
+                try retargetProjectDeployments(name: name, from: prior, to: &entry, steps: &steps, preview: &preview)
+                operation = .scope(names: [name])
+            } catch { return blocked(error.localizedDescription) }
+        }
         let paths = entryPaths(agent, name: name, entry: entry)
         guard !paths.isEmpty else { return blocked(L("找不到有效的 agent 入口。")) }
         // 舊版可能在原入口旁多建了一個以名稱命名的捷徑；重新開啟只需要原入口。
@@ -124,7 +136,7 @@ extension Operations {
         }
         lock.skills[name] = entry
         steps += [.patchLock(base: original, new: lock), .commit(title)]
-        return Plan(title: title, op: .toggle(name: name, harness: harness, on: on), actor: actor,
+        return Plan(title: title, op: operation, actor: actor,
                     preview: preview, steps: steps, blocker: nil)
     }
 
@@ -276,7 +288,9 @@ extension Operations {
         let blocker: String? = strict && !skipped.isEmpty ? L("無法完整恢復：") + skipped[0]
             : done.isEmpty && repaired.isEmpty ? (skipped.first ?? L("沒有需要切換的開關。")) : nil
         // Only entries put back: kept in History, nothing to undo.
-        let op: JournalOp = .toggleMany(changes: done, tidied: tidied.isEmpty ? nil : tidied)
+        let op: JournalOp = steps.contains(where: { if case .projectScope = $0 { return true }; return false })
+            ? .scope(names: Set(done.map(\.name)).sorted())
+            : .toggleMany(changes: done, tidied: tidied.isEmpty ? nil : tidied)
         return Plan(title: title, op: op, actor: actor, preview: preview, steps: steps, blocker: blocker)
     }
 }

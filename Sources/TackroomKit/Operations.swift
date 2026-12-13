@@ -5,6 +5,9 @@ public struct Operations: Sendable {
     public var store: Store
     public var adapters: [HarnessAdapter]
     public var actor: String
+    /// Only update flows in the app can run the user's saved adaptation rules.
+    public var permitsReadaptation = false
+    public var variantMergeAssistant: SkillAssistant?
     let home: URL
     let mcp: MCPEditor
     var projectList: ProjectList {
@@ -92,7 +95,7 @@ public struct Operations: Sendable {
     /// 舊版沒有保存入口名稱；仍啟用的捷徑可從實際目的地辨認。
     func entryPaths(_ adapter: HarnessAdapter, name: String, entry: LockEntry, discoverExisting: Bool = true) -> [String] {
         guard let root = writeDir(adapter) else { return [] }
-        let target = store.location(of: name, entry: entry)
+        let target = store.location(of: name, entry: entry, harness: adapter.id)
         let folders: [String]
         if let saved = entry.entryFolders?[adapter.id] {
             guard saved.allSatisfy({ relativeEntry(root + "/" + $0, root: root) == $0 }) else { return [] }

@@ -99,10 +99,8 @@ extension AppModel {
     func adoptBlock(_ group: SkillGroup, in item: SidebarItem = .global) -> String? {
         if item.isProject { return L("收編只適用於全域 skill。") }
         if isManaged(group.name) { return L("已由 Tackroom 管理") }
-        if group.isHarnessOwned {
-            return group.placements.contains { ClaudePlugins.isPluginRoot($0.root) }
-                ? L("隨 Claude Code 外掛附帶，由 Claude Code 管理；要停用請在 Claude Code 裡關掉這個外掛。") : L("隨 agent 附帶")
-        }
+        if group.plugin != nil { return L("外掛更新會替換原件。建立獨立副本後即可自行修改。") }
+        if group.isHarnessOwned { return L("隨 agent 附帶") }
         if !SkillName.isSafe(group.name) { return SkillName.problem }
         let usable = group.placements.contains { p in
             guard p.scope == .global, !p.isHarnessOwned, !p.copy.isBrokenLink,
@@ -112,6 +110,10 @@ extension AppModel {
         if usable { return nil }
         if group.placements.contains(where: { $0.scope == .project }) {
             return L("這份 skill 放在專案資料夾裡，跟著專案一起保管與分享；Tackroom 目前只把全域的 skill 納入管理。")
+        }
+        if group.placements.contains(where: { $0.copy.isBrokenLink }) { return L("連結失效") }
+        if group.placements.contains(where: { adapter($0.harnessID)?.writeDir != nil }) {
+            return L("此副本不在可納管的個人技能資料夾中。")
         }
         let names = Set(group.placements.compactMap { adapter($0.harnessID)?.name }).sorted().joined(separator: L("、"))
         return L("僅存在於 \(names) 的資料夾；這些 agent 目前為唯讀，Tackroom 不會修改。")
@@ -179,6 +181,7 @@ extension AppModel {
     private func saveTagEdit<T>(_ change: (inout TagBook) throws -> T) throws -> T {
         var book = tagBook
         let result = try change(&book)
+        progress.saved()
         withAnimation(Theme.reduceMotion ? nil : Theme.spring) { tagBook = book }
         return result
     }

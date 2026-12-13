@@ -5,8 +5,11 @@ Install and updates let a user preview a local folder, `.zip`, or GitHub skill w
 ## Sub-features
 
 - `install-sheet` opens the install modal prefilled with a local folder or GitHub target and computes risk notes.
+- `github-preview` accepts a repository, tree or SKILL.md link. It displays fetch status, errors, risk checks and a preview before enabling installation.
+- `operation-progress` shows running operations, known counts or an indeterminate bar, and completion of quick saves.
+- `bulk-install` separates selection, risk findings, plugin matches and the final plan. Paging and filtering leave other selections intact. The app recognizes the same source, ref and member path. It keeps an unrelated skill with a matching name by assigning a unique name to the incoming copy.
 - `install-spotlight` highlights newly installed skills after confirmation.
-- `app-updates` shows the installed app version, manual update check and daily check preference.
+- `app-updates` shows the installed app version, manual update check and daily check preference. Daily checks are off by default. Changing this preference leaves skill pack updates unchanged.
 - `updates-offline` compares a fresh GitHub install with its cached upstream version.
 - `updates-cli` checks upstream status for managed skills (`tackroom updates --json`).
 - `updates-ui` opens the `更新` view showing pending upstream updates or the empty state.
@@ -16,6 +19,8 @@ Install and updates let a user preview a local folder, `.zip`, or GitHub skill w
 
 - Press `⌘N` or drag a folder/`.zip` onto `TackroomApp` to open the install sheet.
 - Choose `Tackroom → 檢查更新…` or use the same button in Settings to check the app itself.
+- Paste a GitHub link and press Return or click Fetch. Review skills, risk notes and the plan, then click Install. Back lets you change the source. When blocked, read the message above the buttons.
+- Rescan, preview a change or apply a reviewed plan to see progress. A short background operation can finish before the bar appears.
 - Select `更新` in the sidebar or press `⌘⇧U` to check upstream updates.
 - Click `全部更新…` in `待審` when at least two updates are pending.
 - Run `tackroom updates --no-fetch` to compare against the cached upstream version.
@@ -30,6 +35,11 @@ Preconditions:
 - **Check the packaged app.** After building the bundle and seeding the verification home, run `./scripts/verify-tackroom.sh app-updates "$TACKROOM_VERIFY_DIR/artifacts/app-updates.png"`. Confirm the version, button and disabled daily schedule. Normal isolated launches skip Sparkle. Use a disposable app with a dedicated bundle ID, isolated home and local test feed for install tests. A changed feed must fail signature verification. A valid newer version must show release notes, install after confirmation, relaunch and report the new version. Check again for the up-to-date result.
 - **Open install sheet for local fixture.** Launch `TackroomApp` with `-showInstall`. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/install-sheet.png" -- -showInstall "$TACKROOM_VERIFY_DIR/fixtures/installable-skill" -snapshotWindow sheet -welcomeSeen YES -appearance light`. Check the risk result and preview for `installable-skill`. In the isolated app, change the selected agents and switch projects rapidly. Confirm that only the latest selection can be installed and that clearing all agents disables installation.
 - **Choose between same-name skills.** Open the sheet with `-showInstall "$TACKROOM_VERIFY_DIR/fixtures/duplicates" -snapshotWindow sheet -welcomeSeen YES`. Both copies start unchecked. Only `beta/demo` has a script warning. Selecting either copy deselects the other.
+- **Review a large pack.** On a fresh seed run `./scripts/verify-tackroom.sh seed-bulk`. Adopt `alpha-skill` using `-proposeAdopt alpha-skill -autoConfirm 0.2`, then install the baseline pack using `-proposePack "$TACKROOM_VERIFY_DIR/fixtures/pack" -autoConfirm 0.2`. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/bulk.png" -- -welcomeSeen YES -showInstall "$TACKROOM_VERIFY_DIR/fixtures/bulk" -snapshotWindow sheet`. Expect 60 selected, 2 namespaced copies, 15 skills with high-risk findings and 42 plugin matches across Claude Code and Codex. Confirm the plugin list distinguishes Claude Code names from possible duplicate loading in Codex.
+- **Check the installation.** In the isolated window, page to items 6–10, check the risk and plugin pages, then preview the changes. After confirming, verify 63 managed skills with `./scripts/verify-tackroom.sh inspect`. The original `alpha-skill` and `pack-one` must be intact. The new copies have the prefix `bulk-`. Reopen the same source and check that the original names resolve to the existing members without another install.
+- **Check an incomplete link.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/invalid.png" -- -welcomeSeen YES -showInstall https://github.com/org/ -snapshotWindow sheet`. Confirm the address guidance above the buttons.
+- **Check a GitHub folder online.** With network access, run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/github.png" -- -welcomeSeen YES -showInstall https://github.com/anthropics/skills/tree/main/skills/pdf -snapshotWindow sheet -snapshotDelay 12`. Check that only the selected skill appears. A slow connection may still show Fetching. Check `./scripts/verify-tackroom.sh inspect` for the unchanged store.
+- **Check scan progress.** Run `./scripts/verify-tackroom.sh snapshot-scan "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/scan.png"`. The running scan shows a count while waiting for the fixture queue. Reopen with a normal snapshot and confirm the bar clears.
 - **Check CLI updates.** Run `updates` in isolated mode. Run `./scripts/verify-tackroom.sh cli -- updates --json`. Exit code `0` and stdout outputs `[]` when no managed GitHub skills exist.
 - **Render Updates view.** Open the updates tab in `TackroomApp`. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/updates.png" -- -selectUpdates 1 -appearance light`. `sips` reports valid PNG dimensions.
 - **Capture the batch review.** Run `./scripts/verify-tackroom.sh seed-updates` in a freshly seeded verification home. The four local Git updates cover a direct update, a medium-risk update, a high-risk update, and an update with local edits. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/install-and-updates/update-batch.png" -- -selectUpdates 1 -showUpdateBatch YES -snapshotDelay 18`. Verify the bottom-right overlay has two checked items, the medium-risk reason, and two rows under `需逐一審閱`, including `batch-edited` with `本機已修改`.
@@ -49,4 +59,4 @@ Preconditions:
 - Batch confirmation rechecks each selected update before applying it. If the links to a global skill change during review, that skill stays pending. Updates that succeed stay available to restore together from the toast or Activity.
 - `InstallSheet` uses an attached sheet. Pass `-snapshotWindow sheet` to capture the sheet itself.
 - The recording command requires a displayed macOS window and a new output directory.
-- GitHub install and fetching new upstream versions require network access; use `$TACKROOM_VERIFY_DIR/fixtures/installable-skill` for deterministic offline verification.
+- GitHub installation and update checks need network access. Use `$TACKROOM_VERIFY_DIR/fixtures/installable-skill` for deterministic offline verification.

@@ -71,7 +71,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>SUPublicEDKey</key><string>McRrAhZ8wbyqoctXPanxitjwz9RTBvG1YEea4VxIOwM=</string>
   <key>SURequireSignedFeed</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
-  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUEnableAutomaticChecks</key><false/>
   <key>SUScheduledCheckInterval</key><integer>86400</integer>
   <key>SUAllowsAutomaticUpdates</key><false/>
   <key>SUEnableSystemProfiling</key><false/>

@@ -7,6 +7,7 @@ import TackroomKit
 /// serif. SKILL.md shows first; any other file in the folder is one click
 /// away above the receipt. Long files open folded.
 struct SkillDocument: View {
+    @EnvironmentObject private var model: AppModel
     let copyPath: String?
     /// The skill folder (resolved), or nil for a single-file skill.
     let folder: String?
@@ -139,12 +140,12 @@ struct SkillDocument: View {
         }
         .task(id: (folder ?? "") + "|" + (entryFile ?? "")) {
             let (folder, entry) = (folder, entryFile)
-            let list = await Task.detached(priority: .userInitiated) { Self.files(in: folder, entry: entry) }.value
+            let list = await model.tracked(L("正在讀取技能內容…"), priority: .utility) { Self.files(in: folder, entry: entry) }.value
             if !Task.isCancelled { files = list }
         }
         .task(id: current ?? "") {
             let path = current
-            let doc = await Task.detached(priority: .userInitiated) { path.map(Self.load) ?? .missing }.value
+            let doc = await model.tracked(L("正在讀取技能內容…"), priority: .utility) { path.map(Self.load) ?? .missing }.value
             guard !Task.isCancelled else { return }
             withAnimation(loaded == nil ? nil : .easeOut(duration: 0.15)) { loaded = (path, doc) }
         }

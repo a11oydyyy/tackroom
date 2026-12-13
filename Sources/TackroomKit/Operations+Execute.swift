@@ -45,7 +45,7 @@ extension Operations {
                     let bound = plan.isInstall || plan.steps.contains(where: \.publishesUpdate) ? try stageInstallInputs(plan) : plan
                     let pending = Pending(plan: bound, done: 0)
                     if !mcpLaunches.isEmpty {
-                        try preflight(pending, resuming: false, mcpLaunches: mcpLaunches)
+                        try preflight(pending, resuming: false, plugins: PluginLocations(home: home, resolvingInstallations: true), mcpLaunches: mcpLaunches)
                         let references = pending.plan.steps.flatMap { step -> [MCPSecretReference] in
                             if case .verifyMCPSecrets(let references) = step { return references }
                             return []
@@ -104,26 +104,30 @@ extension Operations {
     }
 
     func run(_ start: Pending, resuming: Bool) throws {
-        try preflight(start, resuming: resuming)
+        let plugins = PluginLocations(home: home, resolvingInstallations: true)
+        try preflight(start, resuming: resuming, plugins: plugins)
         var pending = start
+        WorkProgress.report(pending.done, of: pending.plan.steps.count)
         // 審閱後過期的更新可直接重試，只有開始寫入才需要中斷復原紀錄。
         verification: while pending.done < pending.plan.steps.count {
             switch pending.plan.steps[pending.done] {
             case .verifyLocal, .verifyHash, .verifyUpdateSource, .verifyEntry, .verifyProjectRoot, .verifyInstallation,
                  .verifyRemovedInstallation, .verifyRemovalFingerprint, .verifyText, .verifyMCPSecrets,
                  .verifyNotLink, .verifyUnchanged:
-                try perform(pending.plan.steps[pending.done], plan: pending.plan, at: pending.done, replay: false)
+                try perform(pending.plan.steps[pending.done], plan: pending.plan, at: pending.done, plugins: plugins, replay: false)
                 pending.done += 1
+                WorkProgress.report(pending.done, of: pending.plan.steps.count)
             default: break verification
             }
         }
         try store.ensureExists()
         try save(pending)
         while pending.done < pending.plan.steps.count {
-            try perform(pending.plan.steps[pending.done], plan: pending.plan, at: pending.done,
+            try perform(pending.plan.steps[pending.done], plan: pending.plan, at: pending.done, plugins: plugins,
                         replay: resuming && pending.done == start.done)
             pending.done += 1
             try save(pending)
+            WorkProgress.report(pending.done, of: pending.plan.steps.count)
         }
         if let token = pending.plan.approvalToken {
             try Data().write(to: completionURL(token), options: .atomic)
@@ -135,7 +139,7 @@ extension Operations {
         try FileManager.default.removeItem(at: pendingURL)
     }
 
-    private func preflight(_ start: Pending, resuming: Bool, mcpLaunches: [String: MCPLaunch] = [:]) throws {
+    private func preflight(_ start: Pending, resuming: Bool, plugins: PluginLocations, mcpLaunches: [String: MCPLaunch] = [:]) throws {
         // 批次中的後續步驟依賴前面預計寫入的版本，先在記憶體裡驗完整批。
         guard (0...start.plan.steps.count).contains(start.done) else {
             throw TackroomError.invalid(L("未完成的操作紀錄無法讀取。"))
@@ -145,6 +149,11 @@ extension Operations {
             try ProjectInstallationLocation.checkTarget(path, under: root)
         }
         var projected = store.readLock()
+        if !resuming, let expected = start.plan.packAuthorization {
+            let index = SkillPack.indexed(in: projected)
+            guard let first = expected.keys.first, let pack = index[first], Set(pack.members) == Set(expected.keys),
+                  expected.allSatisfy({ projected.skills[$0.key] == $0.value }) else { throw FoundSkill.changed }
+        }
         var projects: [Project: Lockfile] = [:]
         if !resuming, case .mcpUndo(let original, let changes) = start.plan.op,
            try !Activity.mcpUndoTransactions(of: original, store: store).isDisjoint(with: changes.map(\.transaction)) {
@@ -154,9 +163,10 @@ extension Operations {
         var scheduledStaging = Set<String>()
         let installing = start.plan.isInstall
         if resuming { try verifyCompletedSteps(start, lock: projected) }
+        try verifyScopeSwitches(start, resuming: resuming)
         for index in start.done..<start.plan.steps.count {
             let step = start.plan.steps[index]
-            try checkEntryParent(step)
+            try checkEntryParent(step, plugins: plugins)
             if installing, case .patchLock(let base, let next, let project) = step {
                 for (name, entry) in next.skills where base.skills[name] == nil && (!entry.harnesses.isEmpty || project != nil) {
                     if let problem = installTargetProblem(entry.harnesses, inProject: project != nil) {
@@ -165,6 +175,9 @@ extension Operations {
                 }
             }
             switch step {
+            case .projectScope(let change):
+                let preparingSource = start.plan.steps[start.done..<index].contains { $0.writtenPaths.contains(change.source) }
+                try verifyProjectScope(change, replay: resuming && index == start.done, preparingSource: preparingSource)
             case .applyMCP(let change):
                 try mcp.check(change, replay: resuming && index == start.done)
                 try mcp.verifyDefinition(change, supplied: mcpLaunches)
@@ -220,6 +233,8 @@ extension Operations {
         if let notice = start.legacyUpdateNotice { throw TackroomError.conflict(notice) }
         for step in start.plan.steps.prefix(start.done) {
             switch step {
+            case .projectScope(let change):
+                try verifyProjectScope(change, completed: true)
             case .applyMCP(let change):
                 try mcp.check(change, replay: false, complete: true)
                 try mcp.verifyDefinition(change)
@@ -272,6 +287,13 @@ extension Operations {
         }
     }
 
+    func verifyEntry(_ path: String, expected: String?) throws {
+        guard let expected else { return try requireVacant(path) }
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == expected else {
+            throw TackroomError.conflict(L("入口已變更：\(short(path))"))
+        }
+    }
+
     private func verifyRegisteredProject(_ plan: Plan) throws {
         guard plan.requiresRegisteredProject == true else { return }
         guard let project = plan.accessProject, let binding = plan.projectBinding else {
@@ -315,7 +337,7 @@ extension Operations {
     }
 
     /// 在同一磁碟準備完整副本，發布時由檔案系統保證不會取代其他程序剛建立的目錄。
-    private func installDirectory(from: String, to: String, replay: Bool, reviewed: String? = nil, previous: String? = nil, forInstall: Bool = false) throws {
+    func installDirectory(from: String, to: String, replay: Bool, reviewed: String? = nil, previous: String? = nil, forInstall: Bool = false) throws {
         let fm = FileManager.default
         if let previous {
             let current = try Scanner.removalFingerprint(at: to)
@@ -340,7 +362,30 @@ extension Operations {
     }
 
     /// 預覽後，分類資料夾可能已換成通往別處的捷徑。
-    private func checkEntryParent(_ step: Step) throws {
+    private func checkEntryParent(_ step: Step, plugins: PluginLocations) throws {
+        // A custom write directory or its parent may now point into a plugin.
+        // Check again immediately before the write, including replay.
+        var writes = step.writtenPaths
+        switch step {
+        case .trashReviewed(let name, _, _), .stageForCaseRename(let name, _, _, _):
+            writes.append(store.skillDir(name).path)
+        case .createFromGit(_, let relative), .restoreFromGit(_, let relative):
+            writes = [store.root.appendingPathComponent(relative).path]
+        default: break
+        }
+        if !writes.isEmpty {
+            for path in writes {
+                if path.hasPrefix(store.root.path + "/") {
+                    try ProjectInstallationLocation.checkTarget(path, under: store.root.path)
+                }
+                let url = URL(fileURLWithPath: path)
+                let parent = Paths.resolveAllowingMissing(url.deletingLastPathComponent()).path
+                let resolved = Paths.resolveAllowingMissing(url).path
+                if plugins.contains(path) || plugins.contains(parent) || plugins.contains(resolved) || plugins.linkedHeaderOwner(in: resolved) != nil {
+                    throw TackroomError.conflict(L("此外掛的檔案由 agent 管理，請建立獨立副本。"))
+                }
+            }
+        }
         let path: String
         switch step {
         case .verifyEntry(let at, _), .unlinkMatching(let at, _), .link(let at, _),
@@ -355,9 +400,9 @@ extension Operations {
         }
     }
 
-    private func perform(_ step: Step, plan: Plan, at index: Int, replay: Bool) throws {
+    private func perform(_ step: Step, plan: Plan, at index: Int, plugins: PluginLocations, replay: Bool) throws {
         let fm = FileManager.default
-        try checkEntryParent(step)
+        try checkEntryParent(step, plugins: plugins)
         if let targets = plan.projectUpdateTargets {
             var paths = step.writtenPaths
             if case .createCopy(let from, _) = step { paths.append(from) }
@@ -367,6 +412,8 @@ extension Operations {
         }
         try verifyPlanProjectLocation(plan)
         switch step {
+        case .projectScope(let change):
+            try applyProjectScope(change, replay: replay)
         case .verifyMCPSecrets(let references):
             for reference in references { _ = try mcp.verify(reference) }
         case .applyMCP(let change):
@@ -389,11 +436,7 @@ extension Operations {
         case .verifyProjectRoot:
             break  // Verified together with the project folder before every step.
         case .verifyEntry(let path, let expected):
-            if let expected {
-                guard (try? fm.destinationOfSymbolicLink(atPath: path)) == expected else {
-                    throw TackroomError.conflict(L("入口已變更：\(short(path))"))
-                }
-            } else { try requireVacant(path) }
+            try verifyEntry(path, expected: expected)
         case .unlinkMatching(let path, let expected):
             if replay, !fm.fileExists(atPath: path), !isSymlink(path) { return }
             guard (try? fm.destinationOfSymbolicLink(atPath: path)) == expected else {

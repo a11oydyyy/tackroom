@@ -26,9 +26,11 @@ struct DiffReceipt: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 2)
             ReceiptRule(double: true)
-            ForEach(Array(changes.enumerated()), id: \.element.id) { i, change in
-                if i > 0 { ReceiptRule() }
-                DiffReceiptFile(change: change)
+            ReviewPages(items: changes, limit: 4) { page in
+                ForEach(Array(page.enumerated()), id: \.element.id) { i, change in
+                    if i > 0 { ReceiptRule() }
+                    DiffReceiptFile(change: change)
+                }
             }
             if changes.isEmpty, let empty {
                 Text(empty).font(Typeface.aux).foregroundStyle(Theme.ink2)

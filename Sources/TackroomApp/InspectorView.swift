@@ -193,7 +193,7 @@ struct SkillDetail: View {
             // Checked again after every scan, so a file added or changed meanwhile shows up.
             .task(id: "\(model.shownCopy(of: group)?.entryPath ?? "")|\(model.shownCopy(of: group)?.contentHash ?? "")|\(model.lastScan?.timeIntervalSince1970 ?? 0)") {
                 guard let copy = model.shownCopy(of: group) else { health = []; return }
-                let result = await Task.detached(priority: .utility) { SkillHealth.check(copy) }.value
+                let result = await model.tracked(L("正在檢查技能…"), priority: .utility) { SkillHealth.check(copy) }.value
                 if !Task.isCancelled { health = result }
             }
             .task(id: input) {
@@ -354,7 +354,15 @@ struct SkillDetail: View {
 
     @ViewBuilder
     private func settledPart(_ group: SkillGroup, entry: LockEntry?, copy: SkillCopy?, scrollTo: @escaping (String) -> Void) -> some View {
-            agentRow(group).id("agents").padding(.top, 18)
+            if let removed = entry?.removedUpstreamAt {
+                Label(L("上游已移除，預計於 \(removed.addingTimeInterval(14 * 86400).formatted(date: .abbreviated, time: .omitted)) 清理"), systemImage: "clock")
+                Button(L("保留為本機副本")) { model.propose { $0.planKeepLocal(group.name) } }
+            } else if let plugin = group.plugin {
+                PluginSkillActions(group: group, plugin: plugin).id("agents").padding(.top, 18)
+            } else {
+                agentRow(group).id("agents").padding(.top, 18)
+                VariantControls(group: group)
+            }
 
             let scripts = copy?.resolvedPath.map(model.scriptCount) ?? 0
             SkillDocument(copyPath: copy?.entryPath, folder: copy?.isFlatFile == true ? nil : copy?.resolvedPath,
@@ -545,7 +553,7 @@ struct SkillDetail: View {
                                   why: L("這是符號連結（symlink），但其目標位置不存在。移除的只是這個捷徑，之後可在紀錄裡恢復。"), dismiss: quiet))
             case .unused:
                 let entry = model.lock.skills[group.name]
-                let changes = (entry?.harnesses ?? []).map { ToggleChange(name: group.name, harness: $0, on: false) }
+                let changes = (entry?.harnesses ?? []).filter { model.agentVisibility[$0] != false }.map { ToggleChange(name: group.name, harness: $0, on: false) }
                 let advice = entry == nil ? L("納入管理後可一次關閉，日後隨時重新開啟。") : L("可對所有 agent 關閉，日後隨時重新開啟。")
                 out.append(Notice(head: L("最近 30 天未使用"),
                                   neutral: true,
@@ -621,12 +629,51 @@ struct SkillDetail: View {
             } trailing: {
                 onCount(on)
             }
+            if case .project(let id) = item, let project = model.project(id), group.projectOwner == nil,
+               let entry = model.lock.skills[group.name] {
+                projectModes(group.name, entry: entry, project: project, adapters: adapters)
+            } else if group.projectOwner != nil {
+                Text(L("這是專案獨立副本，請在專案資料夾中管理。")).font(Typeface.aux).foregroundStyle(Theme.ink2)
+            } else if model.adoptBlock(group, in: item) == nil {
+                HStack {
+                    Text(L("納入管理後才能在這裡開關")).foregroundStyle(Theme.ink2)
+                    Button(L("納入 Tackroom 管理…")) { model.propose { $0.planAdopt(group) } }
+                        .buttonStyle(.link).disabled(model.isWriting)
+                }.font(Typeface.aux)
+            } else if item.isProject && group.managementEntry == nil && !group.isHarnessOwned {
+                Text(L("專案副本由專案管理。要切換啟用範圍，請先納管全域技能。")).font(Typeface.aux).foregroundStyle(Theme.ink2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func projectModes(_ name: String, entry: LockEntry, project: Project, adapters: [HarnessAdapter]) -> some View {
+        let inherited = adapters.filter { entry.harnesses.contains($0.id) }.map(\.shortName)
+        if !inherited.isEmpty {
+            Text(L("繼承全域：\(inherited.joined(separator: L("、")))"))
+                .font(Typeface.aux).foregroundStyle(Theme.ink2)
+                .hint(L("點選 agent 可改為僅在指定專案開啟。"))
+        }
+        let deployments = entry.projectDeployments?.filter { $0.projectID == project.id } ?? []
+        ForEach(deployments, id: \.harness) { deployment in
+            if let agent = adapters.first(where: { $0.id == deployment.harness }) {
+                Toggle(L("\(agent.shortName) · 排除 Git 追蹤"), isOn: Binding(
+                    get: { deployment.excludeFromGit },
+                    set: { excluded in
+                        let change = ToggleChange(name: name, harness: agent.id, on: true)
+                        model.propose { $0.planProjectToggle([change], project: project, excludeFromGit: excluded) }
+                    }
+                ))
+                .font(Typeface.aux).toggleStyle(.switch).controlSize(.mini)
+                .disabled(model.isWriting)
+                .hint(L("開啟時使用捷徑，關閉時改為可提交的獨立副本。"))
+            }
         }
     }
 
     private func switchIcon(_ group: SkillGroup, _ sw: AgentSwitch, keep: @escaping () -> Void) -> some View {
         AgentSwitchIcon(adapter: sw.adapter, isOn: sw.isOn, via: sw.via != nil, warning: sw.warning,
-                        fixed: sw.locked || sw.readOnly, lockMark: sw.adapter.writeDir == nil, hint: sw.detail,
+                        fixed: sw.locked || sw.readOnly, lockMark: sw.readOnly, hint: sw.detail,
                         shake: shaking == group.name + sw.id ? shakeCount : 0, busy: model.isWriting) {
             keep()
             tap(group, sw)
@@ -729,7 +776,7 @@ struct SkillDetail: View {
 
         /// The folded agents Tackroom only shows, as a second line of the chip's hint.
         private func readOnlyLine(_ folded: [AgentSwitch]) -> String {
-            let n = folded.filter { $0.adapter.writeDir == nil }.count
+            let n = folded.filter { $0.readOnly }.count
             return n == 0 ? "" : "\n" + L("其中 \(n) 個 agent 目前僅能檢視")
         }
 
@@ -774,23 +821,44 @@ struct SkillDetail: View {
         let key = group.name + sw.id
         if sw.locked {
             shaking = key
-            shakeReason = sw.readOnly ? L("\(sw.adapter.name) 唯讀") : L("請先納入管理")
+            shakeReason = sw.readOnly ? L("\(sw.adapter.name) 唯讀") : group.projectOwner != nil
+                ? L("這是專案獨立副本，請在專案資料夾中管理。") : L("請先納入管理")
             withAnimation(.easeInOut(duration: 0.36)) { shakeCount += 1 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                 if shaking == key { shaking = nil; shakeReason = nil }
             }
         } else if !model.isWriting {
-            model.toggle(group.name, harness: sw.id, on: !sw.isOn, in: item)
+            model.toggle(group.name, harness: sw.id, on: !sw.isOn, in: item, replacingSharedOwner: sw.via != nil)
         }
     }
 
     private func agentSwitch(_ group: SkillGroup, adapter: HarnessAdapter) -> AgentSwitch {
         let projectScope = item.isProject
-        let managed = group.managementEntry != nil
         let placements = group.placements.filter { $0.harnessID == adapter.id }
         let active = placements.first { $0.state.isActive }
-        let readOnly = projectScope || group.projectOwner != nil || adapter.writeDir == nil
-        let usesGlobalSwitch = managed && !readOnly
+        if case .project(let id) = item, group.projectOwner == nil, !group.isHarnessOwned,
+           let entry = model.lock.skills[group.name] {
+            let projectEntries = entry.projectDeployments?.filter { $0.projectID == id } ?? []
+            let own = projectEntries.first { $0.harness == adapter.id }
+            let inherited = entry.harnesses.contains(adapter.id)
+            let via = projectEntries.first { record in
+                record.harness != adapter.id && placements.contains(where: record.matches)
+            }.flatMap { model.adapter($0.harness) }
+            let readOnly = adapter.projectWriteDir == nil || entry.removedUpstreamAt != nil
+            let state = own != nil ? L("專案") : via.map { L("經由 \($0.name) 讀取") } ?? (inherited ? L("繼承全域") : L("未開啟"))
+            let shared = via != nil && via?.projectWriteDir == adapter.projectWriteDir
+            let action = readOnly ? L("唯讀") : own != nil ? L("點一下關閉")
+                : shared ? L("點一下切換共用入口的管理者") : L("點一下改為專案啟用")
+            let detail = [adapter.name, state, action, active.map { Paths.abbreviate($0.copy.entryPath) }]
+                .compactMap { $0 }.joined(separator: "\n")
+            let missing = own.map { !placements.contains(where: $0.matches) } ?? false
+            return AgentSwitch(adapter: adapter, isOn: own != nil, via: via, warning: missing,
+                               locked: readOnly, readOnly: readOnly, detail: detail)
+        }
+        let managed = group.managementEntry != nil
+        let readOnly = (projectScope ? adapter.projectWriteDir : adapter.writeDir) == nil
+        let independent = projectScope || group.projectOwner != nil
+        let usesGlobalSwitch = managed && !readOnly && !independent
         let globalSwitch: GlobalSkillSwitch? = usesGlobalSwitch ? GlobalSkillSwitch(
             configured: group.managementEntry?.harnesses.contains(adapter.id) == true,
             stored: model.storedCopies[group.name] != nil,
@@ -807,7 +875,7 @@ struct SkillDetail: View {
             }
         } : nil
         let configOff = isOn && active == nil && placements.contains { $0.state == .disabledInConfig }
-        let locked = readOnly || !managed
+        let locked = readOnly || !managed || independent
         let state = isOn ? L("已開啟") : via.map { L("經由 \($0.name) 讀取") } ?? (managed ? L("未開啟") : L("未安裝"))
         let action = locked ? nil : isOn ? L("點一下關閉") : L("點一下開啟")
         let path = active.map { (projectScope ? model.copyStatus($0) + " · " : "") + Paths.abbreviate($0.copy.entryPath) }
@@ -816,7 +884,8 @@ struct SkillDetail: View {
                       globalSwitch == .missingEntrance ? L("未掃描到全域入口，開啟可重新建立") : nil,
                       configOff ? L("已在 \(adapter.name) 自己的設定中關閉，Tackroom 不會改動設定檔") : nil,
                       readOnly ? L("唯讀") : (!managed ? L("納入管理後才能在這裡開關") : nil),
-                      adapter.writeDir == nil ? Self.readOnlyWhy : nil]
+                      independent ? L("專案副本由專案管理。要切換啟用範圍，請先納管全域技能。") : nil,
+                      readOnly ? Self.readOnlyWhy : nil]
             .compactMap { $0 }.joined(separator: "\n")
         return AgentSwitch(adapter: adapter, isOn: isOn, via: via, warning: globalSwitch == .missingEntrance || configOff,
                            locked: locked, readOnly: readOnly, detail: detail)
@@ -839,7 +908,7 @@ struct SkillDetail: View {
         // The row shows the short form (「upstream/batch-direct」), the hint the whole address.
         let shortSource = Self.compactSource(source)
         var sourceItem = LeaderItem(key: L("來源"), value: shortSource, full: shortSource == source ? nil : source)
-        if entry == nil, let url = origin?.url { sourceItem.link = (L("打開"), { NSWorkspace.shared.open(url) }) }
+        if let url = entry == nil ? origin?.url : sourceURL(entry) { sourceItem.link = (L("打開"), { NSWorkspace.shared.open(url) }) }
         let hasSource = entry != nil || origin != nil
         let context = LeaderItem(key: L("上下文"), value: model.contextCharacters(of: group).map {
             $0 == 0 ? L("僅限指定，不佔用") : L("每次對話大約 \($0.formatted()) 字元")
@@ -943,7 +1012,8 @@ struct SkillDetail: View {
     private func scopeText(_ group: SkillGroup, entry: LockEntry?) -> [String] {
         var parts: [String] = []
         if let entry {
-            parts.append(entry.source.hasPrefix("github:") ? "GitHub" : entry.linkedPath != nil ? L("自訂資料夾")
+            parts.append(entry.source.hasPrefix("plugin:") ? L("外掛的獨立副本")
+                         : entry.source.hasPrefix("github:") ? "GitHub" : entry.linkedPath != nil ? L("自訂資料夾")
                          : entry.remoteURL != nil ? "git" : L("本機建立"))
             if entry.hasLocalEdits == true { parts.append(L("含本機修改")) }
         } else if group.isHarnessOwned, model.provenance(of: group) == nil {
@@ -958,6 +1028,9 @@ struct SkillDetail: View {
 
     private func sourceLong(_ entry: LockEntry?) -> String {
         guard let entry else { return L("尚未納入 Tackroom 管理") }
+        if entry.source.hasPrefix("plugin:") {
+            return L("外掛的獨立副本") + " · " + entry.source.dropFirst(7).split(separator: "/").joined(separator: " · ")
+        }
         if entry.source.hasPrefix("github:") { return String(entry.source.dropFirst(7)) + (entry.path.map { " · " + $0 } ?? "") }
         if let linked = entry.linkedPath { return L("自訂資料夾 \(Paths.abbreviate(linked))") }
         if entry.source.hasPrefix("git:") { return "git " + String(entry.source.dropFirst(4)) + (entry.path.map { " · " + $0 } ?? "") }
@@ -966,14 +1039,11 @@ struct SkillDetail: View {
     }
 
     private func sourceURL(_ entry: LockEntry?) -> URL? {
-        guard let entry, entry.source.hasPrefix("github:") else { return nil }
-        var s = "https://github.com/" + entry.source.dropFirst(7)
-        if let path = entry.path { s += "/tree/\(entry.ref ?? "HEAD")/" + path }
-        return URL(string: s)
+        entry?.gitHubPage(folder: entry?.path)
     }
 
     private func users(of side: SkillGroup.ComparedCopy) -> String {
-        let names = model.adapters.filter { side.harnessIDs.contains($0.id) }.map(\.name)
+        let names = model.visibleAdapters.filter { side.harnessIDs.contains($0.id) }.map(\.name)
         return names.isEmpty ? Paths.abbreviate(side.copy.entryPath) : L("\(names.joined(separator: L("、"))) 用的")
     }
 
@@ -1003,7 +1073,7 @@ struct SkillDetail: View {
                 } else if drift.value(for: input) != nil {
                     Text(L("無法核對檔案：\(group.name)")).font(Typeface.aux).foregroundStyle(Theme.amber)
                 } else {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
+                    ProgressLine(title: L("正在比較檔案…")).padding(20)
                 }
             }
             .transition(Motion.rise(-8))
@@ -1029,7 +1099,7 @@ struct SkillDetail: View {
                         .padding(.top, 12)
                     }
                 } else {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
+                    ProgressLine(title: L("正在比較檔案…")).padding(20)
                 }
             }
             .task(id: input) {
@@ -1193,7 +1263,7 @@ struct AgentSwitchIcon: View {
         .disabled(busy)
         .hint(hint, wash: false)
         .accessibilityLabel(adapter.name)
-        .accessibilityValue(fixed ? (isOn ? L("開啟，唯讀") : L("關閉，唯讀")) : (isOn ? L("開啟") : L("關閉")))
+        .accessibilityValue(lockMark ? (isOn ? L("開啟，唯讀") : L("關閉，唯讀")) : (isOn ? L("開啟") : L("關閉")))
         .agentToggleTrait()
     }
 }

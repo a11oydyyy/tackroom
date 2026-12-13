@@ -56,10 +56,12 @@ public struct SkillGroup: Sendable, Hashable, Identifiable {
         public let harnessIDs: Set<String>
     }
 
+    fileprivate var variantBaseHashes: [String: String] = [:]
+
     /// The same active copies that caused the warning, in display order.
     public var differingPair: (left: ComparedCopy, right: ComparedCopy)? {
         guard issues.contains(.versionsDiffer) else { return nil }
-        return versionPair(in: placements)
+        return versionPair(in: placements, variants: variantBaseHashes)
     }
 
     /// Distinct copies on disk (one folder may be seen by several agents).
@@ -94,18 +96,22 @@ private func underlyingCopy(_ copy: SkillCopy, flat: [String: SkillCopy]) -> Ski
 
 // Compare global copies first, then each project with the global copies.
 // A shadowed entry must never become a proposed replacement or a column label.
-private func versionPair(in placements: [Placement]) -> (SkillGroup.ComparedCopy, SkillGroup.ComparedCopy)? {
+private func versionPair(in placements: [Placement], variants: [String: String]) -> (SkillGroup.ComparedCopy, SkillGroup.ComparedCopy)? {
     let active = placements.filter { $0.state.isActive && !$0.isHarnessOwned }
     guard active.count > 1 else { return nil }
     let flat = flatDocuments(in: placements)
     func pair(_ candidates: [Placement]) -> (SkillGroup.ComparedCopy, SkillGroup.ComparedCopy)? {
         guard candidates.count > 1 else { return nil }
-        let copies = candidates.compactMap { p -> (copy: SkillCopy, id: String)? in
+        let copies = candidates.compactMap { p -> (copy: SkillCopy, id: String, base: String?)? in
             let copy = underlyingCopy(p.copy, flat: flat)
             guard copy.contentHash != nil, copy.resolvedPath != nil, !copy.isBrokenLink else { return nil }
-            return (copy, p.harnessID)
+            return (copy, p.harnessID, variants[p.id])
         }
-        guard let a = copies.first, let b = copies.first(where: { $0.copy.contentHash != a.copy.contentHash }) else { return nil }
+        // Prefer comparing the generic copy itself when it is loaded.
+        let ordered = variants.isEmpty ? copies : copies.filter { $0.base == nil } + copies.filter { $0.base != nil }
+        guard let a = ordered.first, let b = ordered.first(where: {
+            ($0.base ?? $0.copy.contentHash) != (a.base ?? a.copy.contentHash) && $0.copy.contentHash != a.copy.contentHash
+        }) else { return nil }
         func side(_ copy: SkillCopy) -> SkillGroup.ComparedCopy {
             let ids = copies.compactMap { $0.copy.contentHash == copy.contentHash ? $0.id : nil }
             return .init(copy: copy, harnessIDs: Set(ids))
@@ -128,13 +134,14 @@ private func versionPair(in placements: [Placement]) -> (SkillGroup.ComparedCopy
 }
 
 public enum Overview {
-    public static func groups(from results: [HarnessResult]) -> [SkillGroup] {
-        groups(placements: results.flatMap(\.placements), harnessOrder: results.map(\.adapter.id))
+    public static func groups(from results: [HarnessResult], lock: Lockfile? = nil, store: Store? = nil) -> [SkillGroup] {
+        groups(placements: results.flatMap(\.placements), harnessOrder: results.map(\.adapter.id), lock: lock, store: store)
     }
 
     /// Groups placements by skill name. Placements may come from several scans
     /// (the global scan plus one per project).
-    public static func groups(placements all: [Placement], harnessOrder: [String]) -> [SkillGroup] {
+    public static func groups(placements all: [Placement], harnessOrder: [String],
+                              lock: Lockfile? = nil, store: Store? = nil) -> [SkillGroup] {
         let byName = Dictionary(grouping: all, by: { $0.copy.name })
         return byName.map { name, placements in
             let sorted = placements.sorted { a, b in
@@ -150,13 +157,23 @@ public enum Overview {
             for h in Set(sorted.filter { $0.state == .loadedDuplicate }.map(\.harnessID)).sorted() {
                 issues.append(.duplicate(harnessID: h))
             }
-            if versionPair(in: sorted) != nil { issues.append(.versionsDiffer) }
+            // Compare intentional adaptations as their base, while keeping
+            // the actual loaded files and agents for the comparison columns.
+            var variants: [String: String] = [:]
+            if let entry = lock?.skills[name], entry.variants?.isEmpty == false, let store {
+                for p in sorted where p.state.isActive && !p.isHarnessOwned && store.isVariant(p, entry: entry) {
+                    variants[p.id] = entry.contentHash
+                }
+            }
+            if versionPair(in: sorted, variants: variants) != nil { issues.append(.versionsDiffer) }
             if let problem = sorted.first(where: { $0.copy.problem != nil && !$0.copy.isBrokenLink })?.copy.problem {
                 issues.append(.problem(problem))
             }
             let preferred = sorted.filter { $0.state.isActive && $0.scope == .project } + sorted.filter { $0.state.isActive } + sorted
             let description = preferred.first(where: { !$0.copy.description.isEmpty })?.copy.description ?? ""
-            return SkillGroup(name: name, description: description, placements: sorted, issues: issues)
+            var group = SkillGroup(name: name, description: description, placements: sorted, issues: issues)
+            group.variantBaseHashes = variants
+            return group
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }

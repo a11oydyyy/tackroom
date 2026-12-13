@@ -79,7 +79,7 @@ public extension Operations {
 private extension Operations {
     func runUpdateBatch(_ items: [UpdateBatch.Item], checker: UpdateChecker) -> UpdateBatch.Result {
         var result = UpdateBatch.Result(batch: UUID().uuidString.lowercased())
-        for item in items where item.group != .individual {
+        WorkProgress.forEachItem(items.filter { $0.group != .individual }) { _, item in
             do {
                 var plan = item.plan
                 plan.batch = result.batch

@@ -9,15 +9,17 @@ struct FileReviewTests {
         let now = Date(), old = now.addingTimeInterval(-8 * 86_400)
         let preview = box.root.appendingPathComponent("merges/" + UUID().uuidString)
         let other = box.root.appendingPathComponent("merges/notes")
-        for folder in [preview, other] {
+        let member = box.root.appendingPathComponent("tackroom-member-" + UUID().uuidString)
+        for folder in [preview, other, member] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: folder.path)
         }
         Paths.$scopedHome.withValue(box.root) {
             #expect(TempSweep.run(caches: box.root, now: now) == 0)
-            #expect(TempSweep.run(temporary: box.root, caches: box.root, now: now) == 1)
+            #expect(TempSweep.run(temporary: box.root, caches: box.root, now: now) == 2)
         }
         #expect(!FileManager.default.fileExists(atPath: preview.path))
+        #expect(!FileManager.default.fileExists(atPath: member.path))
         #expect(FileManager.default.fileExists(atPath: other.path))
     }
 

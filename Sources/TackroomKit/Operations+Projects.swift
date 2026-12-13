@@ -21,7 +21,7 @@ extension Operations {
         return "v2-" + SHA256.hash(data: Data(relative.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func alsoReads(_ directory: String, project: Project, besides chosen: [String]) -> [String] {
+    func alsoReads(_ directory: String, project: Project, besides chosen: [String]) -> [String] {
         let target = URL(fileURLWithPath: directory).standardizedFileURL
         return adapters.filter { adapter in
             !chosen.contains(adapter.id) && adapter.projectRoots.contains {

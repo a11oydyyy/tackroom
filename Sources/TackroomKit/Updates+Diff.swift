@@ -43,7 +43,11 @@ public enum Differ {
     }
 
     public static func installRisks(at path: String) throws -> [RiskFinding] {
-        try compare([:], files(in: path), audience: .app).flatMap(\.risks)
+        try installChanges(at: path).flatMap(\.risks)
+    }
+
+    static func installChanges(at path: String) throws -> [FileChange] {
+        try compare([:], files(in: path), audience: .app)
     }
 
     // 確認頁只列檔案，不再重跑逐行比對與風險規則。

@@ -76,7 +76,7 @@ extension Operations {
     /// Runs a confirmed review, one plan at a time.
     public func delete(_ review: DeleteReview) throws {
         if let blocker = review.confirmation.blocker { throw TackroomError.conflict(blocker) }
-        for (index, plan) in review.items.enumerated() {
+        try WorkProgress.forEachItem(review.items) { index, plan in
             do { try execute(plan) } catch {
                 guard review.items.count > 1 else { throw error }
                 throw TackroomError.conflict(L("第 \(index + 1) 項「\(plan.title)」未完成：\(error.localizedDescription)"))

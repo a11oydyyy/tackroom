@@ -39,13 +39,26 @@ struct UpdateReview: View {
     @State private var showsRiskMethod = false
     @State private var wideRiskReview = false
 
+    private struct MergeRequest {
+        let id = UUID()
+        let candidate: UpdateCandidate
+        let assistant: SkillAssistant
+    }
+    @State private var requestedMerge: MergeRequest?
+    @State private var attemptedAutomatic: UpdateCandidate?
+
     private struct ReviewKey: Equatable {
         let candidate: UpdateCandidate
         let localScan: Date?
+        let requestID: UUID?
+        let assistant: SkillAssistant?
     }
 
     private var reviewKey: ReviewKey {
-        ReviewKey(candidate: update, localScan: update.basePath == nil ? model.lastScan : nil)
+        let request = requestedMerge?.candidate == update ? requestedMerge : nil
+        let choice = request?.assistant ?? model.mergeAssistant
+        return ReviewKey(candidate: update, localScan: update.basePath == nil ? model.lastScan : nil,
+                         requestID: request?.id, assistant: choice.flatMap { model.canUse($0) ? $0 : nil })
     }
 
     private var edited: Bool { update.hasLocalEdits }
@@ -68,6 +81,7 @@ struct UpdateReview: View {
                 reviewBody
             }
         }
+        .whenChanged(of: update) { requestedMerge = nil; attemptedAutomatic = nil }
         .task(id: reviewKey) {
             guard !Task.isCancelled else { return }
             let key = reviewKey
@@ -76,12 +90,18 @@ struct UpdateReview: View {
             reviewError = nil
             confirming = nil
             let u = update
-            let checker = UpdateChecker(store: model.operations.store)
-            let out = Paths.home.appendingPathComponent("Library/Caches/Tackroom/merges/\(UUID().uuidString)")
-            let loaded = await Task.detached {
-                Result { try UpdateReviewDetails(candidate: u, checker: checker, output: out) }
+            let checker = UpdateChecker(store: model.operations.store, home: model.home, adapters: model.adapters)
+            let out = model.home.appendingPathComponent("Library/Caches/Tackroom/merges/\(UUID().uuidString)")
+            // A settings edit invalidates the old preview. Never send another
+            // request for the same review while the user is editing defaults.
+            let assistant = key.requestID != nil || attemptedAutomatic != u ? key.assistant : nil
+            if key.requestID == nil { attemptedAutomatic = u }
+            let loaded = await model.tracked(L("正在讀取更新內容…")) {
+                Merger.$assistant.withValue(assistant) {
+                    Result { try UpdateReviewDetails(candidate: u, checker: checker, output: out) }
+                }
             }.value
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, key == reviewKey else {
                 try? FileManager.default.removeItem(at: out)
                 return
             }
@@ -129,22 +149,42 @@ struct UpdateReview: View {
                         note(L("無法自動合併"), L("本機與作者修改了 \(conflicts.joined(separator: L("、"))) 的同一段落。可保留本機版本，或改用新版後再手動補回修改。"))
                     }
 
+                    if let merge, merge.conflicts.contains("SKILL.md") || merge.resolvedBy != nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let choice = merge.resolvedBy {
+                                Text(L("由 \(choice.label) 合併 SKILL.md")).font(.callout)
+                            } else if reviewKey.requestID != nil {
+                                Text(L("Agent 未能產生有效的 SKILL.md，請手動檢視。")).foregroundStyle(Theme.red)
+                            }
+                            MergeAssistantControl(previous: merge.resolvedBy ?? requestedMerge?.assistant) { choice in
+                                requestedMerge = MergeRequest(candidate: update, assistant: choice)
+                            }
+                        }
+                        .padding(.top, 14)
+                    } else if !isReady, reviewKey.requestID != nil {
+                        ProgressLine(title: L("正在合併…")).padding(.top, 14)
+                    }
+
                     riskAndExplanation(findings: findings, high: high, medium: medium)
 
                     sectionLabel(unknownBase ? L("本機版本與新版的差異") : L("作者的變更"),
                                  hint: unknownBase ? L("這些差異可能來自本機修改或作者更新。SKILL.md 的說明文字同樣屬於給 AI 的指令。")
                                      : L("SKILL.md 的說明文字同樣是給 AI 的指令，也需檢視。"))
                     LazyVStack(alignment: .leading, spacing: 26) {
-                        ForEach(changes) { change in
-                            ProseDiff(change: change, left: unknownBase ? L("本機版本") : edited ? L("原本的版本") : L("目前"), right: L("新版"))
+                        ReviewPages(items: changes, limit: 4) { page in
+                            ForEach(page) { change in
+                                ProseDiff(change: change, left: unknownBase ? L("本機版本") : edited ? L("原本的版本") : L("目前"), right: L("新版"))
+                            }
                         }
                     }
                     if edited {
                         sectionLabel(update.local == .edited(whitespaceOnly: true) ? L("本機修改（僅空格或換行）") : L("本機修改"),
                                      hint: L("與安裝時的版本比較。"))
                         LazyVStack(alignment: .leading, spacing: 26) {
-                            ForEach(isReady ? details?.mine ?? [] : []) { change in
-                                ProseDiff(change: change, left: L("原本的版本"), right: L("本機版本"))
+                            ReviewPages(items: isReady ? details?.mine ?? [] : [], limit: 4) { page in
+                                ForEach(page) { change in
+                                    ProseDiff(change: change, left: L("原本的版本"), right: L("本機版本"))
+                                }
                             }
                         }
                     }
@@ -233,31 +273,33 @@ struct UpdateReview: View {
     /// What the check found, most serious first. The counts are on the slip above.
     private func riskCard(findings: [RiskFinding]) -> some View {
         VStack(spacing: 0) {
-            ForEach(Array(findings.enumerated()), id: \.offset) { i, f in
-                HStack(spacing: 12) {
-                    Text(f.severity == .high ? L("高") : f.severity == .medium ? L("注意") : L("提醒"))
-                        .font(Typeface.data(11)).fontWeight(.semibold)
-                        .foregroundStyle(color(f.severity))
-                        .frame(width: 36, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(f.text).font(.system(size: 12.5)).lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                        let why = Words.riskWhy(f.text)
-                        if !why.isEmpty {
-                            Text(why).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
+            ReviewPages(items: findings, limit: 5) { page in
+                ForEach(Array(page.enumerated()), id: \.offset) { i, f in
+                    HStack(spacing: 12) {
+                        Text(f.severity == .high ? L("高") : f.severity == .medium ? L("注意") : L("提醒"))
+                            .font(Typeface.data(11)).fontWeight(.semibold)
+                            .foregroundStyle(color(f.severity))
+                            .frame(width: 36, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(f.text).font(.system(size: 12.5)).lineLimit(3)
                                 .fixedSize(horizontal: false, vertical: true)
+                            let why = Words.riskWhy(f.text)
+                            if !why.isEmpty {
+                                Text(why).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        if let line = f.line {
+                            Text(line).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink3)
+                                .lineLimit(1).truncationMode(.tail)
+                                .frame(minWidth: 64, maxWidth: 180, alignment: .trailing)
+                                .hint(line)
                         }
                     }
-                    Spacer(minLength: 4)
-                    if let line = f.line {
-                        Text(line).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink3)
-                            .lineLimit(1).truncationMode(.tail)
-                            .frame(minWidth: 64, maxWidth: 180, alignment: .trailing)
-                            .hint(line)
-                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 42)
+                    .overlay(alignment: .top) { if i > 0 { Theme.line.frame(height: 0.5) } }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 42)
-                .overlay(alignment: .top) { if i > 0 { Theme.line.frame(height: 0.5) } }
             }
         }
         .card()
@@ -402,24 +444,38 @@ struct UpdateReview: View {
             .padding(.top, 30).padding(.bottom, 10)
     }
 
+    private var requiresVariantReview: Bool {
+        guard update.project == nil, let entry = model.lock.skills[update.name] else { return false }
+        return entry.readaptations?.isEmpty == false || (entry.variants?.isEmpty == false && model.mergeAssistant != nil)
+    }
+
     private func apply() {
+        if requiresVariantReview {
+            let candidate = update
+            model.propose { $0.planApplyUpdate(candidate) }
+            return
+        }
         let ops = model.operations
         let u = update
         Task {
-            let plan = await Task.detached { ops.planApplyUpdate(u).made(with: ops) }.value
+            let plan = await model.tracked(L("正在準備變更預覽…")) { ops.planApplyUpdate(u).made(with: ops) }.value
             model.run(plan)
         }
     }
 
     private func mergeNow(high: Bool) {
-        guard let merge else { return }
+        guard isReady, let merge else { return }
         let u = update
-        if high {
-            model.propose { $0.planMergeUpdate(u, merge: merge) }
+        if high || merge.resolvedBy != nil || requiresVariantReview {
+            model.propose { original in
+                var ops = original
+                if let choice = merge.resolvedBy { ops.variantMergeAssistant = choice }
+                return Merger.$assistant.withValue(merge.resolvedBy) { ops.planMergeUpdate(u, merge: merge) }
+            }
         } else {
             let ops = model.operations
             Task {
-                let plan = await Task.detached { ops.planMergeUpdate(u, merge: merge).made(with: ops) }.value
+                let plan = await model.tracked(L("正在合併…")) { ops.planMergeUpdate(u, merge: merge).made(with: ops) }.value
                 model.run(plan)
             }
         }

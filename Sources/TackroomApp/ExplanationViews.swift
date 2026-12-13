@@ -34,6 +34,10 @@ extension AppModel {
         let placement = group.placements.first { $0.copy.entryPath == copy.entryPath }
         let store = operations.store
         if let entry = lock.skills[group.name] {
+            if let placement, let deployed = store.deploymentSource(placement, entry: entry) { return deployed }
+            if let placement, let variant = store.linkedVariantPath(for: placement, entry: entry) {
+                return .init(path: variant, scope: placement.scope, managed: true, inStore: true)
+            }
             let stored = store.location(of: group.name, entry: entry)
             if copy.entryPath == stored || placement.map({ store.managesGlobalCopy($0, entry: entry) }) == true {
                 return .init(path: stored, scope: .global, managed: true, inStore: entry.linkedPath == nil)
@@ -53,6 +57,7 @@ extension AppModel {
         let queue = explainQueue
         do {
             let request = try queue.create(subject)
+            progress.saved()
             // On a fresh home there may have been no directory to watch yet.
             if hasScanned { startWatching() }
             let id = request.id
@@ -68,7 +73,10 @@ extension AppModel {
 
     func cancelExplanation(_ request: ExplainRequest) {
         // A reply can win the race with cancellation; show whichever state made it to disk.
-        do { try explainQueue.cancel(request.id) }
+        do {
+            try explainQueue.cancel(request.id)
+            progress.saved()
+        }
         catch {
             refreshExplanations()
             if explainRequests.contains(where: { $0.id == request.id && $0.status == .waiting }) {
@@ -204,7 +212,7 @@ struct SkillExplanation<Leading: View>: View {
             guard let source = key.source else { return }
             let store = model.operations.store
             let name = key.name
-            let hash = await Task.detached(priority: .utility) {
+            let hash = await model.tracked(L("正在讀取技能內容…"), priority: .utility) {
                 try? source.contentHash(for: name, store: store)
             }.value
             guard !Task.isCancelled, let hash else { return }

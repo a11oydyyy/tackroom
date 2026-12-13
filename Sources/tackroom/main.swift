@@ -125,9 +125,13 @@ let agentName = explicitAgent ?? ProcessInfo.processInfo.environment["TACKROOM_A
 
 func scan(forReading: Bool = false) -> [HarnessResult] {
     if let projectPath {
-        return Inventory.scan(adapters: AdapterConfig.load(),
-                              project: Project(name: (projectPath as NSString).lastPathComponent, path: projectPath),
-                              forReading: forReading)
+        var project = Project(name: (projectPath as NSString).lastPathComponent, path: projectPath)
+        if let real = Paths.realpath(projectPath),
+           let registered = ProjectList().load().first(where: { Paths.realpath($0.path) == real }) {
+            project = registered
+            project.path = projectPath
+        }
+        return Inventory.scan(adapters: AdapterConfig.load(), project: project, forReading: forReading)
     }
     return Inventory.scan(forReading: forReading)
 }
@@ -142,9 +146,15 @@ case "list":
         var out: [String: [[String: String]]] = [:]
         for r in results {
             out[r.adapter.id] = r.placements.map {
-                ["name": $0.copy.name, "entry": $0.copy.entryPath, "state": stateWord($0.state),
+                var record = ["name": $0.copy.name, "entry": $0.copy.entryPath, "state": stateWord($0.state),
                  "owner": $0.isHarnessOwned ? "agent" : "user", "scope": $0.scope.rawValue,
                  "model": $0.modelCanUse ? "yes" : "no"]
+                if let plugin = $0.plugin {
+                    record["plugin"] = plugin.id
+                    record["pluginVersion"] = plugin.version
+                    record["pluginEnabled"] = plugin.enabled.map(String.init) ?? "unknown"
+                }
+                return record
             }
         }
         printJSON(out)
@@ -161,12 +171,13 @@ case "status", "show":
     let file = command == "show" ? take("--file") : nil
     guard let name = args.first, !name.hasPrefix("--"), args.count == 1 else { usage() }
     let store = Store()
-    let global = store.readLock().skills[name]
+    let lock = store.readLock()
+    let global = lock.skills[name]
     let results = command == "show" && projectPath == nil && global != nil ? [] : scan(forReading: command == "show")
     let stored = global.map { store.location(of: name, entry: $0) }
     let receipts = ProjectReceipts(store: store, registered: ProjectList().load())
     let group: SkillGroup
-    if let scanned = Overview.groups(from: results).first(where: { $0.name == name }) {
+    if let scanned = Overview.groups(from: results, lock: lock, store: store).first(where: { $0.name == name }) {
         group = scanned
     } else {
         let empty = SkillGroup(name: name, description: "", placements: [], issues: [], stored: nil)
@@ -183,15 +194,16 @@ case "status", "show":
     }
     let owner = receipts.owner(of: group, at: projectPath)
     let projectScope = projectPath != nil && (group.hasProjectCopy || owner != nil)
-    let entry = projectScope ? owner?.entry : global
-    let storedPath = owner.map { store.projectSnapshot($0.project, name).path } ?? (projectScope ? nil : stored)
+    let placements = group.placements.filter { $0.scope == (projectScope ? .project : .global) }
+    let placement = placements.first(where: { $0.state.isActive }) ?? placements.first
+    let deployed = global.flatMap { record in placement.flatMap { store.deploymentSource($0, entry: record) } }
+    let entry = projectScope ? (owner?.entry ?? (deployed == nil ? nil : global)) : global
+    let storedPath = owner.map { store.projectSnapshot($0.project, name).path } ?? (projectScope ? deployed?.path : stored)
     if command == "show" {
-        let placements = group.placements.filter { $0.scope == (projectScope ? .project : .global) }
-        let placement = placements.first(where: { $0.state.isActive }) ?? placements.first
         guard let path = storedPath ?? placement?.copy.entryPath else { fail(L("找不到這個 skill 的檔案。")) }
         let scope: RootScope = entry != nil ? (projectScope ? .project : .global) : placement?.scope ?? .global
         do {
-            let keptIn = entry != nil && (projectScope || entry?.linkedPath == nil) ? store.root : nil
+            let keptIn = owner != nil || deployed?.inStore == true || (!projectScope && entry != nil && entry?.linkedPath == nil) ? store.root : nil
             let contents = try SkillReader.read(name: name, at: path, scope: scope, managed: entry != nil,
                                                 file: file, storeRoot: keptIn)
             if json {
@@ -214,18 +226,19 @@ case "status", "show":
     }
     func copyRow(_ p: Placement) -> [String: Any] {
         let projectOwner = receipts.owner(of: p)
-        let local = global.flatMap { store.managesGlobalCopy(p, entry: $0) ? $0 : nil }
+        let local = global.flatMap { store.managesGlobalCopy(p, entry: $0) || store.deploymentSource(p, entry: $0) != nil ? $0 : nil }
         let record = projectOwner?.entry ?? local
         return ["agent": p.harnessID, "path": p.copy.entryPath, "state": stateWord(p.state),
                 "scope": p.scope.rawValue, "managed": record != nil, "source": record?.source ?? "",
-                "managementProject": projectOwner?.project.path ?? "", "description": p.copy.description,
+                "managementProject": projectOwner?.project.path ?? (local != nil && p.scope == .project ? projectPath ?? "" : ""), "description": p.copy.description,
+                "variant": global.map { store.isVariant(p, entry: $0) } ?? false,
                 "hash": p.copy.contentHash ?? ""]
     }
     if json {
         printJSON([
             "name": name, "description": group.description, "managed": entry != nil,
             "source": entry?.source ?? "", "agents": group.activeHarnessIDs,
-            "managementProject": owner?.project.path ?? "",
+            "managementProject": owner?.project.path ?? (deployed != nil ? projectPath ?? "" : ""),
             "managementScope": projectScope ? "project" : "global",
             "globalManagement": ["managed": global != nil, "source": global?.source ?? "", "storedPath": stored ?? "",
                                  "enabledAgents": global?.harnesses ?? []] as [String: Any],

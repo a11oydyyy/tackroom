@@ -252,16 +252,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private static func capture(_ window: NSWindow, to path: String, hintID: String?) -> Bool {
-        guard let view = window.contentView?.superview ?? window.contentView else {
+        // The system settings frame can cache just its title bar on newer
+        // macOS versions. Capture the scroll document to include every row.
+        func settingsDocument(in view: NSView) -> NSView? {
+            if let scroll = view as? NSScrollView { return scroll.documentView }
+            for child in view.subviews {
+                if let document = settingsDocument(in: child) { return document }
+            }
+            return nil
+        }
+        guard let content = window.contentView else {
             NSLog("Snapshot window content unavailable")
             return false
         }
+        let settings = UserDefaults.standard.string(forKey: "snapshotWindow") == "settings"
+        let document = settings ? settingsDocument(in: content) : nil
+        let view = document ?? content.superview ?? content
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             NSLog("Snapshot bitmap unavailable")
             return false
         }
         view.cacheDisplay(in: view.bounds, to: rep)
+        if document != nil, let bitmap = NSGraphicsContext(bitmapImageRep: rep) {
+            let context = bitmap.cgContext
+            context.setBlendMode(.destinationOver)
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                context.setFillColor(NSColor.windowBackgroundColor.cgColor)
+                context.fill(CGRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh))
+            }
+        }
         if let hintID, !HoverHints.shared.compositeSnapshot(id: hintID, in: window, view: view, onto: rep) {
             NSLog("Snapshot hint anchor unavailable: %@", hintID)
             return false

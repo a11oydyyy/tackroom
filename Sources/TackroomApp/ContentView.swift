@@ -7,6 +7,10 @@ import TackroomKit
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var dropTargeted = false
+    private var longError: Bool {
+        guard let message = model.errorMessage else { return false }
+        return message.count > 650 || message.split(whereSeparator: \.isNewline).count > 6
+    }
     @Environment(\.openWindow) private var openWindow
     @Environment(\.tackroomSettings) private var openSettings
 
@@ -58,7 +62,12 @@ struct ContentView: View {
         .ignoresSafeArea()
         .overlay { if dropTargeted { DropOverlay() } }
         // On skill pages the toast centres under the detail pane, clear of the list's filter capsule.
-        .overlay(alignment: .bottom) { ToastView().padding(.leading, toastInset) }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 0) {
+                if !model.showingInstall && !model.showingCreate && model.adaptation == nil { OperationIndicator() }
+                ToastView()
+            }.padding(.leading, toastInset)
+        }
         // ⌘K, over everything; a click outside closes it.
         .overlay(alignment: .top) {
             if model.paletteShown {
@@ -72,7 +81,7 @@ struct ContentView: View {
             }
         }
         .animation(model.paletteShown ? Theme.ease : Theme.exit, value: model.paletteShown)
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted.animation(Theme.ease)) { providers in
+        .onDrop(of: [.fileURL, .url], isTargeted: $dropTargeted.animation(Theme.ease)) { providers in
             guard let provider = providers.first,
                   !provider.hasItemConformingToTypeIdentifier(SkillRowDrag.type) else { return false }
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
@@ -122,11 +131,14 @@ struct ContentView: View {
         }
         .animation(Theme.spring, value: model.proposal.map { IdentifiedPlan(plan: $0).id })
         .animation(Theme.spring, value: model.updateBatch?.id)
-        .sheet(isPresented: Binding(get: { model.showingInstall }, set: { model.showingInstall = $0 })) {
+        .sheet(item: Binding(get: { model.adaptation }, set: { model.adaptation = $0 })) { request in
+            AdaptationSheet(request: request)
+        }
+        .sheet(isPresented: Binding(get: { model.showingInstall }, set: { model.showingInstall = $0 }), onDismiss: { model.bindingPack = nil }) {
             InstallSheet().environmentObject(model)
         }
         .sheet(isPresented: Binding(get: { model.showingCreate }, set: { model.showingCreate = $0 })) {
-            CreateSkillSheet().environmentObject(model)
+            CreateSkillSheet().environmentObject(model).overlay(alignment: .top) { OperationIndicator() }
         }
         .alert("上次的操作未完成", isPresented: Binding(get: { model.recoveryToShow != nil }, set: { _ in })) {
             if model.recoveryToShow?.blocker != nil {
@@ -141,7 +153,25 @@ struct ContentView: View {
                 Text(verbatim: plan.blocker.map { plan.title + "\n" + $0 } ?? plan.title)
             }
         }
-        .alert("無法完成", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+        .sheet(isPresented: Binding(get: { longError }, set: { if !$0 { model.errorMessage = nil } })) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(L("無法完成")).font(.headline)
+                ScrollView {
+                    let messages = (model.errorMessage ?? "").components(separatedBy: .newlines).filter { !$0.isEmpty }
+                    ReviewPages(items: messages, limit: 6) { page in
+                        ForEach(Array(page.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.callout).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }.frame(maxHeight: 280).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button(L("確定")) { model.errorMessage = nil }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(22).frame(width: 510)
+        }
+        .alert("無法完成", isPresented: Binding(get: { model.errorMessage != nil && !longError }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("確定") { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")

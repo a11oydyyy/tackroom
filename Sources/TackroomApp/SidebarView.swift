@@ -48,7 +48,7 @@ struct SidebarView: View {
                     SidebarSectionHeader(section: .projects, count: model.projects.count)
                     ForEach(model.projects.filter { shows(.project($0.id), in: .projects) }) { projectRow($0).transition(Motion.fold) }
                     if isOpen(.projects) {
-                        Button { pickingProject = true } label: {
+                        Button { relocating = nil; pickingProject = true } label: {
                             row(icon: "M8 3.5v9M3.5 8h9", title: L("登記專案…"), dim: true)
                         }
                         .buttonStyle(HoverButtonStyle())
@@ -126,12 +126,10 @@ struct SidebarView: View {
             return !folders.isEmpty
         }
         .fileImporter(isPresented: $pickingProject, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { model.addProject(url) }
-        }
-        .fileImporter(isPresented: Binding(get: { relocating != nil }, set: { if !$0 { relocating = nil } }),
-                      allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result, let id = relocating { model.relocateProject(id, to: url) }
-            relocating = nil
+            defer { relocating = nil }
+            guard case .success(let url) = result else { return }
+            if let id = relocating { model.relocateProject(id, to: url) }
+            else { model.addProject(url) }
         }
     }
 
@@ -154,7 +152,7 @@ struct SidebarView: View {
         case .overview:
             item(target, L("Skill 總覽"), glyph: .overview, tint: Theme.brand, count: model.skillCount)
         case .updates:
-            item(target, L("更新"), glyph: .updates, tint: TagStyle.accent("blue"), count: model.updates.count, hot: true,
+            item(target, L("更新"), glyph: .updates, tint: TagStyle.accent("blue"), count: model.pendingUpdateCount, hot: true,
                  playsOnRise: true)
         case .proposals:
             item(target, L("Agent 請求"), glyph: .proposals, tint: TagStyle.accent("purple"),
@@ -240,7 +238,7 @@ struct SidebarView: View {
         .controlHint(problem ?? Paths.abbreviate(project.path))
         .contextMenu {
             Button("在 Finder 顯示") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path) }
-            Button("重新指定位置…") { relocating = project.id }
+            Button("重新指定位置…") { relocating = project.id; pickingProject = true }
             Divider()
             Button("移除登記", role: .destructive) { model.removeProject(project.id) }
         }

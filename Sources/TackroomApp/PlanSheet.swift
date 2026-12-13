@@ -9,7 +9,7 @@ struct PlanSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             TwoTone(strong: plan.title, rest: "", size: 17,
                     hint: plan.blocker == nil ? L("確認前不會進行任何變更。") : nil)
-            if let blocker = plan.blocker, !plan.preview.contains(PreviewLine(kind: .warning, text: blocker)) {
+            if let blocker = plan.blocker, plan.preview.count > 8 || !plan.preview.contains(PreviewLine(kind: .warning, text: blocker)) {
                 Label(blocker, systemImage: "exclamationmark.triangle")
                     .font(.system(size: 13)).foregroundStyle(Theme.amber)
             }
@@ -76,13 +76,15 @@ struct DeleteSheet: View {
             }
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(review.sections, id: \.name) { section in
-                        VStack(alignment: .leading, spacing: 0) {
-                            if review.sections.count > 1 {
-                                Text(section.name).font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Theme.ink2).padding(.leading, 4).padding(.bottom, 6)
+                    ReviewPages(items: review.sections, limit: 4) { sections in
+                        ForEach(sections, id: \.name) { section in
+                            VStack(alignment: .leading, spacing: 0) {
+                                if review.sections.count > 1 {
+                                    Text(section.name).font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(Theme.ink2).padding(.leading, 4).padding(.bottom, 6)
+                                }
+                                PreviewList(lines: section.lines)
                             }
-                            PreviewList(lines: section.lines)
                         }
                     }
                 }
@@ -114,24 +116,71 @@ extension View {
 struct PreviewList: View {
     let lines: [PreviewLine]
 
+    @State private var filter: PreviewLine.Kind?
+    @State private var query = ""
+
+    private var kinds: [PreviewLine.Kind] { [.warning, .remove, .change, .add, .keep] }
+
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: icon(line.kind))
-                        .foregroundStyle(color(line.kind))
-                        .frame(width: 14)
-                    Text(line.text)
-                        .font(.callout)
-                        .foregroundStyle(line.kind == .keep ? Theme.ink2 : Theme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
+        let long = lines.count > 8
+        let selected = long && lines.contains(where: { $0.kind == filter }) ? filter : nil
+        let visible = !long ? lines : lines.filter {
+            (selected == nil || $0.kind == selected) && (lines.count <= 20 || query.isEmpty || $0.text.localizedCaseInsensitiveContains(query))
+        }
+        VStack(alignment: .leading, spacing: 9) {
+            if long {
+                HStack(spacing: 6) {
+                    Button(L("全部")) { filter = nil }
+                        .foregroundStyle(selected == nil ? Theme.brand : Theme.ink2)
+                    ForEach(kinds, id: \.self) { kind in
+                        let count = lines.count { $0.kind == kind }
+                        if count > 0 {
+                            Button { filter = selected == kind ? nil : kind } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: icon(kind))
+                                    Text("\(count)").monospacedDigit()
+                                }
+                                .foregroundStyle(color(kind))
+                                .padding(.horizontal, 6).frame(height: 22)
+                                .background(selected == kind ? color(kind).opacity(0.14) : Theme.soft, in: Capsule())
+                            }
+                            .help(label(kind))
+                            .accessibilityLabel(label(kind) + " \(count)")
+                            .accessibilityAddTraits(selected == kind ? .isSelected : [])
+                        }
+                    }
+                }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                if lines.count > 20 { ReviewSearch(text: $query) }
             }
+            if visible.isEmpty && !lines.isEmpty { Text(L("沒有符合的項目")).foregroundStyle(Theme.ink2) }
+            ReviewPages(items: visible) { page in
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(page.enumerated()), id: \.offset) { _, line in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: icon(line.kind)).foregroundStyle(color(line.kind)).frame(width: 14)
+                            Text(line.text).font(.callout)
+                                .foregroundStyle(line.kind == .keep ? Theme.ink2 : Theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }.id((selected?.rawValue ?? "") + ":" + query)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+        .whenChanged(of: lines) { filter = nil; query = "" }
+    }
+
+    private func label(_ kind: PreviewLine.Kind) -> String {
+        switch kind {
+        case .add: L("新增")
+        case .remove: L("移除")
+        case .change: L("修改")
+        case .keep: L("保留")
+        case .warning: L("注意")
+        }
     }
 
     private func icon(_ kind: PreviewLine.Kind) -> String {

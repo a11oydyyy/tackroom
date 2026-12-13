@@ -15,7 +15,7 @@ extension AppModel {
         }
         let ops = operations
         let projects = self.projects
-        let plan = await Task.detached {
+        let plan = await tracked(L("正在準備請求預覽…")) {
             let groups: [SkillGroup]
             if case .adopt = proposal.kind { groups = Overview.groups(from: Inventory.scan(adapters: ops.adapters)) }
             else { groups = [] }
@@ -57,7 +57,7 @@ extension AppModel {
         if proposal.batch == nil, let reason = plan.blocker {
             if plan.retryableBlocker == true {
                 let queue = proposalQueue
-                await Task.detached { try? queue.noteRetry(proposal, reason: reason) }.value
+                await tracked(L("正在儲存請求…"), writing: true) { try? queue.noteRetry(proposal, reason: reason) }.value
             } else {
                 await decide(proposal, .failed, note: reason)
             }
@@ -75,7 +75,7 @@ extension AppModel {
 
     private func decide(_ proposal: Proposal, _ status: Proposal.Status, note: String) async {
         let queue = proposalQueue
-        let (current, error) = await Task.detached {
+        let (current, error) = await tracked(L("正在儲存請求…"), writing: true) {
             do {
                 try queue.decide(proposal.id, status, note: note)
                 return (queue.all(), nil as String?)
@@ -94,6 +94,7 @@ extension AppModel {
         let interaction = interactionStamp
         let queue = proposalQueue
         let ops = operations
+        let batchProgress = progress.begin(L("正在處理請求…"), priority: .write)
         let (current, error) = await Task.detached {
             do {
                 try await queue.approveBatch(requests, selected: selected, operations: ops) { item in
@@ -106,6 +107,7 @@ extension AppModel {
                 return (queue.all(), nil as String?)
             } catch { return (queue.all(), error.localizedDescription) }
         }.value
+        progress.finish(batchProgress)
         proposals = current
         isWriting = false
         let approved = Set(current.filter { $0.status == .approved }.map(\.id))
@@ -119,7 +121,7 @@ extension AppModel {
         isWriting = true
         let queue = proposalQueue
         Task {
-            let (current, error) = await Task.detached {
+            let (current, error) = await tracked(L("正在處理請求…"), writing: true) {
                 do {
                     try queue.rejectBatch(requests)
                     return (queue.all(), nil as String?)
@@ -136,7 +138,7 @@ extension AppModel {
         let ops = operations
         let previous = proposal
         Task {
-            let result = await Task.detached { Result { try ops.prepareUndoBatch(batch) } }.value
+            let result = await tracked(L("正在準備變更預覽…")) { Result { try ops.prepareUndoBatch(batch) } }.value
             guard !isWriting, proposal == previous else { return }
             switch result {
             case .success(let review):
@@ -155,7 +157,7 @@ extension AppModel {
         guard beginWrite([plan]) else { return }
         let ops = operations
         Task {
-            let error = await Task.detached {
+            let error = await tracked(plan.title, writing: true) {
                 do { try ops.undoBatch(review); return nil as String? }
                 catch { return error.localizedDescription }
             }.value
@@ -196,10 +198,12 @@ extension AppModel {
         updateRequest = request
         selection = .updates
         let checker = UpdateChecker(store: operations.store)
+        let review = progress.begin(L("正在讀取更新內容…"))
         let state = await request.load(from: updates) { checker.run(fetch: false) }
+        progress.finish(review)
         guard updateRequest?.id == request.id else { return }
         if case .found(let candidate) = state, riskCounts[candidate.id] == nil {
-            let risks = await Task.detached(priority: .utility) { candidate.authorRisks }.value
+            let risks = await tracked(L("正在檢查風險…"), priority: .utility) { candidate.authorRisks }.value
             guard updateRequest?.id == request.id else { return }
             severities[candidate.id] = risks.map(\.severity).max() ?? RiskSeverity.none
             riskCounts[candidate.id] = (risks.filter { $0.severity == .high }.count, risks.filter { $0.severity == .medium }.count)
@@ -217,12 +221,19 @@ extension AppModel {
         updateSelectionPinned = pinned
     }
 
-    func toggle(_ name: String, harness: String, on: Bool, in item: SidebarItem) {
-        if case .project = item { return }
+    func toggle(_ name: String, harness: String, on: Bool, in item: SidebarItem, replacingSharedOwner: Bool = false) {
+        if case .project(let id) = item {
+            guard let selected = project(id) else { return }
+            let change = ToggleChange(name: name, harness: harness, on: on)
+            propose { $0.planProjectToggle([change], project: selected, replacingSharedOwner: replacingSharedOwner) }
+            return
+        }
         let ops = operations
         Task {
-            let plan = await Task.detached { ops.planToggle(name, harness: harness, on: on).made(with: ops) }.value
-            if let blocker = plan.blocker { errorMessage = blocker } else { run(plan) }
+            let plan = await tracked(L("正在準備變更預覽…")) { ops.planToggle(name, harness: harness, on: on).made(with: ops) }.value
+            if let blocker = plan.blocker { errorMessage = blocker }
+            else if case .scope = plan.op { proposal = plan }
+            else { run(plan) }
         }
     }
 
@@ -232,7 +243,7 @@ extension AppModel {
         interrupted = nil
         let ops = operations
         Task {
-            let result: Result<Void, Error> = await detachedInHome {
+            let result: Result<Void, Error> = await tracked(L("正在繼續未完成的操作…"), writing: true) {
                 do { try ops.resumePending(); return .success(()) } catch { return .failure(error) }
             }.value
             switch result {
@@ -245,6 +256,7 @@ extension AppModel {
     func discardInterrupted(archiveOnly: Bool = false) {
         do {
             try operations.discardPending(archiveOnly: archiveOnly).get()
+            progress.saved()
             let wasProjectUpdate = if case .projectUpdate = interrupted?.op { true } else { false }
             let wasMCP = interrupted?.mcpFiles != nil
             interrupted = nil
@@ -326,12 +338,12 @@ extension AppModel {
     /// Agents that exist on this Mac (an app is installed or a folder exists).
     var installedAdapters: [HarnessAdapter] {
         let installed = Set(globalResults.filter(\.isInstalled).map(\.adapter.id))
-        return adapters.filter { installed.isEmpty || installed.contains($0.id) }
+        return adapters.filter { agentVisibility[$0.id] ?? installed.contains($0.id) }
     }
 
     func projectSkillCount(_ id: UUID) -> Int? {
         guard let scan = projectScans[id], scan.access == .ok else { return nil }
-        return Set(scan.results.flatMap(\.placements).filter { $0.scope == .project }.map(\.copy.name)).count
+        return Set(scan.results.filter { agentVisibility[$0.adapter.id] != false }.flatMap(\.placements).filter { $0.scope == .project }.map(\.copy.name)).count
     }
 }
 

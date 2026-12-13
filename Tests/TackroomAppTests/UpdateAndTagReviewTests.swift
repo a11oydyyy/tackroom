@@ -5,6 +5,27 @@ import Testing
 
 @MainActor
 struct UpdateAndTagReviewTests {
+    @Test func pendingBatchOwnsReviewUntilDismissal() async throws {
+        let sandbox = try AppTestSandbox()
+        defer { sandbox.remove() }
+        let model = AppModel(home: sandbox.root, adapters: [], defaults: nil)
+        model.updates = ["first", "second"].map { name in
+            UpdateCandidate(name: name, fromCommit: "old", toCommit: "new", newPath: sandbox.root.path,
+                            oldPath: sandbox.root.path, newHash: "new", upstreamReceiptHash: "new",
+                            localHash: "old", reviewedLocal: "old", local: .none)
+        }
+        model.packPreviewID = UUID()
+        model.previewID = UUID()
+        try #require(model.proposeUpdateBatch())
+        let id = try #require(model.updateBatch?.id)
+        #expect(model.packPreviewID == nil && model.previewID == nil)
+        #expect(!model.canReviewPack)
+        model.cancelUpdateBatch(id)
+        for _ in 0..<100 where model.progress.current != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.updateBatch == nil)
+        #expect(model.canReviewPack)
+    }
+
     @Test(arguments: [true, false])
     func individualUpdateSelectionSurvivesAPendingListRefresh(removedBeforeClick: Bool) throws {
         let sandbox = try AppTestSandbox()
@@ -571,7 +592,7 @@ struct UpdateAndTagReviewTests {
     }
 }
 
-private struct AppTestSandbox {
+struct AppTestSandbox {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("tackroom-app-tests-\(UUID().uuidString)")
 
     init() throws {

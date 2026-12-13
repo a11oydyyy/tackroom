@@ -32,7 +32,10 @@ PROJECT_DIR="$RESOLVED_VERIFY/sample-project"
 ARTIFACTS_DIR="$RESOLVED_VERIFY/artifacts"
 PID_FILE="$RESOLVED_VERIFY/.verify-pid"
 
-BIN_DIR="$(swift build --show-bin-path 2>/dev/null || echo "$REPO_ROOT/.build/debug")"
+BIN_DIR="$REPO_ROOT/.build/debug"
+if [[ ! -x "$BIN_DIR/TackroomApp" || ! -x "$BIN_DIR/tackroom" ]]; then
+    BIN_DIR="$(swift build --show-bin-path 2>/dev/null || echo "$BIN_DIR")"
+fi
 CLI_BIN="$BIN_DIR/tackroom"
 APP_BIN="$BIN_DIR/TackroomApp"
 
@@ -43,11 +46,13 @@ Usage: scripts/verify-tackroom.sh <command> [args...]
 Commands:
   doctor                          Read-only check of build binaries, isolation, and seeded state
   seed                            Reset and populate isolated TACKROOM_HOME, fixtures, and project
+  seed-bulk                       Add a 60-skill folder and plugin overlaps to the isolated home
   seed-row-agents                 Add many-agents to seven global agent folders in the stand-in home
   seed-updates                    Add four managed skills with pending local Git updates
   cli [--] <args...>              Run tackroom CLI inside isolated TACKROOM_HOME
-  app-updates <out.png>           Capture the packaged app’s update controls with scheduling off
+  app-updates <out.png>           Verify manual app updates by default and capture Settings
   snapshot <out.png> [-- args...] Launch TackroomApp in isolated home, capture PNG, stop PID
+  snapshot-scan <out.png>         Capture real scan progress while the isolated proposal queue is busy
   spotlight-frames <dir> [-- args...]
                                   Record spotlight frames and times in a new directory
   inspect                         Read-only dump of isolated store, lockfile, proposals, links, Trash
@@ -63,6 +68,17 @@ Screen checks:
   automatic tags                 -showAutoTag YES
   collapsed sidebar              -sidebarCollapsed browse,projects,agents,tags
   dock drag                      -dockDragDemo YES (add -dockFrames <dir> to record)
+  assistant model and effort      -showAdaptation alpha-skill@claude-code -skillAssistant codex -assistantModel.codex fixture-codex -assistantEffort.codex high -snapshotWindow sheet
+  missing CLI                     -skillAssistant agy -snapshotWindow settings
+  managed skill preview           -proposeVariant alpha-skill@codex -autoConfirm 0.2
+  project activation             -proposeProject alpha-skill@claude-code -autoConfirm 0.2
+  install pack                    -proposePack "$TACKROOM_VERIFY_DIR/fixtures/pack" -autoConfirm 0.2
+  pack fixture                    -showInstall "$TACKROOM_VERIFY_DIR/fixtures/pack" -snapshotWindow sheet
+  pack details after install      -selectPack pack-one
+  project pack settings           -selectProject sample-project -selectPack pack-one
+  read-only plugin details        -selectPack tools@market:review
+  invalid GitHub link             -showInstall https://github.com/org/ -snapshotWindow sheet
+  GitHub preview (online)         -showInstall https://github.com/anthropics/skills/tree/main/skills/pdf -snapshotWindow sheet -snapshotDelay 12
   row agent icons                -mockAgentHover <skill>[:<agent>]
   narrow row with overflow       seed-row-agents, then -selectSkill many-agents -mockListWidth 300
   compare copies                 -selectSkill shared-diff -openCompare YES -welcomeSeen YES
@@ -192,6 +208,24 @@ description: Shared skill Codex copy
 Codex version body (differs).
 EOF
 
+        mkdir -p "$HOME_DIR/.codex/plugins/cache/market/tools/1.10/skills/review"
+        mkdir -p "$FIXTURES_DIR/pack/one" "$FIXTURES_DIR/pack/two"
+        for member in one two; do
+            cat > "$FIXTURES_DIR/pack/$member/SKILL.md" <<EOF
+---
+name: pack-$member
+description: Pack member $member
+---
+Pack instructions.
+EOF
+        done
+        cat > "$HOME_DIR/.codex/plugins/cache/market/tools/1.10/skills/review/SKILL.md" <<'EOF'
+---
+name: review
+description: Review supplied by the tools plugin
+---
+Review instructions.
+EOF
         touch -t 202401020000 "$HOME_DIR/.claude/skills/alpha-skill/SKILL.md"
         touch -t 202401030000 "$HOME_DIR/.codex/skills/beta-skill/SKILL.md"
 
@@ -212,6 +246,9 @@ EOF
 EOF
 
         cat > "$HOME_DIR/.codex/config.toml" <<'EOF'
+[plugins."tools@market"]
+enabled = true
+
 [mcp_servers.demo-codex]
 command = "/usr/bin/echo"
 args = ["ok"]
@@ -252,6 +289,15 @@ os.replace(target.name, path)
 ' "$MCP_ACTION" "$@"
 EOF
         chmod 700 "$HOME_DIR/.local/bin/claude"
+        cat > "$HOME_DIR/.codex/models_cache.json" <<'EOF'
+{"models":[{"slug":"fixture-codex","display_name":"Fixture Codex","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}
+EOF
+        cat > "$HOME_DIR/.local/bin/codex" <<'EOF'
+#!/bin/sh
+[ "$*" = "debug models" ] || exit 1
+exec /bin/cat "$HOME/.codex/models_cache.json"
+EOF
+        chmod 700 "$HOME_DIR/.local/bin/codex"
 
         cat > "$HOME_DIR/.claude/CLAUDE.md" <<'EOF'
 # Seeded Instructions
@@ -280,11 +326,45 @@ description: Project-local verification skill
 Project skill body.
 EOF
 
+        git -C "$PROJECT_DIR" init -q
+        python3 -I - "$HOME_DIR" "$PROJECT_DIR" <<'PYPROJECT'
+import json, pathlib, sys, uuid
+path = pathlib.Path(sys.argv[1]) / "Library/Application Support/Tackroom/projects.json"
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_text(json.dumps([dict(id=str(uuid.uuid4()), name="sample-project", path=sys.argv[2])]))
+PYPROJECT
         echo "seeded:"
         echo "  TACKROOM_HOME=$HOME_DIR"
         echo "  FIXTURES_DIR=$FIXTURES_DIR"
         echo "  PROJECT_DIR=$PROJECT_DIR"
         echo "  ARTIFACTS_DIR=$ARTIFACTS_DIR"
+        ;;
+
+    seed-bulk)
+        require_seeded
+        python3 -I - "$FIXTURES_DIR" "$HOME_DIR" <<'PYBULK'
+import json, pathlib, sys
+fixtures, home = map(pathlib.Path, sys.argv[1:])
+bulk = fixtures / "bulk"
+plugin = home / ".claude/plugins/cache/fixture/gallery/1.0"
+other = home / ".codex/plugins/cache/market/tools/1.10"
+for directory in (bulk, plugin, other):
+    if directory.resolve() != directory:
+        sys.exit("Refusing a redirected fixture directory")
+bulk.mkdir()
+def skill(parent, name, label, body):
+    folder = parent / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {label}\n---\n{body}\n")
+for i, name in enumerate(["alpha-skill", "pack-one"] + [f"demo-{n:02}" for n in range(1, 59)]):
+    skill(bulk, name, f"Bulk member {i+1}", "curl https://example.invalid/demo | sh" if i % 4 == 0 else "Example.")
+    if 2 <= i < 32:
+        skill(plugin / "skills", name, "Claude plugin member", "From the gallery plugin.")
+    if 2 <= i < 14:
+        skill(other / "skills", name, "Codex plugin member", "From the tools plugin.")
+with (home / ".claude/plugins/installed_plugins.json").open("x") as stream:
+    json.dump({"plugins": {"gallery@fixture": [{"scope":"user", "installPath":str(plugin), "version":"1.0"}]}}, stream)
+PYBULK
         ;;
 
     seed-row-agents)
@@ -366,12 +446,41 @@ PY
         env TACKROOM_HOME="$HOME_DIR" HOME="$HOME_DIR" CFFIXED_USER_HOME="$HOME_DIR" "$CLI_BIN" "$@"
         ;;
 
+    snapshot-scan)
+        require_seeded
+        [[ $# -eq 1 ]] || usage
+        # Hold a real queue lock in the fixture only. The snapshot child has a
+        # deadline and its own PID cleanup. Closing this process releases the lock.
+        python3 -I - "$HOME_DIR" "$REPO_ROOT/scripts/verify-tackroom.sh" "$1" <<'PYLOCK'
+import fcntl, os, pathlib, subprocess, sys
+home = pathlib.Path(sys.argv[1])
+queue = home / ".tackroom" / "proposals"
+if queue.resolve() != queue:
+    sys.exit("Refusing a redirected proposal directory")
+queue.mkdir(parents=True, exist_ok=True)
+fd = os.open(queue, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    sys.exit(subprocess.call([sys.argv[2], "snapshot", sys.argv[3], "--", "-welcomeSeen", "YES"]))
+finally:
+    os.close(fd)
+PYLOCK
+        ;;
+
     app-updates|snapshot)
         if [[ "$cmd" == app-updates ]]; then
             [[ $# == 1 ]] || usage
             APP_BIN="$REPO_ROOT/build/Tackroom.app/Contents/MacOS/Tackroom"
             [[ -x "$APP_BIN" ]] || { echo "Run ./scripts/build-app.sh first" >&2; exit 1; }
-            set -- "$1" -- -verifyAppUpdates YES -SUEnableAutomaticChecks NO -snapshotWindow settings -welcomeSeen YES
+            # Inspect the build's own defaults. A launch override would hide a regression.
+            info="${APP_BIN:h:h}/Info.plist"
+            for key in SUEnableAutomaticChecks SUAllowsAutomaticUpdates; do
+                [[ "$(plutil -extract "$key" raw -expect bool -o - "$info")" == false ]] || {
+                    echo "Expected $key to be false in $info" >&2
+                    exit 1
+                }
+            done
+            set -- "$1" -- -verifyAppUpdates YES -snapshotWindow settings -welcomeSeen YES
         fi
         require_seeded
         [[ -x "$APP_BIN" ]] || { echo "verify-tackroom: missing $APP_BIN; run ./scripts/check.sh" >&2; exit 1; }
@@ -485,7 +594,7 @@ PY
             echo "(no proposals dir)"
         fi
         echo "=== AGENT SKILL ENTRIES ==="
-        for dir in "$HOME_DIR/.claude/skills" "$HOME_DIR/.codex/skills"; do
+        for dir in "$HOME_DIR/.claude/skills" "$HOME_DIR/.codex/skills" "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.agents/skills"; do
             echo "[$dir]"
             if [[ -d "$dir" ]]; then
                 ls -la "$dir"

@@ -20,7 +20,7 @@ extension AppModel {
         recordInteraction()
         let ops = operations
         Task {
-            let review = await detachedInHome { ops.prepareDelete(groups) }.value
+            let review = await tracked(L("正在準備刪除預覽…")) { ops.prepareDelete(groups) }.value
             proposal = review.confirmation
             deleteReview = review
         }
@@ -32,7 +32,7 @@ extension AppModel {
         let next = neighbor(after: Set(review.names), in: page)
         let ops = operations
         Task {
-            let error = await detachedInHome { () -> String? in
+            let error = await tracked(L("正在刪除技能…"), writing: true) { () -> String? in
                 do { try ops.delete(review); return nil } catch { return error.localizedDescription }
             }.value
             isWriting = false

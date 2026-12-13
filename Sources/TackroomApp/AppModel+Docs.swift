@@ -22,7 +22,7 @@ extension AppModel {
     func refreshDocs() {
         let list = projects
         Task {
-            let (global, perProject) = await detachedInHome(priority: .utility) { () -> ([AgentDoc], [UUID: [AgentDoc]]) in
+            let (global, perProject) = await tracked(L("正在讀取說明文件…"), priority: .utility) { () -> ([AgentDoc], [UUID: [AgentDoc]]) in
                 var out: [UUID: [AgentDoc]] = [:]
                 for p in list {
                     out[p.id] = p.withAccess { path, access in access == .ok ? AgentDocs.inProject(path, id: p.id) : [] }
@@ -46,7 +46,7 @@ extension AppModel {
         let ops = operations
         let p = doc.projectID.flatMap(project)
         Task {
-            let plan = await Task.detached { ops.planEditDoc(path: doc.path, newContents: text, project: p).made(with: ops) }.value
+            let plan = await tracked(L("正在準備變更預覽…")) { ops.planEditDoc(path: doc.path, newContents: text, project: p).made(with: ops) }.value
             run(plan) { error in
                 if error == nil { self.docDrafts[doc.path] = nil }
                 done(error)
@@ -118,7 +118,7 @@ extension AppModel {
     }
 
     private func startUsageCount(_ names: Set<String>) {
-        let task = detachedInHome(priority: .background) {
+        let task = tracked(L("正在統計使用次數…"), priority: .background) {
             UsageCounter.report(names: names, cache: UsageCounter.defaultCacheURL, isCancelled: { Task.isCancelled })
         }
         usageWorker = (names, task)
@@ -144,6 +144,9 @@ extension AppModel {
     func isPinned(_ name: String) -> Bool { pins.contains(name) }
 
     func setPinned(_ name: String, _ on: Bool) {
-        do { try pins.set(name, pinned: on) } catch { errorMessage = error.localizedDescription }
+        do {
+            try pins.set(name, pinned: on)
+            progress.saved()
+        } catch { errorMessage = error.localizedDescription }
     }
 }

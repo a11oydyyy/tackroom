@@ -48,7 +48,7 @@ extension AppModel {
     // MARK: 標籤一鍵開關
 
     /// Agents Tackroom can switch skills for.
-    var switchableAgents: [HarnessAdapter] { adapters.filter { $0.writeDir != nil } }
+    var switchableAgents: [HarnessAdapter] { installedAdapters.filter { $0.writeDir != nil } }
 
     /// A tag's skills Tackroom manages globally: the ones its switches act on.
     func switchableNames(in tag: String) -> [String] {

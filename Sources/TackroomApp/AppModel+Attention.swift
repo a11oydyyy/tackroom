@@ -9,11 +9,17 @@ extension AppModel {
     func openIssues(_ group: SkillGroup) -> [SkillIssue] { dismissed.open(group) }
 
     func setDismissed(_ group: SkillGroup, _ issue: SkillIssue, _ on: Bool) {
-        do { try dismissed.set(group, issue, dismissed: on) } catch { errorMessage = error.localizedDescription }
+        do {
+            try dismissed.set(group, issue, dismissed: on)
+            progress.saved()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func restoreAllDismissed() {
-        do { try dismissed.removeAll() } catch { errorMessage = error.localizedDescription }
+        do {
+            try dismissed.removeAll()
+            progress.saved()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     /// The kinds of notice, most urgent first. The 需注意 list is grouped in this order.
@@ -142,15 +148,20 @@ extension AppModel {
     /// The skill the detail pane shows: the selected one if it is still in the
     /// list, otherwise the first one listed; nil when the list is empty.
     func shownSkill(in item: SidebarItem) -> String? {
+        guard selectedPackID == nil else { return nil }
         if let s = selectedSkill, visibleGroups(in: item).contains(where: { $0.name == s }) { return s }
         return firstVisibleSkill(in: item)
     }
+
+    /// A membership-only change still needs a badge, without counting ordinary
+    /// member updates twice when both appear on the Updates page.
+    var pendingUpdateCount: Int { updates.count + packChecks.filter(\.hasMembershipChanges).count }
 
     /// Things waiting for the user: updates, outside changes not set aside, agent proposals.
     var attentionCount: Int {
         let groups = groups(for: .overview, search: false)
         let driftOpen = drifted.filter { name in groups.first { $0.name == name }.map { openIssues($0).contains(.drifted) } ?? true }
-        return updates.count + driftOpen.count + pendingProposals.count
+        return pendingUpdateCount + driftOpen.count + pendingProposals.count
     }
 
     /// Skills whose files differ from what Tackroom recorded, minus ones set aside.

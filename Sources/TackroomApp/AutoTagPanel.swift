@@ -43,7 +43,9 @@ struct AutoTagPanel: View {
                     .padding(.top, 8)
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(draft.groups) { group in groupCard(group) }
+                        ReviewPages(items: draft.groups, limit: 4) { page in
+                            ForEach(page) { group in groupCard(group) }
+                        }
                     }
                     .padding(.vertical, 1)
                 }
@@ -78,14 +80,16 @@ struct AutoTagPanel: View {
             .accessibilityLabel(L("選取「\(group.tag)」的所有建議"))
             .padding(.bottom, 4)
 
-            ForEach(group.suggestions, id: \.skill) { suggestion in
-                Toggle(isOn: binding(for: suggestion.skill)) {
-                    Text(suggestion.skill).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            ReviewPages(items: group.suggestions, limit: 8) { page in
+                ForEach(page, id: \.skill) { suggestion in
+                    Toggle(isOn: binding(for: suggestion.skill)) {
+                        Text(suggestion.skill).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.leading, 19)
+                    .padding(.vertical, 3)
+                    .controlHint(reason(suggestion.reason))
                 }
-                .padding(.leading, 19)
-                .padding(.vertical, 3)
-                .controlHint(reason(suggestion.reason))
             }
         }
         .toggleStyle(.checkbox)

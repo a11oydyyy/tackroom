@@ -8,6 +8,7 @@ struct SkillsPage: View {
     let item: SidebarItem
 
     var body: some View {
+        let pack = model.selectedPack(in: item)
         HStack(spacing: 0) {
             SkillListColumn(item: item)
                 .listColumnFrame()
@@ -19,7 +20,9 @@ struct SkillsPage: View {
                     }
                 }
             DetailPane {
-                if item == .untagged, let draft = model.autoTagDraft {
+                if !model.hasScanned {
+                    Color.clear
+                } else if item == .untagged, let draft = model.autoTagDraft {
                     AutoTagPanel(draft: draft).transition(.opacity)
                 } else if model.welcomeShown, item == .overview, model.hasScanned, !model.isMultiSelecting {
                     WelcomePanel().transition(.opacity)
@@ -34,6 +37,8 @@ struct SkillsPage: View {
                         }
                 } else if let path = model.selectedDoc, let doc = model.docs(for: item).first(where: { $0.path == path }) {
                     DocEditor(doc: doc).id(path).transition(.identity)
+                } else if let pack {
+                    PackDetail(row: pack, page: item).id(pack.id)
                 } else if let name = model.shownSkill(in: item) {
                     // The old detail goes at once and the new one rises in on its
                     // own, so two skills never show through each other.
@@ -44,6 +49,9 @@ struct SkillsPage: View {
             }
         }
         .onAppear { model.refreshDocs() }
+        .whenChanged(of: pack?.id, initial: true) {
+            if (model.selection ?? .overview) == item, pack == nil { model.selectedPackID = nil }
+        }
         // Screen check only: `-mockRowMenu <skill> -mockMenuAt x,y` draws that row's menu over the page.
         .overlay(alignment: .topLeading) {
             if Paths.standInHome() != nil,
@@ -110,9 +118,20 @@ struct SkillListColumn: View {
     @EnvironmentObject private var model: AppModel
     let item: SidebarItem
     @State private var showOwned = false
+    @State private var expandedPacks: Set<String> = []
+    @State private var collapsedMatches: Set<String> = []
+    @State private var newPackMembers: [SkillGroup] = []
+    @State private var newPackName = ""
     /// The family the pointer rests on in this list.
     @State private var glow = FamilyGlow()
     @Namespace private var selection
+
+    private var showingOwned: Bool { showOwned || !model.searchText.isEmpty }
+
+    private func isExpanded(_ pack: PackRow) -> Bool {
+        if !model.searchText.isEmpty { return !collapsedMatches.contains(pack.id) }
+        return expandedPacks.contains(pack.id) || pack.members.contains { model.spotlight.contains($0.name) }
+    }
 
     private var filter: ListFilter { model.listFilter }
     private var manageFilter: ManageFilter { model.manageFilter(for: item) }
@@ -126,7 +145,7 @@ struct SkillListColumn: View {
         // Worked out once per update from the one page list (as `shownSkill` would).
         let visible = model.visibleGroups(in: item, from: unfiltered)
         let shown = visible.filter { !$0.isHarnessOwned }
-        let selected = model.selectedSkill.flatMap { s in visible.contains { $0.name == s } ? s : nil } ?? shown.first?.name
+        let selected = model.selectedPackID != nil ? nil : model.selectedSkill.flatMap { s in visible.contains { $0.name == s } ? s : nil } ?? shown.first?.name
 
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
@@ -163,21 +182,24 @@ struct SkillListColumn: View {
                                 if case .agent(let id) = item { ContextBudgetCard(agentID: id) }
                                 if case .tag(let name) = item { TagSwitchCard(tag: name) }
                             }
-                            // A single ForEach keeps a skill's identity when it changes sections.
-                            ForEach(listItems(shown)) { entry in
-                                switch entry {
-                                case .header(let title, let n, let hint, let warning): groupHeader(title, n, hint: hint, warning: warning)
-                                case .row(let g): row(g, selected: selected)
-                                }
-                            }
+                            rows(listItems(shown), selected: selected)
                             if filter == .all, !owned.isEmpty {
-                                Button { withAnimation(Theme.ease) { showOwned.toggle() } } label: {
-                                    groupHeader(showOwned ? L("Plugin 與內建") : L("顯示 Plugin 與內建"), owned.count)
+                                if model.searchText.isEmpty {
+                                    Button {
+                                        withAnimation(Theme.ease) {
+                                            if showOwned, model.selectedPackID?.hasPrefix("plugin:") == true { model.selectedPackID = nil }
+                                            showOwned.toggle()
+                                        }
+                                    } label: {
+                                        groupHeader(showOwned ? L("Plugin 與內建") : L("顯示 Plugin 與內建"), owned.count)
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    groupHeader(L("Plugin 與內建"), owned.count)
                                 }
-                                .buttonStyle(.plain)
-                                if showOwned { rows(owned, selected: selected) }
+                                if showingOwned { rows(packItems(owned), selected: selected) }
                             }
-                            if shown.isEmpty { emptyList }
+                            if shown.isEmpty && (filter != .all || owned.isEmpty) { emptyList }
                         }
                         .padding(EdgeInsets(top: 0, leading: 10, bottom: 96, trailing: 10))
                         .animation(Theme.ease, value: filter)
@@ -210,14 +232,14 @@ struct SkillListColumn: View {
                     .whenPressed(.delete) {
                         let names = model.isMultiSelecting ? displayOrder().filter(model.selectedSkills.contains)
                             : model.selectedDoc == nil ? [model.shownSkill(in: item)].compactMap { $0 } : []
-                        guard !model.deletableGroups(names, in: item).isEmpty else { return .ignored }
+                        guard names.allSatisfy(displayOrder().contains), !model.deletableGroups(names, in: item).isEmpty else { return .ignored }
                         model.proposeDelete(names, in: item)
                         return .handled
                     }
                     .whenPressed(.space) {
                         // Only one skill in view: not with a document open or several picked.
                         guard model.selectedDoc == nil, !model.isMultiSelecting,
-                              let name = model.shownSkill(in: item) else { return .ignored }
+                              let name = model.shownSkill(in: item), displayOrder().contains(name) else { return .ignored }
                         model.previewedSkill = (name, item)
                         return .handled
                     }
@@ -238,6 +260,26 @@ struct SkillListColumn: View {
             guard let name = note.object as? String, let group = mine.first(where: { $0.name == name }) else { return }
             glow.hover(name, family: model.family(of: group), true)
         }
+        .alert(L("合併為技能包…"), isPresented: Binding(get: { !newPackMembers.isEmpty }, set: { if !$0 { newPackMembers = [] } })) {
+            TextField(L("技能包名稱"), text: $newPackName)
+            Button(L("取消"), role: .cancel) {}
+            Button(L("確認")) {
+                let members = newPackMembers, alias = newPackName
+                model.propose { $0.planLocalPack(members, alias: alias) }
+            }.disabled(newPackName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .whenChanged(of: model.selectedSkill, initial: true) {
+            guard let name = model.selectedSkill, let group = model.singleGroup(named: name, in: item) else { return }
+            if group.isHarnessOwned { showOwned = true }
+            if let id = model.packID(for: group) {
+                expandedPacks.insert(id)
+                collapsedMatches.remove(id)
+            }
+        }
+        .whenChanged(of: model.selectedPackID, initial: true) {
+            if model.selectedPackID?.hasPrefix("plugin:") == true { showOwned = true }
+        }
+        .whenChanged(of: model.searchText) { collapsedMatches.removeAll() }
         .whenChanged(of: filter) { model.selectedSkill = nil }
         .whenChanged(of: manageFilter) { model.selectedSkill = nil }
         .whenChanged(of: model.tagBook.skills) {
@@ -340,10 +382,12 @@ struct SkillListColumn: View {
     private enum ListItem: Identifiable {
         case header(String, Int, hint: String?, warning: String?)
         case row(SkillGroup)
+        case pack(PackRow)
         var id: String {
             switch self {
             case .header(let title, _, _, _): return "header:" + title
             case .row(let g): return "row:" + g.name
+            case .pack(let pack): return "pack:" + pack.id
             }
         }
     }
@@ -377,6 +421,21 @@ struct SkillListColumn: View {
             sections = [(L("僅限指定"), nil, nil, shown)]
         }
         var items: [ListItem] = []
+        if filter == .all {
+            let packed = packItems(shown)
+            let bundles = packed.compactMap { entry -> PackRow? in
+                if case .pack(let bundle) = entry { return bundle }
+                return nil
+            }
+            if !bundles.isEmpty {
+                let members = Set(bundles.flatMap { $0.members.map(\.name) })
+                items = packed.filter { entry in
+                    if case .row(let group) = entry { return members.contains(group.name) }
+                    return true
+                }
+                for i in sections.indices { sections[i].groups.removeAll { members.contains($0.name) } }
+            }
+        }
         for section in sections where !section.groups.isEmpty {
             if let title = section.title { items.append(.header(title, section.groups.count, hint: section.hint, warning: section.warning)) }
             items += section.groups.map(ListItem.row)
@@ -384,9 +443,44 @@ struct SkillListColumn: View {
         return items
     }
 
-    private func rows(_ groups: [SkillGroup], selected: String?) -> some View {
-        // Same scroll id as the rows above, so ↑ ↓ can bring these into view too.
-        ForEach(groups) { group in row(group, selected: selected).id("row:" + group.name) }
+    private func packItems(_ groups: [SkillGroup]) -> [ListItem] {
+        let indexed = Dictionary(grouping: groups, by: model.packID)
+        var result: [ListItem] = []
+        for group in groups {
+            guard let id = model.packID(for: group), let members = indexed[id],
+                  let pack = model.packRow(id: id, members: members) else {
+                result.append(.row(group))
+                continue
+            }
+            guard group.name == members.first?.name else { continue }
+            result.append(.pack(pack))
+            if isExpanded(pack) {
+                result += members.map(ListItem.row)
+            }
+        }
+        return result
+    }
+
+    private func rows(_ items: [ListItem], selected: String?) -> some View {
+        ForEach(items) { entry in
+            switch entry {
+            case .header(let title, let n, let hint, let warning): groupHeader(title, n, hint: hint, warning: warning)
+            case .row(let group): row(group, selected: selected)
+            case .pack(let pack):
+                PackHeader(row: pack, page: item, expanded: isExpanded(pack)) {
+                    let closing = isExpanded(pack)
+                    if !model.searchText.isEmpty {
+                        if closing { collapsedMatches.insert(pack.id) } else { collapsedMatches.remove(pack.id) }
+                    } else if closing {
+                        model.endSpotlight()
+                        expandedPacks.remove(pack.id)
+                    } else { expandedPacks.insert(pack.id) }
+                    if closing, let name = model.selectedSkill, pack.members.contains(where: { $0.name == name }) {
+                        model.selectPack(pack.id)
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -401,7 +495,15 @@ struct SkillListColumn: View {
                 .equatable()
                 .modifier(SpotlightRow(lit: model.spotlight.contains(group.name), active: !model.spotlight.isEmpty))
                 .contextMenu {
-                    if targets.count > 1 { Text("已選取 \(targets.count) 個") }
+                    if targets.count > 1 {
+                        Text("已選取 \(targets.count) 個")
+                        if !isProject, !group.isHarnessOwned, targets.allSatisfy({ model.packs[$0] == nil }) {
+                            Button(L("合併為技能包…")) {
+                                newPackName = ""
+                                newPackMembers = targets.compactMap { model.singleGroup(named: $0, in: item) }
+                            }
+                        }
+                    }
                     Menu("標籤") { TagMenuItems(names: targets) }
                     let allPinned = targets.allSatisfy(model.isPinned)
                     Button(allPinned ? L("取消釘選") : L("釘選")) {
@@ -433,10 +535,16 @@ struct SkillListColumn: View {
                     // take the first type they know get the file, not the name.
                     let provider = NSItemProvider()
                     if targets.count == 1, let source = model.exportSource(for: group.name, in: item) {
-                        let name = group.name
+                        let name = group.name, model = self.model
                         provider.suggestedName = name
                         provider.registerFileRepresentation(forTypeIdentifier: UTType.zip.identifier, visibility: .all) { done in
-                            do { done(try SkillExport.zip(source.path, name: name, recordedFile: source.recorded).url, false, nil) } catch { done(nil, false, error) }
+                            Task { @MainActor in
+                                let result = await model.tracked(L("正在匯出技能…"), writing: true) {
+                                    Result { try SkillExport.zip(source.path, name: name, recordedFile: source.recorded).url }
+                                }.value
+                                do { done(try result.get(), false, nil) }
+                                catch { done(nil, false, error) }
+                            }
                             return nil
                         }
                     }
@@ -530,7 +638,7 @@ struct SkillListColumn: View {
             if case .row(let g) = entry { return g.name }
             return nil
         }
-        if filter == .all && showOwned && manageFilter == .all { order += all.filter(\.isHarnessOwned).map(\.name) }
+        if filter == .all && showingOwned && manageFilter == .all { order += packItems(all.filter(\.isHarnessOwned)).compactMap { if case .row(let g) = $0 { return g.name }; return nil } }
         return order
     }
 

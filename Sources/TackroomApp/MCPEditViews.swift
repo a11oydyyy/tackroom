@@ -253,7 +253,7 @@ struct MCPAddSheet: View {
 
     private var eligible: [String] {
         agents.sorted().filter { id in
-            guard let draft, let agent = MCPWriteAgent(rawValue: id) else { return false }
+            guard model.agentVisibility[id] != false, let draft, let agent = MCPWriteAgent(rawValue: id) else { return false }
             return model.operations.mcpBlocker(agent: agent, name: name, draft: draft) == nil
         }
     }
