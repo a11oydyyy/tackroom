@@ -30,7 +30,8 @@ struct ContentView: View {
                     .zIndex(2)
                     .transition(Theme.reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
             }
-            Group {
+            // The sidebar answers the click before the page is built.
+            NextFrame {
                 switch model.selection ?? .overview {
                 case .updates: UpdatesView()
                 case .proposals: ProposalsView()
@@ -103,7 +104,7 @@ struct ContentView: View {
             }
         }
         .whenChanged(of: model.selection) {
-            model.selectedSkill = model.revealName; model.selectedSkills = []; model.selectedDoc = nil; model.listFilter = .all
+            model.pickOnly(model.revealName); model.listFilter = .all
             if model.selection != .activity { model.activitySearch = ""; model.activitySkill = nil }
             if let name = model.pendingOpen { model.pendingOpen = nil; model.showSkill(name) }
         }

@@ -30,6 +30,24 @@ struct DetailPane<Content: View>: View {
     }
 }
 
+/// Content that joins once what is around it has been drawn. A click answers
+/// in the list (or the sidebar) first, then its page is built: both in one go
+/// made one long frame. Pages fade in, so the empty frame before one is never seen.
+struct NextFrame<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    @State private var ready = false
+
+    var body: some View {
+        ZStack {
+            if ready { content().transition(.identity) } else { Color.clear }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(8))
+            if !Task.isCancelled { ready = true }
+        }
+    }
+}
+
 struct EmptyDetail: View {
     var title = L("未選取")
     var text: String? = nil
@@ -113,7 +131,7 @@ struct PaneToolbarMenu<Items: View>: View {
                 .contentShape(Capsule())
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(MenuButton())
         .menuIndicator(.hidden)
         .fixedSize()
         .hoverWash(Capsule())
@@ -132,7 +150,7 @@ struct SkillDetail: View {
     let name: String
     let item: SidebarItem
     @State private var appeared = false
-    /// The agent icons and the receipt join a frame after the head: the page
+    /// The agent icons and the receipt join once the head is on screen: the page
     /// is still fading in, and building it all at once made one long frame.
     @State private var settled = false
     /// The agent whose variant is being compared with the general version.
@@ -217,9 +235,13 @@ struct SkillDetail: View {
                                        changes: query.expanded ? Differ.compare(old: recorded.path, new: query.current) : nil)
                 }
             }
+            // Not just the next turn of the run loop, which often ran before the head was drawn.
+            .task {
+                try? await Task.sleep(for: .milliseconds(16))
+                if !Task.isCancelled { settled = true }
+            }
             .onAppear {
                 withAnimation(Theme.ease.speed(0.92)) { appeared = true }
-                DispatchQueue.main.async { settled = true }
                 if Paths.standInHome() != nil {
                     let defaults = UserDefaults.standard
                     if let agent = defaults.string(forKey: "compareDuplicates"),

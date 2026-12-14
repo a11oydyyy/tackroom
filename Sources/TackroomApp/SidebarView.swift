@@ -298,6 +298,7 @@ private struct RowFrame: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .standsStill()
             .padding(.leading, 8).padding(.trailing, 6)
             .frame(height: 28)
             .background {

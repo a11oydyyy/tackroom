@@ -227,7 +227,7 @@ struct SortButton: View {
                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(MenuButton())
         .menuIndicator(.hidden)
         .fixedSize()
         .hoverWash(RoundedRectangle(cornerRadius: 10, style: .continuous), color: fixedOrder ? .clear : Theme.tint)

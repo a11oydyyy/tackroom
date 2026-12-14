@@ -7,11 +7,14 @@ import TackroomKit
 /// window about 30 times a second (with `times.txt`) to make a moving picture;
 /// `-tourScale 2` and `-tourCrop x,y,w,h` set its sharpness and the part kept.
 /// `-tourMeter YES` instead times every frame the screen draws and prints how
-/// many came late, for checking that nothing stutters.
+/// many came late, for checking that nothing stutters (`-tourTrace YES` also
+/// lists each switch's late frames).
 @MainActor enum MotionTour {
     private static var started = false
     /// Opens or closes the first pack in the list, for the `pack` step.
     static let togglePack = Notification.Name("tackroom.tour.pack")
+
+    static var asked: Bool { Paths.standInHome() != nil && UserDefaults.standard.string(forKey: "motionTour") != nil }
 
     static func startIfAsked(_ model: AppModel) {
         let d = UserDefaults.standard
@@ -44,6 +47,23 @@ import TackroomKit
                     }
                 }
                 at += 0.7
+            case "mouse":
+                // Real clicks sent to the parked window: `-tourClicks "skill:420,402;page:100,450"` clicks
+                // each point (from the top left); the name is only for the report. `-tourPace` sets the
+                // seconds between clicks. Hover can't be sent this way: it follows the real pointer.
+                let pace = d.object(forKey: "tourPace") == nil ? 0.6 : d.double(forKey: "tourPace")
+                for part in (d.string(forKey: "tourClicks") ?? "").split(separator: ";") {
+                    let pieces = part.split(separator: ":")
+                    let xy = (pieces.last ?? "").split(separator: ",").compactMap { Double($0) }
+                    guard pieces.count == 2, xy.count == 2 else { continue }
+                    let kind = String(pieces[0]), point = CGPoint(x: xy[0], y: xy[1])
+                    later(pace - 0.05) { pointer(.leftMouseDown, at: point) }
+                    later(0.05) {
+                        if #available(macOS 14, *) { FrameMeter.shared.mark(kind) }
+                        pointer(.leftMouseUp, at: point)
+                    }
+                }
+                at += 0.6
             case "palette":
                 later(0.5) { model.paletteShown = true }
                 later(1.3) { model.paletteShown = false }
@@ -72,15 +92,6 @@ import TackroomKit
                     let page = model.selection ?? .overview
                     if let name = model.shownSkill(in: page) { RowAgentStack.open(DefaultAdapters.codex.id, skill: name, model: model) }
                 }
-            case "family":
-                // The pointer coming to rest on a row (`-mockFamilyHover <skill>`, else the shown one).
-                later(0.3) {
-                    let page = model.selection ?? .overview
-                    if let name = d.string(forKey: "mockFamilyHover") ?? model.shownSkill(in: page) {
-                        NotificationCenter.default.post(name: FamilyGlow.tourHover, object: name)
-                    }
-                }
-                at += 1.2
             case "note":
                 // The shown skill's note opening on its receipt, then written.
                 later(0.4) {
@@ -151,6 +162,14 @@ import TackroomKit
         }
     }
 
+    private static func pointer(_ type: NSEvent.EventType, at point: CGPoint) {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+              let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: point.x, y: window.frame.height - point.y), modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return }
+        window.sendEvent(event)
+    }
+
     private static func walk(_ model: AppModel, by step: Int) {
         let page = model.selection ?? .overview
         let order = model.visibleGroups(in: page).filter { !$0.isHarnessOwned }.map(\.name)
@@ -207,9 +226,17 @@ import TackroomKit
         private var gaps: [Double] = []
         private var stamps: [CFTimeInterval] = []
         private var marks: [CFTimeInterval] = []
+        /// What each mark was, and the main thread's work (ms) so far when it was made.
+        private var kinds: [(kind: String, work: Double)] = []
+
+        private static var work: Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
 
         /// Notes the moment of a switch, to report the slowest frame after each.
-        func mark() { if link != nil { marks.append(CACurrentMediaTime()) } }
+        func mark(_ kind: String = "switch") {
+            guard link != nil else { return }
+            marks.append(CACurrentMediaTime())
+            kinds.append((kind, Self.work))
+        }
 
         func run(from begin: Double, until end: Double) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MotionTour.park() }
@@ -243,11 +270,29 @@ import TackroomKit
             func pct(_ p: Double) -> Double { sorted.isEmpty ? 0 : sorted[min(Int(Double(sorted.count) * p), sorted.count - 1)] }
             print(String(format: "frames %d  late %d  dropped %d  p50 %.1f ms  p95 %.1f ms  worst %.1f ms  (frame %.1f ms)",
                          gaps.count, late.count, dropped, pct(0.5), pct(0.95), sorted.last ?? 0, frame))
+            if UserDefaults.standard.bool(forKey: "tourTrace") {
+                // Each switch's late frames: when after it, and how long.
+                for (i, m) in marks.enumerated() {
+                    let next = i + 1 < marks.count ? marks[i + 1] : m + 1
+                    let slow = zip(stamps, gaps).filter { $0.0 > m && $0.0 < next && $0.1 > frame * 1.5 }
+                    print(kinds[i].kind, slow.map { String(format: "+%.0f:%.0f", ($0.0 - m) * 1000, $0.1) }.joined(separator: " "))
+                }
+            }
             if !marks.isEmpty {
                 // The longest frame within half a second of each switch.
                 let worst = marks.map { m in zip(stamps, gaps).filter { $0.0 > m && $0.0 < m + 0.5 }.map(\.1).max() ?? 0 }.sorted()
                 print(String(format: "switches %d  slowest frame after a switch: median %.1f ms  mean %.1f ms",
                              worst.count, worst[worst.count / 2], worst.reduce(0, +) / Double(worst.count)))
+                print(String(format: "main thread work from the first click: %.0f ms", Self.work - (kinds.first?.work ?? 0)))
+                // By kind of click: the slowest frame, and the main thread's work until the next click.
+                let ends = kinds.dropFirst().map(\.work) + [Self.work]
+                for kind in Set(kinds.map(\.kind)).sorted() {
+                    let of = kinds.indices.filter { kinds[$0].kind == kind }
+                    let slow = of.map { i in zip(stamps, gaps).filter { $0.0 > marks[i] && $0.0 < marks[i] + 0.5 }.map(\.1).max() ?? 0 }.sorted()
+                    let work = of.map { ends[$0] - kinds[$0].work }.sorted()
+                    print(String(format: "  %@ ×%d  slowest frame: median %.1f ms  worst %.1f ms  work per click: median %.0f ms", kind, of.count,
+                                 slow[slow.count / 2], slow.last ?? 0, work[work.count / 2]))
+                }
             }
             fflush(stdout)
             exit(0)

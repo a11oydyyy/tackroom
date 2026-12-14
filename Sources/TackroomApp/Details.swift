@@ -409,7 +409,7 @@ extension EnvironmentValues {
 }
 
 /// Over the receipt's paper, under its print: the grain and the folds.
-/// A tiled texture and plain gradients, cheap on a receipt of any length.
+/// Sheets of one ready-made texture and plain gradients, cheap on a receipt of any length.
 struct ReceiptWear: View {
     let wear: Double
     let seed: String
@@ -417,9 +417,7 @@ struct ReceiptWear: View {
     var body: some View {
         if wear > 0 {
             ZStack(alignment: .top) {
-                Rectangle()
-                    .fill(ImagePaint(image: PaperGrain.image, scale: 0.5))
-                    .opacity(0.3 + 0.55 * wear)
+                PaperGrain().opacity(0.3 + 0.55 * wear)
                 let folds = ReceiptAge.folds(wear)
                 // Folded in three for a wallet: the first a little under the head, the next a hand lower.
                 let first = 150 + 90 * Postmark.unit(seed, 2)
@@ -458,15 +456,41 @@ struct ReceiptWear: View {
     }
 }
 
-/// Paper fibre: a small tile of faint specks, light and dark, made once.
-enum PaperGrain {
-    static let image: Image = {
+/// Paper fibre: faint specks, light and dark. One sheet is made once and laid
+/// as many times as the receipt is long. Filled as a pattern instead, the whole
+/// receipt was painted speck by speck again at each height it passed through
+/// while its text came in.
+struct PaperGrain: View {
+    /// A sheet's side in points; its pixels are half a point.
+    private static let side: CGFloat = 512
+
+    var body: some View {
+        GeometryReader { box in
+            let columns = Int((box.size.width / Self.side).rounded(.up)), rows = Int((box.size.height / Self.side).rounded(.up))
+            ForEach(0..<max(columns * rows, 0), id: \.self) { i in
+                Self.sheet.offset(x: CGFloat(i % columns) * Self.side, y: CGFloat(i / columns) * Self.side)
+            }
+        }
+    }
+
+    /// The small tile repeated over a sheet.
+    private static let sheet: Image = {
+        let pixels = Int(side) * 2
+        guard let tile, let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: pixels * 4,
+                                                space: CGColorSpaceCreateDeviceRGB(),
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return Image(nsImage: NSImage()) }
+        context.draw(tile, in: CGRect(x: 0, y: 0, width: tile.width, height: tile.height), byTiling: true)
+        guard let sheet = context.makeImage() else { return Image(nsImage: NSImage()) }
+        return Image(decorative: sheet, scale: 2)
+    }()
+
+    private static let tile: CGImage? = {
         let side = 128
         // Core Graphics owns the pixels, so they live as long as the context that draws them.
         guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = context.data else { return Image(nsImage: NSImage()) }
+              let data = context.data else { return nil }
         let pixels = data.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * side)
         var state: UInt64 = 0x9E37_79B9_7F4A_7C15
         func next() -> Double {
@@ -486,72 +510,8 @@ enum PaperGrain {
                 pixels[p] = value; pixels[p + 1] = value; pixels[p + 2] = value; pixels[p + 3] = alpha
             }
         }
-        guard let cg = context.makeImage() else { return Image(nsImage: NSImage()) }
-        return Image(decorative: cg, scale: 1)
+        return context.makeImage()
     }()
-}
-
-// MARK: - Family
-
-/// Which family the pointer is resting on in one list. A row that keeps the
-/// pointer for a moment lights its siblings (same repository or plugin); a
-/// quick pass over the list lights nothing.
-@MainActor final class FamilyGlow: ObservableObject {
-    /// The family lit now, and the row the pointer rests on.
-    @Published private(set) var family: String?
-    @Published private(set) var source: String?
-    private var over: String?
-    private var pending: Task<Void, Never>?
-
-    static let delay = Duration.milliseconds(450)
-    /// Screen check in a stand-in home only: a tour step rests the pointer on a row.
-    static let tourHover = Notification.Name("TackroomTourFamilyHover")
-
-    func hover(_ name: String, family: String?, _ inside: Bool) {
-        if inside {
-            over = name
-            pending?.cancel()
-            // Within the lit family, follow the pointer at once.
-            if let family, family == self.family { source = name; return }
-            clear()
-            guard let family else { return }
-            pending = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: Self.delay) } catch { return }
-                guard let self, self.over == name else { return }
-                withAnimation(.easeOut(duration: 0.28)) { self.family = family; self.source = name }
-            }
-        } else if over == name {
-            over = nil
-            pending?.cancel()
-            // A short grace, so crossing the gap between two siblings doesn't flicker.
-            pending = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-                guard let self, self.over == nil else { return }
-                self.clear()
-            }
-        }
-    }
-
-    private func clear() {
-        guard family != nil else { return }
-        withAnimation(Theme.hoverFade) { family = nil; source = nil }
-    }
-}
-
-/// Behind a row: a faint warm wash while one of its siblings has the pointer.
-/// Its own small view, so only these redraw when the lit family changes.
-struct FamilyWash: View {
-    @ObservedObject var glow: FamilyGlow
-    let name: String
-    let family: String?
-
-    var body: some View {
-        let lit = family != nil && glow.family == family && glow.source != name
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(Theme.familyWash)
-            .opacity(lit ? 1 : 0)
-            .allowsHitTesting(false)
-    }
 }
 
 // MARK: - Margin notes

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7
+
+- Clicking around the app is smoother. Choosing a skill redraws only what changed, and the longest pause when switching pages is about half as long.
+- Tackroom no longer hangs on quitting after a skill was dragged in the list.
+- Skills in a pack's detail page light up under the pointer, and the whole row can be clicked.
+- The update policy button in a pack returns to its normal look when its menu closes.
+- Rows in every list use the same backgrounds: none at rest, light grey under the pointer, a deeper grey with a thin edge when selected.
+
 ## 0.2.6
 
 - Skill packs, project scopes, plugin skills and agent-specific versions, contributed by KyoMio. Skills from one repository appear as a pack that can be switched, pinned and updated together.

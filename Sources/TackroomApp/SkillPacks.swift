@@ -18,7 +18,7 @@ extension LockEntry {
     }
 }
 
-struct PackRow: Identifiable {
+struct PackRow: Identifiable, Equatable {
     let id: String
     let title: String
     let members: [SkillGroup]
@@ -62,11 +62,8 @@ extension AppModel {
         recordInteraction()
         endSpotlight(immediately: true)
         if welcomeShown { closeWelcome() }
-        selectedSkills = []
-        selectedDoc = nil
-        selectedSkill = nil
-        previewedSkill = nil
-        selectedPackID = id
+        if previewedSkill != nil { previewedSkill = nil }
+        picks.now = Picks.Now(pack: id)
     }
 
     func packRow(id: String, members: [SkillGroup]) -> PackRow? {
@@ -254,13 +251,13 @@ struct PackHeader: View {
     let row: PackRow
     let page: SidebarItem
     let expanded: Bool
+    let selected: Bool
     let namespace: Namespace.ID
     let toggle: () -> Void
     @State private var editing = false
     @State private var hovering = false
 
     var body: some View {
-        let selected = model.selectedPackID == row.id
         HStack(spacing: 0) {
             Button { if selected { toggle() } else { model.selectPack(row.id) } } label: {
                 HStack(spacing: 12) {
@@ -310,20 +307,15 @@ struct PackHeader: View {
             .accessibilityLabel(expanded ? L("收合技能包") : L("展開技能包"))
         }
         .padding(.leading, 12)
+        .standsStill()
         .background {
-            if selected {
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card)
-                    .shadow(color: .black.opacity(0.05), radius: 5, y: 2)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.selStroke, lineWidth: 1))
-                    .matchedGeometryEffect(id: "selection", in: namespace)
-            } else if hovering {
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.hover)
-            }
+            RowSurface(selected: selected, hovering: hovering, namespace: namespace)
         }
         .onHover { hovering = $0 }
         .animation(Theme.hoverFade, value: hovering)
         .contextMenu { options }
         .modifier(PackNameDialog(row: row, editing: $editing))
+        .modifier(PackPanel(part: expanded ? .head : .closed))
     }
 
     /// How many members need a look; which ones, and why, is in the hint.
@@ -382,6 +374,13 @@ struct PackHeader: View {
             }
         }
         Button(row.editLabel) { editing = true }
+    }
+}
+
+/// Stands still while other rows are picked; `toggle` reads what is open when it runs.
+extension PackHeader: Equatable {
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.expanded == b.expanded && a.selected == b.selected && a.page == b.page && a.row == b.row && a.namespace == b.namespace
     }
 }
 
@@ -495,10 +494,10 @@ struct PackDetail: View {
             if let remote = pack.remote {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Picker(L("更新方式"), selection: Binding(get: { pack.settings.policy }, set: { policy in
-                            if policy != pack.settings.policy { model.propose { $0.planPackSettings(pack, policy: policy) } }
-                        })) { ForEach(PackPolicy.allCases, id: \.self) { Text($0.label).tag($0) } }
-                        .fixedSize()
+                        Text(L("更新方式"))
+                        PolicyMenu(policy: pack.settings.policy) { policy in
+                            model.propose { $0.planPackSettings(pack, policy: policy) }
+                        }
                         Spacer()
                         Button(L("檢查整包更新")) { model.reviewPack(pack) }
                             .disabled(pack.settings.policy == .pinned || model.isCheckingUpdates)
@@ -559,29 +558,112 @@ struct PackDetail: View {
             if visible.isEmpty { Text(L("沒有符合的項目")).foregroundStyle(Theme.ink2) }
             LazyVStack(spacing: 0) {
                 ReviewPages(items: visible, limit: 8) { page in
-                    ForEach(page, id: \.name) { member in
-                        Button {
-                            model.recordInteraction()
-                            model.selectedSkill = member.name
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "doc.text").foregroundStyle(Theme.ink3)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(member.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                                    if !member.description.isEmpty {
-                                        Text(member.description).font(.system(size: 12)).foregroundStyle(Theme.ink2).lineLimit(1)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Theme.ink3)
-                            }.padding(.vertical, 11).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        if member.name != page.last?.name { Divider() }
+                    PackMemberRows(members: Array(page)) { name in
+                        model.recordInteraction()
+                        model.selectedSkill = name
                     }
                 }
-            }.id(memberSearch).padding(.horizontal, 14).padding(.vertical, 8).card()
+            }.id(memberSearch).padding(.horizontal, 14).padding(.vertical, PackMemberRows.inset).card()
         }.whenChanged(of: row.id) {
             memberSearch = ""
         }
+    }
+}
+
+/// A pack's members on its page. They answer the pointer like the rows of the
+/// list: nothing at rest, a light grey under it, a deeper one while pressed.
+private struct PackMemberRows: View {
+    /// How far the grey stays from the card's edge, the same on every side.
+    static let inset: CGFloat = 6
+    let members: [SkillGroup]
+    let open: (String) -> Void
+    @State private var hovered = SkillRowView.mockHover
+
+    var body: some View {
+        ForEach(Array(members.enumerated()), id: \.element.name) { i, member in
+            Button { open(member.name) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.text").foregroundStyle(Theme.ink3)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(member.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        if !member.description.isEmpty {
+                            Text(member.description).font(.system(size: 12)).foregroundStyle(Theme.ink2).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.system(size: 11))
+                        .foregroundStyle(hovered == member.name ? Theme.ink2 : Theme.ink3)
+                }
+                .standsStill()
+                .padding(.vertical, 11)
+            }
+            .buttonStyle(Surface(hovering: hovered == member.name))
+            .onHover { inside in
+                if inside { hovered = member.name } else if hovered == member.name { hovered = nil }
+            }
+            .animation(Theme.hoverFade, value: hovered)
+            if i < members.count - 1 {
+                // The lines beside the lit row give way to it.
+                Divider().opacity(hovered == member.name || hovered == members[i + 1].name ? 0 : 1)
+                    .animation(Theme.hoverFade, value: hovered)
+            }
+        }
+    }
+
+    private struct Surface: ButtonStyle {
+        let hovering: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            configuration.label
+                .background {
+                    shape.fill(configuration.isPressed ? Theme.rowSel : hovering ? Theme.rowHover : .clear)
+                        .padding(.horizontal, PackMemberRows.inset - 14)
+                }
+                .contentShape(Rectangle())
+                .animation(Theme.press, value: configuration.isPressed)
+        }
+    }
+}
+
+/// How a pack updates. Choosing only opens the preview, so the button keeps
+/// saying how it is now until that is confirmed; the system's own menu button
+/// stayed lit after its menu had closed.
+private struct PolicyMenu: View {
+    let policy: PackPolicy
+    let choose: (PackPolicy) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Menu {
+            // A tick beside the present one, as in any menu of choices.
+            Picker(L("更新方式"), selection: Binding(get: { policy }, set: { if $0 != policy { choose($0) } })) {
+                ForEach(PackPolicy.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing: 8) {
+                Text(policy.label).font(.system(size: 13)).foregroundStyle(Theme.ink)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.ink2)
+            }
+            .padding(.leading, 11).padding(.trailing, 9)
+            .frame(height: 24)
+            .background(shape.fill(Theme.sel))
+            .contentShape(shape)
+        }
+        .menuStyle(.button)
+        .buttonStyle(MenuButton())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .overlay(shape.fill(hovering ? Theme.tint : .clear).allowsHitTesting(false))
+        .onContinuousHover { phase in
+            if case .active = phase { hovering = true } else { hovering = false }
+        }
+        // While a menu is open its button isn't told that the pointer left.
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in hovering = false }
+        .animation(Theme.hoverFade, value: hovering)
+        .accessibilityLabel(L("更新方式"))
+        .accessibilityValue(policy.label)
     }
 }

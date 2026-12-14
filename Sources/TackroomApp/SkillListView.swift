@@ -5,6 +5,7 @@ import TackroomKit
 /// Skill pages (overview, a project, an agent, a tag): list column + detail.
 struct SkillsPage: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var picks: Picks
     let item: SidebarItem
 
     var body: some View {
@@ -38,11 +39,11 @@ struct SkillsPage: View {
                 } else if let path = model.selectedDoc, let doc = model.docs(for: item).first(where: { $0.path == path }) {
                     DocEditor(doc: doc).id(path).transition(.identity)
                 } else if let pack {
-                    PackDetail(row: pack, page: item).id(pack.id)
+                    NextFrame { PackDetail(row: pack, page: item) }.id(pack.id)
                 } else if let name = model.shownSkill(in: item) {
                     // The old detail goes at once and the new one rises in on its
                     // own, so two skills never show through each other.
-                    SkillDetail(name: name, item: item).id(name).transition(.identity)
+                    NextFrame { SkillDetail(name: name, item: item) }.id(name).transition(.identity)
                 } else {
                     EmptyDetail(title: L("沒有符合的 skill"), hint: L("清除搜尋或改為顯示全部。"))
                 }
@@ -116,14 +117,13 @@ struct TickShape: Shape {
 
 struct SkillListColumn: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var picks: Picks
     let item: SidebarItem
     @State private var showOwned = false
     @State private var expandedPacks: Set<String> = []
     @State private var collapsedMatches: Set<String> = []
     @State private var newPackMembers: [SkillGroup] = []
     @State private var newPackName = ""
-    /// The family the pointer rests on in this list.
-    @State private var glow = FamilyGlow()
     @Namespace private var selection
 
     private var showingOwned: Bool { showOwned || !model.searchText.isEmpty }
@@ -259,10 +259,6 @@ struct SkillListColumn: View {
         .onReceive(NotificationCenter.default.publisher(for: MotionTour.togglePack)) { _ in
             for case .pack(let pack) in packItems(shown) { togglePack(pack); break }
         }
-        .onReceive(NotificationCenter.default.publisher(for: FamilyGlow.tourHover)) { note in
-            guard let name = note.object as? String, let group = mine.first(where: { $0.name == name }) else { return }
-            glow.hover(name, family: model.family(of: group), true)
-        }
         .alert(L("合併為技能包…"), isPresented: Binding(get: { !newPackMembers.isEmpty }, set: { if !$0 { newPackMembers = [] } })) {
             TextField(L("技能包名稱"), text: $newPackName)
             Button(L("取消"), role: .cancel) {}
@@ -275,8 +271,8 @@ struct SkillListColumn: View {
             guard let name = model.selectedSkill, let group = model.singleGroup(named: name, in: item) else { return }
             if group.isHarnessOwned { showOwned = true }
             if let id = model.packID(for: group) {
-                expandedPacks.insert(id)
-                collapsedMatches.remove(id)
+                if !expandedPacks.contains(id) { expandedPacks.insert(id) }
+                if collapsedMatches.contains(id) { collapsedMatches.remove(id) }
             }
         }
         .whenChanged(of: model.selectedPackID, initial: true) {
@@ -485,12 +481,12 @@ struct SkillListColumn: View {
             case .header(let title, let n, let hint, let warning): groupHeader(title, n, hint: hint, warning: warning)
             case .row(let group):
                 let part = parts[entry.id]
-                row(group, selected: selected)
-                    .modifier(PackPanel(part: part))
+                row(group, selected: selected, part: part)
                     .transition(packTransition(part))
             case .pack(let pack):
-                PackHeader(row: pack, page: item, expanded: isExpanded(pack), namespace: selection) { togglePack(pack) }
-                    .modifier(PackPanel(part: isExpanded(pack) ? .head : .closed))
+                PackHeader(row: pack, page: item, expanded: isExpanded(pack), selected: model.selectedPackID == pack.id,
+                           namespace: selection) { togglePack(pack) }
+                    .equatable()
             }
         }
     }
@@ -515,94 +511,19 @@ struct SkillListColumn: View {
         }
     }
 
-    @ViewBuilder
-    private func row(_ group: SkillGroup, selected: String?) -> some View {
-            let multi = model.isMultiSelecting
-            let isSelected = multi ? model.selectedSkills.contains(group.name) : (model.selectedDoc == nil && group.name == selected)
-            // Right-click and drag act on the whole selection when this row is part of it.
-            let targets = multi && model.selectedSkills.contains(group.name)
-                ? displayOrder().filter { model.selectedSkills.contains($0) } : [group.name]
-            SkillRowView(group: group, item: item, agentPage: agentID, isSelected: isSelected, multi: multi, namespace: selection,
-                         glow: glow, select: { click(group.name) })
-                .equatable()
-                .modifier(SpotlightRow(lit: model.spotlight.contains(group.name), active: !model.spotlight.isEmpty))
-                .contextMenu {
-                    if targets.count > 1 {
-                        Text("已選取 \(targets.count) 個")
-                        if !isProject, !group.isHarnessOwned, targets.allSatisfy({ model.packs[$0] == nil }) {
-                            Button(L("合併為技能包…")) {
-                                newPackName = ""
-                                newPackMembers = targets.compactMap { model.singleGroup(named: $0, in: item) }
-                            }
-                        }
-                    }
-                    Menu("標籤") { TagMenuItems(names: targets) }
-                    let allPinned = targets.allSatisfy(model.isPinned)
-                    Button(allPinned ? L("取消釘選") : L("釘選")) {
-                        withAnimation(Theme.spring) { targets.forEach { model.setPinned($0, !allPinned) } }
-                    }
-                    if targets.count == 1 {
-                        Button(model.note(of: group.name) == nil ? L("寫備註") : L("改寫備註")) { model.writeNote(for: group.name) }
-                    }
-                    let adoptable = model.adoptableGroups(targets, in: item)
-                    if adoptable.count == 1, let candidate = adoptable.first, model.management(of: candidate, in: item) == .chooseVersion {
-                        Divider()
-                        Button(L("比較並納管…")) {
-                            model.selectedSkills = []
-                            model.selectedSkill = candidate.name
-                            model.requestedComparison = candidate.name
-                        }
-                    } else if !adoptable.isEmpty {
-                        Divider()
-                        Button(adoptable.count == 1 ? L("納入 Tackroom 管理…") : L("納入 Tackroom 管理 \(adoptable.count) 個…")) {
-                            if adoptable.count == 1 { model.proposeAdoption(adoptable[0]) }
-                            else { model.propose { $0.planAdoptMany(adoptable) } }
-                        }
-                    }
-                    let deletable = model.deletableGroups(targets, in: item)
-                    if !deletable.isEmpty {
-                        Divider()
-                        if deletable.count == 1 { RemoveFromAgentMenu(group: deletable[0], item: item) }
-                        Button(role: .destructive) { model.proposeDelete(deletable.map(\.name), in: item) } label: {
-                            Text(deletable.count == 1 ? L("刪除…") : L("刪除 \(deletable.count) 個…"))
-                        }
-                    }
-                }
-                // While dragging, a small chip follows the pointer instead of the whole row.
-                .onDrag {
-                    // A .zip for Finder, Mail or a chat app comes first, so apps that
-                    // take the first type they know get the file, not the name.
-                    let provider = NSItemProvider()
-                    if targets.count == 1, let source = model.exportSource(for: group.name, in: item) {
-                        let name = group.name, model = self.model
-                        provider.suggestedName = name
-                        provider.registerFileRepresentation(forTypeIdentifier: UTType.zip.identifier, visibility: .all) { done in
-                            Task { @MainActor in
-                                let result = await model.tracked(L("正在匯出技能…"), writing: true) {
-                                    Result { try SkillExport.zip(source.path, name: name, recordedFile: source.recorded).url }
-                                }.value
-                                do { done(try result.get(), false, nil) }
-                                catch { done(nil, false, error) }
-                            }
-                            return nil
-                        }
-                    }
-                    // Names, one per line, only for tags in this app's sidebar.
-                    let names = Data(targets.joined(separator: "\n").utf8)
-                    provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .ownProcess) { done in
-                        done(names, nil); return nil
-                    }
-                    // Marks the drag as coming from this list, so dropping it back
-                    // on the window does not start an install.
-                    provider.registerDataRepresentation(forTypeIdentifier: SkillRowDrag.type, visibility: .ownProcess) { done in
-                        done(Data(), nil); return nil
-                    }
-                    return provider
-                } preview: {
-                    DragChip(title: targets.count == 1 ? group.name : L("\(targets.count) 個 skill"),
-                             style: model.tagStyle(for: group.name), stacked: targets.count > 1)
-                }
-                .onTapGesture { click(group.name) }
+    private func row(_ group: SkillGroup, selected: String?, part: PackPart?) -> some View {
+        let multi = model.isMultiSelecting, picked = multi && model.selectedSkills.contains(group.name)
+        return ListRow(group: group, item: item, agentPage: agentID,
+                       isSelected: multi ? picked : (model.selectedDoc == nil && group.name == selected), multi: multi,
+                       // Right-click and drag act on the whole selection when this row is part of it.
+                       targets: picked ? displayOrder().filter(model.selectedSkills.contains) : [group.name],
+                       lit: model.spotlight.contains(group.name), dimming: !model.spotlight.isEmpty, part: part, namespace: selection,
+                       select: { click(group.name) },
+                       makePack: { members in
+                           newPackName = ""
+                           newPackMembers = members
+                       })
+            .equatable()
     }
 
     /// The instruction files this agent reads (or this project holds), above its skills.
@@ -661,9 +582,7 @@ struct SkillListColumn: View {
                     if model.selectedSkills.count < 2 { model.selectedSkills = [] }
                 }
             } else {
-                model.selectedSkills = []
-                model.selectedDoc = nil
-                model.selectedSkill = name
+                model.pickOnly(name)
                 if model.welcomeShown { model.closeWelcome() }
             }
         }
@@ -688,9 +607,7 @@ struct SkillListColumn: View {
         let current = model.shownSkill(in: item).flatMap { order.firstIndex(of: $0) }
         let next = current.map { min(max($0 + by, 0), order.count - 1) } ?? 0
         model.recordInteraction()
-        model.selectedSkills = []
-        model.selectedDoc = nil
-        withAnimation(Theme.spring) { model.selectedSkill = order[next] }
+        withAnimation(Theme.spring) { model.pickOnly(order[next]) }
         if model.welcomeShown { model.closeWelcome() }
         withAnimation(Theme.ease) { proxy.scrollTo("row:" + order[next]) }
     }
@@ -709,6 +626,120 @@ struct SkillListColumn: View {
     }
 }
 
+/// A row with everything around it: its menu, its drag, its place in a pack.
+/// The whole of it stands still unless what it shows or acts on changes, so
+/// picking a skill redraws two rows and not the list.
+struct ListRow: View {
+    @EnvironmentObject private var model: AppModel
+    let group: SkillGroup
+    let item: SidebarItem
+    let agentPage: String?
+    let isSelected: Bool
+    let multi: Bool
+    /// The skills its menu and its drag act on.
+    let targets: [String]
+    let lit: Bool
+    let dimming: Bool
+    let part: PackPart?
+    let namespace: Namespace.ID
+    let select: () -> Void
+    let makePack: ([SkillGroup]) -> Void
+
+    var body: some View {
+        SkillRowView(group: group, item: item, agentPage: agentPage, isSelected: isSelected, multi: multi, namespace: namespace,
+                     select: select)
+            .equatable()
+            .modifier(SpotlightRow(lit: lit, active: dimming))
+            .contextMenu {
+                if targets.count > 1 {
+                    Text("已選取 \(targets.count) 個")
+                    if !item.isProject, !group.isHarnessOwned, targets.allSatisfy({ model.packs[$0] == nil }) {
+                        Button(L("合併為技能包…")) {
+                            makePack(targets.compactMap { model.singleGroup(named: $0, in: item) })
+                        }
+                    }
+                }
+                Menu("標籤") { TagMenuItems(names: targets) }
+                let allPinned = targets.allSatisfy(model.isPinned)
+                Button(allPinned ? L("取消釘選") : L("釘選")) {
+                    withAnimation(Theme.spring) { targets.forEach { model.setPinned($0, !allPinned) } }
+                }
+                if targets.count == 1 {
+                    Button(model.note(of: group.name) == nil ? L("寫備註") : L("改寫備註")) { model.writeNote(for: group.name) }
+                }
+                let adoptable = model.adoptableGroups(targets, in: item)
+                if adoptable.count == 1, let candidate = adoptable.first, model.management(of: candidate, in: item) == .chooseVersion {
+                    Divider()
+                    Button(L("比較並納管…")) {
+                        model.selectedSkills = []
+                        model.selectedSkill = candidate.name
+                        model.requestedComparison = candidate.name
+                    }
+                } else if !adoptable.isEmpty {
+                    Divider()
+                    Button(adoptable.count == 1 ? L("納入 Tackroom 管理…") : L("納入 Tackroom 管理 \(adoptable.count) 個…")) {
+                        if adoptable.count == 1 { model.proposeAdoption(adoptable[0]) }
+                        else { model.propose { $0.planAdoptMany(adoptable) } }
+                    }
+                }
+                let deletable = model.deletableGroups(targets, in: item)
+                if !deletable.isEmpty {
+                    Divider()
+                    if deletable.count == 1 { RemoveFromAgentMenu(group: deletable[0], item: item) }
+                    Button(role: .destructive) { model.proposeDelete(deletable.map(\.name), in: item) } label: {
+                        Text(deletable.count == 1 ? L("刪除…") : L("刪除 \(deletable.count) 個…"))
+                    }
+                }
+            }
+            // While dragging, a small chip follows the pointer instead of the whole row.
+            .onDrag {
+                // A .zip for Finder, Mail or a chat app comes first, so apps that
+                // take the first type they know get the file, not the name.
+                let provider = NSItemProvider()
+                if targets.count == 1, let source = model.exportSource(for: group.name, in: item) {
+                    let name = group.name, model = self.model
+                    provider.suggestedName = name
+                    provider.registerFileRepresentation(forTypeIdentifier: UTType.zip.identifier, visibility: .all) { done in
+                        Task { @MainActor in
+                            let result = await model.tracked(L("正在匯出技能…"), writing: true) {
+                                Result { try SkillExport.zip(source.path, name: name, recordedFile: source.recorded).url }
+                            }.value
+                            do { done(try result.get(), false, nil) }
+                            catch { done(nil, false, error) }
+                        }
+                        return nil
+                    }
+                }
+                // Names, one per line, only for tags in this app's sidebar.
+                let names = Data(targets.joined(separator: "\n").utf8)
+                provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .ownProcess) { done in
+                    done(names, nil); return nil
+                }
+                // Marks the drag as coming from this list, so dropping it back
+                // on the window does not start an install.
+                provider.registerDataRepresentation(forTypeIdentifier: SkillRowDrag.type, visibility: .ownProcess) { done in
+                    done(Data(), nil); return nil
+                }
+                return provider
+            } preview: {
+                DragChip(title: targets.count == 1 ? group.name : L("\(targets.count) 個 skill"),
+                         style: model.tagStyle(for: group.name), stacked: targets.count > 1)
+            }
+            .onTapGesture(perform: select)
+            .modifier(PackPanel(part: part))
+    }
+}
+
+/// `select` and `makePack` read the selection when they run, so older copies
+/// of them are as good as new ones.
+extension ListRow: Equatable {
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.isSelected == b.isSelected && a.multi == b.multi && a.lit == b.lit && a.dimming == b.dimming && a.part == b.part
+            && a.targets == b.targets && a.agentPage == b.agentPage && a.item == b.item && a.group == b.group
+            && a.namespace == b.namespace
+    }
+}
+
 /// One 72 pt row: tag tile, name (with the managed mark) and age, the
 /// description, then tag · status · agents. Only states that need the
 /// user carry color; ages and tags sit in the third ink.
@@ -720,23 +751,73 @@ struct SkillRowView: View {
     let isSelected: Bool
     var multi = false
     let namespace: Namespace.ID
-    /// Lights this row while a sibling has the pointer.
-    let glow: FamilyGlow
     /// What a click on the row does (also a ⌘ or ⇧ click on its agent icons).
     var select: () -> Void = {}
     @State private var hovering = false
+
+    var body: some View {
+        SkillRowText(group: group, item: item, agentPage: agentPage, hovering: hovering, select: select)
+            .equatable()
+            .standsStill()
+            .padding(.horizontal, 12)
+            .frame(height: 72)
+            .background {
+                RowSurface(selected: isSelected, hovering: hovering || Self.mockHover == group.name,
+                           id: multi ? "selection-\(group.name)" : "selection", namespace: namespace)
+            }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .animation(Theme.hoverFade, value: hovering)
+            .transition(.asymmetric(insertion: Motion.rise(), removal: Motion.leave))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityActions {
+                if agentPage == nil {
+                    ForEach(group.activeHarnessIDs, id: \.self) { id in
+                        if let a = model.adapter(id) {
+                            Button(L("打開 \(a.name)")) { RowAgentStack.open(id, skill: group.name, model: model) }
+                        }
+                    }
+                }
+            }
+    }
+
+    /// Screen check in a stand-in home only: `-mockRowHover <skill>` draws that row as under the pointer.
+    static let mockHover: String? = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
+        ? UserDefaults.standard.string(forKey: "mockRowHover") : nil
+}
+
+/// A row redraws when what it shows changes, not each time the list does (a
+/// new selection elsewhere). `select` reads the selection when it runs, so an
+/// older copy of it is as good as a new one.
+extension SkillRowView: Equatable {
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.group == b.group && a.item == b.item && a.agentPage == b.agentPage && a.isSelected == b.isSelected
+            && a.multi == b.multi && a.namespace == b.namespace
+    }
+}
+
+/// What a row says, apart from what it stands on: picking a row only moves the
+/// surface under it, so its words are not worked out again.
+private struct SkillRowText: View {
+    @EnvironmentObject private var model: AppModel
+    let group: SkillGroup
+    let item: SidebarItem
+    let agentPage: String?
+    let hovering: Bool
+    let select: () -> Void
     /// Goes up when this skill comes under management, so the mark draws itself once then.
     @State private var adopted = 0
 
     var body: some View {
         let style = model.tagStyle(for: group.name)
-        let tags = model.tags(of: name)
+        let tags = model.tags(of: group.name)
         let sort = model.listFilter == .attention ? .smart : model.displayedSort
         HStack(spacing: 12) {
             PathIcon(d: style.icon, size: 20, lineWidth: 1.7)
                 .foregroundStyle(style.color)
                 .frame(width: 40, height: 40)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.soft))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.rowTile))
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(group.name)
@@ -804,52 +885,13 @@ struct SkillRowView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 72)
-        .background {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Theme.card)
-                    .shadow(color: .black.opacity(0.05), radius: 5, y: 2)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(multi ? Theme.brandSoft : Theme.selStroke, lineWidth: 1))
-                    .matchedGeometryEffect(id: multi ? "selection-\(group.name)" : "selection", in: namespace)
-            } else if hovering {
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.hover)
-            }
-        }
-        .background { FamilyWash(glow: glow, name: group.name, family: family) }
-        .contentShape(Rectangle())
-        .onHover {
-            hovering = $0
-            glow.hover(group.name, family: family, $0)
-        }
         .whenChanged(of: group.managementEntry != nil) { was, now in if now && !was { adopted += 1 } }
-        .animation(Theme.hoverFade, value: hovering)
-        .transition(.asymmetric(insertion: Motion.rise(), removal: Motion.leave))
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityActions {
-            if agentPage == nil {
-                ForEach(group.activeHarnessIDs, id: \.self) { id in
-                    if let a = model.adapter(id) {
-                        Button(L("打開 \(a.name)")) { RowAgentStack.open(id, skill: group.name, model: model) }
-                    }
-                }
-            }
-        }
     }
-
-    private var name: String { group.name }
-    private var family: String? { model.family(of: group) }
 }
 
-/// A row redraws when what it shows changes, not each time the list does (a
-/// new selection elsewhere). `select` reads the selection when it runs, so an
-/// older copy of it is as good as a new one.
-extension SkillRowView: Equatable {
+extension SkillRowText: Equatable {
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.group == b.group && a.item == b.item && a.agentPage == b.agentPage && a.isSelected == b.isSelected
-            && a.multi == b.multi && a.namespace == b.namespace && a.glow === b.glow
+        a.hovering == b.hovering && a.agentPage == b.agentPage && a.item == b.item && a.group == b.group
     }
 }
 
@@ -885,11 +927,11 @@ struct RowAgentStack: View {
                         .foregroundStyle(Theme.ink2)
                         .padding(.horizontal, 5)
                         .frame(height: 17)
-                        .background(Capsule().fill(Theme.soft))
+                        .background(Capsule().fill(Theme.rowTile))
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.button)
-                .buttonStyle(.plain)
+                .buttonStyle(MenuButton())
                 .menuIndicator(.hidden)
                 .hoverWash(Capsule())
                 .accessibilityLabel(L("另外 \(more.count) 個 agent"))
@@ -1476,4 +1518,13 @@ struct ReconnectButton: View {
 
 enum SkillRowDrag {
     static let type = "local.tackroom.skill-row"
+
+    /// Takes back the .zip promised by the last row dragged. The promise stays
+    /// on the drag pasteboard after the drag, and on quitting macOS has every
+    /// promise kept while the main thread waits, which the export needs: the
+    /// app never finished quitting.
+    static func withdraw(from pasteboard: NSPasteboard = NSPasteboard(name: .drag)) {
+        guard pasteboard.types?.contains(NSPasteboard.PasteboardType(type)) == true else { return }
+        pasteboard.clearContents()
+    }
 }

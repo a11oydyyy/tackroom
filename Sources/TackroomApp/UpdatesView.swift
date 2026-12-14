@@ -71,17 +71,11 @@ struct TileRow<Lines: View>: View {
             VStack(alignment: .leading, spacing: 0) { lines }
             Spacer(minLength: 0)
         }
+        .standsStill()
         .padding(.horizontal, 12)
         .frame(height: 72)
         .background {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card)
-                    .shadow(color: .black.opacity(0.05), radius: 5, y: 2)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.selStroke, lineWidth: 1))
-                    .matchedGeometryEffect(id: "selection", in: namespace)
-            } else if hovering {
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.hover)
-            }
+            RowSurface(selected: isSelected, hovering: hovering, namespace: namespace)
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

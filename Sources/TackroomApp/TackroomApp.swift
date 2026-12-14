@@ -32,7 +32,9 @@ private enum TackroomEntry {
 
 struct TackroomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var model = AppModel()
+    /// Held, not observed: observing it here worked out every window and menu
+    /// again at each change. The parts that depend on it observe it themselves.
+    @State private var model = AppModel()
     @StateObject private var updates = AppUpdates()
 
     var body: some Scene {
@@ -54,10 +56,7 @@ struct TackroomApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .appInfo) {
-                if updates.available {
-                    Button(L("檢查更新…")) { updates.check() }
-                        .disabled(!updates.canCheck || model.isWriting)
-                }
+                if updates.available { UpdateCommand(model: model, updates: updates) }
             }
             CommandGroup(before: .sidebar) {
                 AppearanceMenu()
@@ -86,9 +85,7 @@ struct TackroomApp: App {
                 Button("文件") { model.selection = .docs }.keyboardShortcut("5")
                 Button("MCP") { model.selection = .mcp }.keyboardShortcut("6")
                 Divider()
-                Button("自動分類…") { model.openAutoTag() }
-                    .keyboardShortcut("t", modifiers: [.command, .shift])
-                    .disabled(!model.hasScanned)
+                AutoTagCommand(model: model)
             }
             CommandGroup(replacing: .help) {
                 // Every shortcut in one place, as a menu (no extra window).
@@ -108,6 +105,26 @@ struct TackroomApp: App {
     }
 }
 
+private struct UpdateCommand: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var updates: AppUpdates
+
+    var body: some View {
+        Button(L("檢查更新…")) { updates.check() }
+            .disabled(!updates.canCheck || model.isWriting)
+    }
+}
+
+private struct AutoTagCommand: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Button("自動分類…") { model.openAutoTag() }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(!model.hasScanned)
+    }
+}
+
 private struct MainWindowContent: View {
     static let size = NSSize(width: 1180, height: 760)
     let model: AppModel
@@ -115,6 +132,7 @@ private struct MainWindowContent: View {
     var body: some View {
         ContentView()
             .environmentObject(model)
+            .environmentObject(model.picks)
             .environment(\.locale, AppLanguage.locale)
             .frame(minWidth: 900, minHeight: 540)
             .background(WindowHook())
@@ -150,7 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.applyLaunchAppearance(snapshot: snapshot != nil)
         // A screen check (`-snapshot`) stays in the background, so typing
         // meant for another app never lands in this one.
-        if snapshot == nil { NSApp.activate(ignoringOtherApps: true) }
+        // So does a tour in a stand-in home.
+        if snapshot == nil, !MotionTour.asked { NSApp.activate(ignoringOtherApps: true) }
         // Set the Settings title as its window opens and back up the main window hook.
         for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didEndLiveResizeNotification,
                      NSWindow.didExitFullScreenNotification] {
@@ -316,6 +335,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.toolbarStyle = .unified
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        SkillRowDrag.withdraw()
+        return .terminateNow
     }
 
     // Keep running in the menu bar after the window closes.

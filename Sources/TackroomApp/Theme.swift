@@ -34,6 +34,12 @@ enum Theme {
     /// Hover wash laid over buttons and chips in the panes.
     static let tint = dynamicA(0x000000, 0.05, 0xFFFFFF, 0.08)
     static let sel = dynamicA(0x000000, 0.055, 0xFFFFFF, 0.07)
+    /// A list row under the pointer, then selected (see `RowSurface`).
+    static let rowHover = dynamicA(0x000000, 0.026, 0xFFFFFF, 0.035)
+    static let rowSel = dynamicA(0x000000, 0.046, 0xFFFFFF, 0.07)
+    /// The tile behind a row's icon: see-through, so it stays a step above the
+    /// row on the window, in a pack's panel and on a selected row alike.
+    static let rowTile = dynamicA(0x2A2816, 0.062, 0xFFFFFF, 0.08)
     static var line: Color { increaseContrast ? dynamicA(0x000000, 0.22, 0xFFFFFF, 0.24) : dynamicA(0x000000, 0.07, 0xFFFFFF, 0.07) }
     static let hair = dynamicA(0x000000, 0.08, 0xFFFFFF, 0.09)
     static let pillBg = dynamicA(0x000000, 0.05, 0xFFFFFF, 0.06)
@@ -42,8 +48,6 @@ enum Theme {
     static let brand = dynamic(0xA4502A, 0xD9774F)
     // Terracotta for controls with white labels.
     static let brandFill = dynamic(0xA4502A, 0xA54F30)
-    /// Behind a row whose sibling has the pointer: a breath of the brand.
-    static let familyWash = dynamicA(0xA4502A, 0.055, 0xD9774F, 0.075)
     static let brandSoft = dynamicA(0xA4502A, 0.32, 0xD9774F, 0.45)
     static let solid = dynamic(0x191917, 0xF0EFEB)
     static let onSolid = dynamic(0xFFFFFF, 0x1B1B1A)
@@ -782,6 +786,13 @@ private struct HoverTintBody: View {
     }
 }
 
+/// A button that opens a menu. It takes no notice of being pressed: the press
+/// ends inside the menu, where the button never hears of it, so the system's
+/// styles left it lit or dimmed after the menu had closed.
+struct MenuButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label.contentShape(Rectangle()) }
+}
+
 /// Hover wash for buttons that draw their own shape (pills, round icons).
 struct HoverWash<S: Shape>: ViewModifier {
     let shape: S
@@ -841,5 +852,34 @@ extension View {
     /// (fades only, with reduced motion).
     func arrives(_ shown: Bool) -> some View {
         opacity(shown ? 1 : 0).offset(y: shown || Theme.reduceMotion ? 0 : 6)
+    }
+}
+
+extension View {
+    /// What a row says, kept on a layer of its own. Put it before the
+    /// background the row stands on: while a selection moves or fades there,
+    /// texts sharing its layer were drawn again on every frame.
+    func standsStill() -> some View { compositingGroup() }
+}
+
+/// What a list row stands on, the same in every list and inside a pack's panel:
+/// nothing at rest, a light grey under the pointer, a deeper grey with a thin
+/// edge when selected. All neutral and see-through, so selected is always the
+/// strongest wherever the row sits. A state shows in the row's words, never here.
+struct RowSurface: View {
+    let selected: Bool
+    let hovering: Bool
+    var id = "selection"
+    let namespace: Namespace.ID
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        if selected {
+            shape.fill(Theme.rowSel)
+                .overlay(shape.strokeBorder(Theme.selStroke, lineWidth: 1))
+                .matchedGeometryEffect(id: id, in: namespace)
+        } else if hovering {
+            shape.fill(Theme.rowHover)
+        }
     }
 }

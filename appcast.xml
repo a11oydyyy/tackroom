@@ -4,18 +4,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Tackroom</title>
         <item>
-            <title>0.2.6</title>
-            <pubDate>Sun, 13 Dec 2026 19:02:00 -0800</pubDate>
-            <sparkle:version>0.2.6</sparkle:version>
-            <sparkle:shortVersionString>0.2.6</sparkle:shortVersionString>
+            <title>0.2.7</title>
+            <pubDate>Mon, 14 Dec 2026 00:11:04 -0800</pubDate>
+            <sparkle:version>0.2.7</sparkle:version>
+            <sparkle:shortVersionString>0.2.7</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-            <description><![CDATA[<p>新增技能包、專案層級與 agent 專屬版本（KyoMio 貢獻）。詳情頁的 agent 改回一排圖示，技能包在列表中自成一組，展開與收合加入動畫。Gemini CLI 改用 Gemini 標誌。</p>
-<p>Adds skill packs, project scopes and agent-specific versions, contributed by KyoMio. The skill page shows agents as one row of icons again. Packs are grouped in the list and open with a short animation. Gemini CLI uses the Gemini mark.</p>
+            <description><![CDATA[<p>隨意點選更順，停頓與掉幀約少一半。修正拖動過 skill 後退出會卡住的問題。技能包成員加上懸停底色，「更新方式」選單收回後按鈕會回到原樣。</p>
+<p>Clicking around is smoother, with about half the dropped frames. Tackroom no longer hangs on quitting after a skill was dragged. Skills in a pack’s detail page light up under the pointer, and the update policy button returns to its normal look when its menu closes.</p>
 ]]></description>
-            <enclosure url="https://github.com/a11oydyyy/tackroom/releases/download/v0.2.6/Tackroom-0.2.6-macOS.zip" length="20082564" type="application/octet-stream" sparkle:edSignature="ljFCQ4RO3HOLXXj/H/6ZphqyVQc8bG0LK8qe5pmjuBGnfhKMg0jS7HecH+WOnEQDRLY0mV9fMAz53I233wCsDw=="></enclosure>
+            <enclosure url="https://github.com/a11oydyyy/tackroom/releases/download/v0.2.7/Tackroom-0.2.7-macOS.zip" length="20158044" type="application/octet-stream" sparkle:edSignature="wVk0jEOVoWI76kAZF7zgAxpljYtcVOsoJHzECqnqEanxZIhs6BsaPVVyTm3OnE7+rG6ut9wdEACtDN9hvprpAA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: idhiA2JbCHiRpJ86SsXDgEjSIxtGmqkJx8viFdbvxKWoHJXolDVuWQZ7QpqN6M6fOORhh9PlU16vpmRZt37HCA==
-length: 1570
+edSignature: R6ha5e6jwZAhToHeCWIkXYQD4IFdsy4leqIGncfKOaduyXj3PGPBmF6utlT8DAo/m5zGsdPjBtWGB4Vugb3SCA==
+length: 1584
 -->

@@ -20,7 +20,7 @@ swift build -c release $ARCH_FLAGS --product TackroomApp
 swift build -c release $ARCH_FLAGS --product tackroom
 BIN=$(swift build -c release $ARCH_FLAGS --show-bin-path)
 BUNDLE_ID=${TACKROOM_BUNDLE_ID:-local.tackroom.app}
-VERSION=0.2.6
+VERSION=0.2.7
 SPARKLE=(.build/artifacts/*/Sparkle/Sparkle.xcframework(N))
 [[ ${#SPARKLE} -eq 1 ]] || { echo "Expected one SwiftPM Sparkle artifact" >&2; exit 1; }
 APP=build/Tackroom.app
