@@ -142,7 +142,6 @@
 "格式有誤" = "Invalid format";
 "SKILL.md 開頭的名稱或說明格式不正確，部分 agent 可能會略過。" = "The name or description at the top of SKILL.md is not formatted correctly; some agents may skip it.";
 "尚未納入 Tackroom 管理" = "Not managed by Tackroom yet";
-"納入管理…" = "Manage…";
 "目前沒有 agent 使用" = "No agent uses it now";
 "已忽略：" = "Ignored: ";
 "恢復提醒" = "Show Again";
@@ -1605,3 +1604,14 @@
 "擁有者可讀寫，其他人可讀" = "The owner can read and write. Others can read.";
 "僅擁有者可讀寫與執行" = "Only the owner can read, write and execute";
 "擁有者可讀寫與執行，其他人可讀與執行" = "The owner can read, write and execute. Others can read and execute.";
+"適配版" = "Variants";
+"共用目錄有尚未納管的副本" = "The shared folder has an unmanaged copy";
+"會先預覽納入管理，再預覽這項變更。" = "You will preview bringing it under management first, then this change.";
+"已排除 Git 追蹤，使用捷徑。可在「更多動作」變更。" = "Excluded from Git, using a symlink. Change this in More actions.";
+"未排除 Git 追蹤，使用可提交的獨立副本。可在「更多動作」變更。" = "Not excluded from Git, using a separate copy you can commit. Change this in More actions.";
+"點一下整包開啟" = "click to turn on the whole pack";
+"點一下整包關閉" = "click to turn off the whole pack";
+"按右鍵可整包關閉" = "Right-click to turn off the whole pack";
+"沒有可開關的成員" = "No members to switch";
+"拷貝簡介" = "Copy Description";
+"%lld 個需留意" = "%lld need attention";

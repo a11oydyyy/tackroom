@@ -23,7 +23,7 @@ the app's own icon instead.
 | deepseek.png | DeepSeek Harness | https://github.com/deepseek-ai (organisation avatar) |
 | devin.png | Devin | https://devin.ai (site icon) |
 | droid.png | Factory Droid | https://factory.ai (site icon) |
-| gemini-cli.png | Gemini CLI | https://geminicli.com (site icon) |
+| gemini-cli.png | Gemini CLI | https://gemini.google.com (site icon, the Gemini mark; fetched 2026-12-14) |
 | goose.png | Goose | https://github.com/block/goose (`ui/desktop/src/images/icon-512.png`, Apache-2.0) |
 | hermes.png | Hermes Agent | https://github.com/NousResearch/hermes-agent (`assets/icon-master.svg`, MIT) |
 | junie.png | Junie | https://junie.jetbrains.com (touch icon) |

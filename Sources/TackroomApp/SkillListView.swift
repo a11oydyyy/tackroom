@@ -256,6 +256,9 @@ struct SkillListColumn: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.win)
         .task { SpotlightDemo.startIfAsked(model); MotionTour.startIfAsked(model) }
+        .onReceive(NotificationCenter.default.publisher(for: MotionTour.togglePack)) { _ in
+            for case .pack(let pack) in packItems(shown) { togglePack(pack); break }
+        }
         .onReceive(NotificationCenter.default.publisher(for: FamilyGlow.tourHover)) { note in
             guard let name = note.object as? String, let group = mine.first(where: { $0.name == name }) else { return }
             glow.hover(name, family: model.family(of: group), true)
@@ -463,24 +466,51 @@ struct SkillListColumn: View {
         return result
     }
 
+    /// Each opened pack's members follow its header; this says which rows they are.
+    private func packParts(_ items: [ListItem]) -> [String: PackPart] {
+        var parts: [String: PackPart] = [:]
+        for entry in items {
+            guard case .pack(let pack) = entry, isExpanded(pack) else { continue }
+            for (i, member) in pack.members.enumerated() {
+                parts["row:" + member.name] = .member(index: i, count: pack.members.count)
+            }
+        }
+        return parts
+    }
+
     private func rows(_ items: [ListItem], selected: String?) -> some View {
-        ForEach(items) { entry in
+        let parts = packParts(items)
+        return ForEach(items) { entry in
             switch entry {
             case .header(let title, let n, let hint, let warning): groupHeader(title, n, hint: hint, warning: warning)
-            case .row(let group): row(group, selected: selected)
+            case .row(let group):
+                let part = parts[entry.id]
+                row(group, selected: selected)
+                    .modifier(PackPanel(part: part))
+                    .transition(packTransition(part))
             case .pack(let pack):
-                PackHeader(row: pack, page: item, expanded: isExpanded(pack)) {
-                    let closing = isExpanded(pack)
-                    if !model.searchText.isEmpty {
-                        if closing { collapsedMatches.insert(pack.id) } else { collapsedMatches.remove(pack.id) }
-                    } else if closing {
-                        model.endSpotlight()
-                        expandedPacks.remove(pack.id)
-                    } else { expandedPacks.insert(pack.id) }
-                    if closing, let name = model.selectedSkill, pack.members.contains(where: { $0.name == name }) {
-                        model.selectPack(pack.id)
-                    }
-                }
+                PackHeader(row: pack, page: item, expanded: isExpanded(pack), namespace: selection) { togglePack(pack) }
+                    .modifier(PackPanel(part: isExpanded(pack) ? .head : .closed))
+            }
+        }
+    }
+
+    private func packTransition(_ part: PackPart?) -> AnyTransition {
+        if case .member(let i, let n) = part { return Motion.packMember(index: i, count: n) }
+        return .asymmetric(insertion: Motion.rise(), removal: Motion.leave)
+    }
+
+    private func togglePack(_ pack: PackRow) {
+        let closing = isExpanded(pack)
+        withAnimation(Motion.packToggle(opening: !closing)) {
+            if !model.searchText.isEmpty {
+                if closing { collapsedMatches.insert(pack.id) } else { collapsedMatches.remove(pack.id) }
+            } else if closing {
+                model.endSpotlight()
+                expandedPacks.remove(pack.id)
+            } else { expandedPacks.insert(pack.id) }
+            if closing, let name = model.selectedSkill, pack.members.contains(where: { $0.name == name }) {
+                model.selectPack(pack.id)
             }
         }
     }

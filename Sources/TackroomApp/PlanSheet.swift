@@ -84,7 +84,7 @@ private struct AdoptionChoices: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(review.paths.enumerated()), id: \.offset) { index, path in
                         HStack {
-                            Text(Paths.abbreviate(path)).fontWeight(.medium).textSelection(.enabled)
+                            Text(Paths.abbreviate(path)).fontWeight(.semibold).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 6)
                             if review.canChooseSource {
@@ -216,25 +216,27 @@ struct PreviewList: View {
             if long {
                 HStack(spacing: 6) {
                     Button(L("全部")) { filter = nil }
-                        .foregroundStyle(selected == nil ? Theme.brand : Theme.ink2)
+                        .fontWeight(selected == nil ? .semibold : .regular)
+                        .foregroundStyle(selected == nil ? Theme.ink : Theme.ink2)
                     ForEach(kinds, id: \.self) { kind in
                         let count = lines.count { $0.kind == kind }
                         if count > 0 {
                             Button { filter = selected == kind ? nil : kind } label: {
                                 HStack(spacing: 4) {
-                                    Image(systemName: icon(kind))
-                                    Text("\(count)").monospacedDigit()
+                                    Image(systemName: icon(kind)).foregroundStyle(color(kind))
+                                    Text("\(count)").monospacedDigit().fontWeight(selected == kind ? .semibold : .regular)
+                                        .foregroundStyle(Theme.ink)
                                 }
-                                .foregroundStyle(color(kind))
                                 .padding(.horizontal, 6).frame(height: 22)
-                                .background(selected == kind ? color(kind).opacity(0.14) : Theme.soft, in: Capsule())
+                                .background(Theme.soft, in: Capsule())
+                                .overlay(Capsule().strokeBorder(selected == kind ? Theme.selStroke : .clear))
                             }
-                            .help(label(kind))
+                            .controlHint(label(kind), wash: false)
                             .accessibilityLabel(label(kind) + " \(count)")
                             .accessibilityAddTraits(selected == kind ? .isSelected : [])
                         }
                     }
-                }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                }.buttonStyle(.plain).font(.system(size: 12))
                 if lines.count > 20 { ReviewSearch(text: $query) }
             }
             if visible.isEmpty && !lines.isEmpty { Text(L("沒有符合的項目")).foregroundStyle(Theme.ink2) }

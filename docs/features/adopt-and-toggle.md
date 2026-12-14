@@ -10,14 +10,14 @@ Tackroom can manage a local skill in its store or keep a linked skill in its ori
 - `adopt-permissions` compares copies with identical content and different permissions. The user chooses a source and previews the result. Activity can restore the original modes.
 - `repair-link` redirects eligible broken personal shortcuts to an existing skill folder with the same name.
 - `toggle-switch` previews a change to one agent. After a global switch, Tackroom updates affected readers and their project views, the lock and Activity.
-- `toggle-overflow` keeps active agents and warnings visible. The expand button shows the remaining agents.
+- `toggle-overflow` keeps active agents and warnings visible. The `+N` chip shows the remaining agents.
 
 ## How to get to it (user POV)
 
 - Select a skill. The actions below its description let you manage it, compare different versions, dismiss a reminder or restore it. A working external link can stay in place. For a broken personal link, choose `重新定位…` and select the matching folder.
-- Click `納入管理…`. For equal files with different permissions, choose which copy to use, then check the affected paths and shared readers before confirming. If access is denied, reveal the path in Finder, check permissions and retry.
+- Click `未管理` below the skill name (it lights up under the pointer), or choose `納入 Tackroom 管理…` in the `…` menu. For equal files with different permissions, choose which copy to use, then check the affected paths and shared readers before confirming. If access is denied, reveal the path in Finder, check permissions and retry.
 - For an unmanaged skill, `啟用…` or `停用…` starts the required steps. If you must choose a version, compare the files first. Confirm each preview separately. Cancel any preview to stop there.
-- In `使用的 agent`, check the status beside each agent. Use a switch to open a preview. A shared folder may keep a skill readable even when the agent's own switch is off. Use `顯示全部` and `收起` to expand or collapse the list.
+- In `使用的 agent`, each agent is one icon: full colour when on, grey when off, half-lit with a ring when it reads the skill through another folder. Rest the pointer on an icon for its name and state, and click it to open a preview. The shared folder has its own icon at the end of the row and may keep a skill readable even when the agent's own switch is off. Use `+N` and `收起` to expand or collapse the row.
 - Launch `TackroomApp` in isolated mode with `-proposeAdopt <skill> -autoConfirm <seconds>`.
 
 ## Driving it with scripts/verify-tackroom.sh
@@ -34,7 +34,7 @@ Preconditions:
 - **Confirm adoption.** Adopt `alpha-skill` in isolated mode. Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/adopt-and-toggle/adopt-confirmed.png" -- -proposeAdopt alpha-skill -autoConfirm 2 -appearance light`. PNG captures the updated window.
 - **Verify store and symlinks.** Inspect isolated state and CLI status. Run `./scripts/verify-tackroom.sh inspect` and `./scripts/verify-tackroom.sh cli -- status alpha-skill --json`. `tackroom.lock` contains `alpha-skill`, `.claude/skills/alpha-skill` is a symlink into `.tackroom/store/skills/alpha-skill`, `.Trash` holds the replaced original folder, and `git log` shows the `[gui]` commit.
 - **Preview and confirm a switch.** After adopting `alpha-skill`, run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/adopt-and-toggle/switch.png" -- -selectSkill alpha-skill -proposeSwitch codex@on -welcomeSeen YES`. Check that Codex has no new link. Repeat with `-autoConfirm 0.2`, then with `codex@off` and the same delay. Verify each step with `./scripts/verify-tackroom.sh cli -- status alpha-skill --json`. Claude stays enabled throughout.
-- **Fold extra agents.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/adopt-and-toggle/agents-folded.png" -- -welcomeSeen YES -selectSkill alpha-skill -agentRowExpanded NO -mockAgents Windsurf,Kiro,Cline,Amp,Goose,Zed,Roo,Kilo,Warp,Junie,Qodo,Trae`, then the same with `-agentRowExpanded YES` into `agents-expanded.png`. The first PNG shows all active agents and an expand button. The second shows the full list and `收起`. Scroll down to inspect the last rows.
+- **Fold extra agents.** Run `./scripts/verify-tackroom.sh snapshot "$TACKROOM_VERIFY_DIR/artifacts/adopt-and-toggle/agents-folded.png" -- -welcomeSeen YES -selectSkill alpha-skill -agentRowExpanded NO -mockAgents Windsurf,Kiro,Cline,Amp,Goose,Zed,Roo,Kilo,Warp,Junie,Qodo,Trae`, then the same with `-agentRowExpanded YES` into `agents-expanded.png`. The first PNG shows all active agents and a `+N` chip on one line. The second shows every icon and `收起`.
 
 ## Gotchas
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.6
+
+- Skill packs, project scopes, plugin skills and agent-specific versions, contributed by KyoMio. Skills from one repository appear as a pack that can be switched, pinned and updated together.
+- Register a project in the sidebar and turn skills on for that project only, through a link kept out of Git or as an independent copy you can commit.
+- Keep a separate version of a skill for an agent that needs different instructions. An optional command line agent of your choice can help adapt or merge the text.
+- See which plugin provides a skill, and make an independent copy to customize it.
+- Differences in file permissions can be reviewed, and broken links can be reconnected to a skill folder. Switching a skill on or off refreshes only what changed.
+- The skill page shows agents as one row of icons again, with each explanation in the note under the pointer. Descriptions show two lines and open with a click. Notices and tag capsules are aligned.
+- In the list, a pack and its members share one quiet panel and open and close with a short animation. A closed pack shows how many of its skills need attention and which agents use them.
+- Gemini CLI is shown with the Gemini mark.
+
 ## 0.2.5
 
 - Run Tackroom on macOS 13 Ventura or later. The universal download supports Apple silicon and Intel. A smaller Intel download is also available.

@@ -78,7 +78,7 @@ struct AdaptationSheet: View {
             Text(L("將 SKILL.md 與適配說明交給 \(selection.label)，檢視差異後再套用。"))
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 6) {
-                Text(L("適配說明")).font(.subheadline.weight(.medium))
+                Text(L("適配說明")).font(.subheadline.weight(.semibold))
                 TextEditor(text: $instructions)
                     .font(.body).scrollContentBackground(.hidden).padding(6)
                     .frame(height: 108).disabled(working)

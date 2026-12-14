@@ -10,17 +10,14 @@ struct PluginSkillActions: View {
 
     var body: some View {
         if let placement = group.placements.first(where: { $0.plugin == plugin }) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label(L("外掛更新會替換原件。建立獨立副本後即可自行修改。"), systemImage: "lock")
-                    .font(Typeface.aux).foregroundStyle(Theme.ink2)
-                actions(placement)
-            }
+            actions(placement)
         }
     }
 
     private func actions(_ placement: Placement) -> some View {
             HStack(spacing: 8) {
-                Text(details).lineLimit(2).help(details)
+                Label(details, systemImage: "lock").lineLimit(2)
+                    .hint(details + "\n" + L("外掛更新會替換原件。建立獨立副本後即可自行修改。"))
                 if plugin.harnessID == DefaultAdapters.antigravity.id, query?.plugin != plugin {
                     Button(L("查詢狀態")) { checkStatus() }
                         .disabled(checking)

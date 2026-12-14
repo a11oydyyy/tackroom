@@ -80,7 +80,9 @@ struct SkillTagChip: View {
     var single = false
     /// Text with a dot, no capsule: for the line of particulars under a skill's name.
     var plain = false
-    @State private var hovering = false
+    /// Screen check in a stand-in home only: `-mockTagHover YES` draws every tag as under the pointer.
+    @State private var hovering = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
+        && UserDefaults.standard.bool(forKey: "mockTagHover")
     @FocusState private var focused: Target?
 
     private enum Target: Hashable { case tag, remove }
@@ -88,6 +90,10 @@ struct SkillTagChip: View {
     var body: some View {
         let style = model.style(ofTag: tag)
         let showsRemove = hovering || focused != nil
+        // The × sits as far from the capsule's end as from its top and bottom,
+        // and the dot's centre as far from the other end.
+        let height: CGFloat = plain ? 22 : 24, remove: CGFloat = 16
+        let side: CGFloat = plain ? 8 : 9
         HStack(spacing: 0) {
             Button {
                 if !primary { model.makePrimaryTag(tag, for: skill) }
@@ -100,30 +106,33 @@ struct SkillTagChip: View {
                     }
                     Text(tag).font(plain ? Typeface.aux : .system(size: 11.5)).foregroundStyle(plain ? Theme.ink2 : Theme.ink)
                 }
-                .padding(.leading, plain ? 4 : 9).padding(.trailing, showsRemove ? 3 : plain ? 4 : 9).frame(height: plain ? 22 : 24)
+                .padding(.leading, side).padding(.trailing, showsRemove ? 4 : side).frame(height: height)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focused($focused, equals: .tag)
-            .hint(primary ? (single ? tag : L("主要標籤：清單圖示依此顯示")) : L("設為主要標籤"), focused: focused == .tag)
+            .hint(primary ? (single ? tag : L("主要標籤：清單圖示依此顯示")) : L("設為主要標籤"), focused: focused == .tag, wash: false)
             if showsRemove {
                 Button { model.setTag(tag, on: false, for: [skill]) } label: {
                     Image(systemName: "xmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.ink2)
-                        .frame(width: 16, height: 16)
+                        .frame(width: remove, height: remove)
                         .background(Circle().fill(Theme.tint))
-                        .padding(.trailing, 4)
+                        .padding(.trailing, (height - remove) / 2)
+                        .frame(height: height)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScale())
                 .focused($focused, equals: .remove)
                 .accessibilityLabel(L("移除「\(tag)」"))
-                .hint(L("移除「\(tag)」"), focused: focused == .remove)
+                .hint(L("移除「\(tag)」"), focused: focused == .remove, wash: false)
                 .transition(Motion.pop(0.6))
             }
         }
-        .background(Capsule().fill(plain ? (hovering ? Theme.tint : .clear) : style.color.opacity(primary ? 0.16 : 0.09)))
+        .background(Capsule().fill(plain ? (showsRemove ? Theme.tint : .clear) : style.color.opacity(primary ? 0.16 : 0.09)))
         .overlay(Capsule().strokeBorder(style.color.opacity(primary && !single && !plain ? 0.35 : 0), lineWidth: 0.8))
         .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
+        // In a line of text the capsule reaches into the gaps, so the words keep their spacing.
+        .padding(.horizontal, plain ? -3 : 0)
     }
 }
 
@@ -180,8 +189,9 @@ struct SkillTagRow: View {
             .padding(.horizontal, 6).frame(height: plain ? 22 : 24)
         }
         .buttonStyle(HoverTint(radius: 8))
-        // Line the text up with the page when it is the only item.
-        .padding(.leading, model.tags(of: name).isEmpty && !plain ? -6 : 0)
+        // Line the text up with the page when it is the only item; in a line of
+        // text it starts as far in as a chip's dot.
+        .padding(.leading, plain ? -1 : model.tags(of: name).isEmpty ? -6 : 0)
         .popover(isPresented: $picking, arrowEdge: .bottom) { TagPicker(names: [name]).environmentObject(model) }
     }
 }

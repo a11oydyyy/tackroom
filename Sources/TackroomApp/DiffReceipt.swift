@@ -49,7 +49,7 @@ struct DiffReceipt: View {
     @ViewBuilder private func heading(_ title: String, copy: SkillCopy?) -> some View {
         if let copy {
             VStack(alignment: .leading, spacing: 5) {
-                Text(title).fontWeight(.medium)
+                Text(title).fontWeight(.semibold)
                 Text(Paths.abbreviate(copy.entryPath)).foregroundStyle(Theme.ink)
                 if copy.isSymlink, let target = copy.resolvedPath {
                     Text("→ " + Paths.abbreviate(target))

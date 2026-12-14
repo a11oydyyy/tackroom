@@ -13,7 +13,7 @@ struct ProvenanceTag: View {
 
     var body: some View {
         let words = model.provenanceWords(origin)
-        HStack(spacing: 6) {
+        HStack(spacing: 10) {
             if origin.canMark, case .unknown = origin {
                 Text(words.text).hint(words.hint, wash: false)
                 // The way to write it down, as quiet as 「寫備註」.
@@ -25,14 +25,15 @@ struct ProvenanceTag: View {
                     .padding(.horizontal, 6).frame(height: 22)
                 }
                 .buttonStyle(HoverTint(radius: 8))
-                .hint(L("寫下這個 skill 從哪來，例如網址或一句話。只存在 Tackroom 裡，不會改動 skill。"))
+                .padding(.trailing, -6)
+                .hint(L("寫下這個 skill 從哪來，例如網址或一句話。只存在 Tackroom 裡，不會改動 skill。"), wash: false)
             } else if origin.canMark {
                 Button(action: open) {
                     Text(words.text).padding(.horizontal, 4).frame(height: 22)
                 }
                 .buttonStyle(HoverTint(radius: 8))
                 .padding(.horizontal, -4)
-                .hint(words.hint + (isMarked ? "" : "\n" + L("點一下可以自己標記來源")))
+                .hint(words.hint + (isMarked ? "" : "\n" + L("點一下可以自己標記來源")), wash: false)
             } else {
                 Text(words.text).hint(words.hint, wash: false)
             }

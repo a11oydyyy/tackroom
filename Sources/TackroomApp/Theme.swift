@@ -11,6 +11,8 @@ enum Theme {
     static let side = dynamic(0xF3F3F1, 0x252423)
     static let card = dynamic(0xFFFFFF, 0x272625)
     static let soft = dynamic(0xEFEFEC, 0x2F2E2C)
+    /// The panel a pack and its members share in the list: lighter than `soft`.
+    static let packPanel = dynamic(0xF7F7F5, 0x222120)
     /// Warm paper, only for the three things drawn as documents: a skill's
     /// own text, an update's change slip and the share card.
     static let paper = dynamic(0xFFFDF8, 0x2B2A28)
@@ -331,7 +333,7 @@ struct AgentLogo: View {
         Group {
             if adapter.id == SharedSkills.id {
                 Image(systemName: "folder.badge.person.crop")
-                    .font(.system(size: size * 0.85)).frame(width: size, height: size).foregroundStyle(Theme.brand)
+                    .font(.system(size: size * 0.7)).frame(width: size, height: size).foregroundStyle(Theme.ink2)
             } else if let icon = AgentIcons.icon(for: adapter) {
                 // Margins are trimmed (see AgentIcons), so every icon fills the same box.
                 Image(nsImage: icon)
@@ -682,6 +684,19 @@ private struct ResizeCursor: ViewModifier {
         } else {
             content.onHover { inside in
                 if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+        }
+    }
+}
+
+/// The pointing hand over text that a click opens.
+struct LinkPointer: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.pointerStyle(.link)
+        } else {
+            content.onContinuousHover { phase in
+                if case .active = phase { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
             }
         }
     }

@@ -159,7 +159,7 @@ struct UpdatesView: View {
                 ForEach(model.packChecks) { check in
                     Button { model.previewSync(check) } label: {
                         VStack(alignment: .leading, spacing: 5) {
-                            Label(check.pack.title, systemImage: "shippingbox").font(.headline)
+                            Label(check.pack.title, systemImage: "shippingbox").font(Typeface.heading)
                             Text(L("新增 \(check.added.count) · 更新 \(check.updates.count) · 下架 \(check.removed.count)"))
                                 .font(.caption).foregroundStyle(Theme.ink2)
                             if !check.returned.isEmpty || check.hasExpired {

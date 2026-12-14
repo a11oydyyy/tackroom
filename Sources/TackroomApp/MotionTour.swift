@@ -10,6 +10,8 @@ import TackroomKit
 /// many came late, for checking that nothing stutters.
 @MainActor enum MotionTour {
     private static var started = false
+    /// Opens or closes the first pack in the list, for the `pack` step.
+    static let togglePack = Notification.Name("tackroom.tour.pack")
 
     static func startIfAsked(_ model: AppModel) {
         let d = UserDefaults.standard
@@ -33,6 +35,15 @@ import TackroomKit
                 later(0.5) { model.toggleSidebarSection(.agents, all: false) }
                 later(1.1) { model.toggleSidebarSection(.agents, all: false) }
                 at += 0.8
+            case "pack":
+                // The first pack opening, then closing.
+                for _ in 0..<2 {
+                    later(0.9) {
+                        if #available(macOS 14, *) { FrameMeter.shared.mark() }
+                        NotificationCenter.default.post(name: togglePack, object: nil)
+                    }
+                }
+                at += 0.7
             case "palette":
                 later(0.5) { model.paletteShown = true }
                 later(1.3) { model.paletteShown = false }

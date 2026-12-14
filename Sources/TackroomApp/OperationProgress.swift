@@ -91,14 +91,14 @@ struct ProgressLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Text(title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if let total, total > 1 {
                     Text("\(completed)/\(total)").font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.ink2)
                 }
             }
             ProgressView(value: total.map { Double(completed) / Double($0) })
-                .progressViewStyle(.linear).controlSize(.small).tint(Theme.brand)
+                .progressViewStyle(.linear).controlSize(.small).tint(Theme.ink2)
                 .accessibilityLabel(title)
         }
         .foregroundStyle(Theme.ink)

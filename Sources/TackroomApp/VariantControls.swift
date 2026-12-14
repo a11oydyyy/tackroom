@@ -1,11 +1,12 @@
 import SwiftUI
 import TackroomKit
 
-/// Applies to a skill in the store, including its linked project entrances.
-struct VariantControls: View {
+/// 「Agent 適配版」 in a skill's 「⋯」 menu. Applies to a skill in the store,
+/// including its linked project entrances.
+struct VariantMenu: View {
     @EnvironmentObject private var model: AppModel
     let group: SkillGroup
-    @State private var comparing: HarnessAdapter?
+    @Binding var comparing: HarnessAdapter?
 
     var body: some View {
         let shared = model.lock.skills[group.name]?.variants?[SharedSkills.id] == nil ? nil : model.sharedTarget
@@ -14,46 +15,30 @@ struct VariantControls: View {
         if let entry = model.lock.skills[group.name], entry.removedUpstreamAt == nil,
            group.managementEntry != nil, group.projectOwner == nil, !group.isHarnessOwned,
            model.storedCopies[group.name]?.isFlatFile != true, !agents.isEmpty || entry.readaptations?.isEmpty == false {
-            let active = agents.filter { entry.variants?[$0.id] != nil }.map(\.shortName)
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(agents) { agent in
-                        Menu(agent.name) {
-                            actions(for: agent, entry: entry)
-                        }
+            Menu {
+                ForEach(agents) { agent in
+                    Menu {
+                        actions(for: agent, entry: entry)
+                    } label: {
+                        if entry.variants?[agent.id] != nil { Label(agent.name, systemImage: "checkmark") } else { Text(agent.name) }
                     }
-                    // A hidden or uninstalled agent must not strand an active permission.
-                    if let rules = entry.readaptations, !rules.isEmpty {
-                        Divider()
-                        Menu(L("停用自動適配")) {
-                            ForEach(rules.keys.sorted(), id: \.self) { id in
-                                Button(model.adapter(id)?.name ?? id) {
-                                    let name = group.name
-                                    model.propose { $0.planClearAdaptation(name, harness: id, keepingInstructions: true) }
-                                }
+                }
+                // A hidden or uninstalled agent must not strand an active permission.
+                if let rules = entry.readaptations, !rules.isEmpty {
+                    Divider()
+                    Menu(L("停用自動適配")) {
+                        ForEach(rules.keys.sorted(), id: \.self) { id in
+                            Button(model.adapter(id)?.name ?? id) {
+                                let name = group.name
+                                model.propose { $0.planClearAdaptation(name, harness: id, keepingInstructions: true) }
                             }
                         }
                     }
-                } label: {
-                    Label(L("Agent 適配版"), systemImage: "point.3.connected.trianglepath.dotted")
                 }
-                .fixedSize()
-                .controlSize(.small)
-                .disabled(model.isWriting)
-                if !active.isEmpty {
-                    Text(L("已適配：\(active.joined(separator: L("、")))"))
-                        .font(Typeface.aux)
-                        .foregroundStyle(Theme.ink2)
-                        .lineLimit(1)
-                }
+            } label: {
+                Label(L("Agent 適配版"), systemImage: "point.3.connected.trianglepath.dotted")
             }
-            .padding(.top, 8)
-            .sheet(item: $comparing) { adapter in
-                let store = model.operations.store
-                VariantComparison(base: store.location(of: group.name, entry: entry),
-                                  variant: store.variantDir(group.name, harness: adapter.id).path,
-                                  label: adapter.name)
-            }
+            .disabled(model.isWriting)
         }
     }
 
@@ -74,6 +59,24 @@ struct VariantControls: View {
             }
         }
         if agent.id != SharedSkills.id { VariantAssistantButton(name: name, agent: agent) }
+    }
+}
+
+/// The comparison the menu opens, kept on the page since a menu can't hold it.
+struct VariantSheet: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    let name: String
+    @Binding var comparing: HarnessAdapter?
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $comparing) { adapter in
+            if let entry = model.lock.skills[name] {
+                let store = model.operations.store
+                VariantComparison(base: store.location(of: name, entry: entry),
+                                  variant: store.variantDir(name, harness: adapter.id).path,
+                                  label: adapter.name)
+            }
+        }
     }
 }
 

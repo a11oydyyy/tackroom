@@ -44,7 +44,7 @@ struct InstallReviewPanel: View {
                         Button(L("同來源沿用 \(reuse) 個")) { showConflicts() }.foregroundStyle(Theme.ink2)
                     }
                     if separate > 0 {
-                        Button(L("同名並存 \(separate) 個")) { showConflicts() }.foregroundStyle(Theme.brand)
+                        Button(L("同名並存 \(separate) 個")) { showConflicts() }.foregroundStyle(Theme.ink2)
                     }
                     if high > 0 {
                         Button { tab = .risks } label: {
@@ -55,7 +55,7 @@ struct InstallReviewPanel: View {
                         Button(L("可能重複載入")) { tab = .plugins }.foregroundStyle(Theme.amber)
                     }
                 }
-                .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                .buttonStyle(.plain).font(.system(size: 12))
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         switch tab {
@@ -173,7 +173,7 @@ struct InstallReviewPanel: View {
                         .font(.system(size: 16)).foregroundStyle(row.reuse ? Theme.ink2 : selected ? Theme.brand : Theme.ink3)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(skill.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        Text(subtitle).font(.system(size: 11.5)).foregroundStyle(row.separate ? Theme.brand : Theme.ink2)
+                        Text(subtitle).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
                             .lineLimit(1).truncationMode(.middle).help(subtitle)
                     }
                     Spacer(minLength: 0)
