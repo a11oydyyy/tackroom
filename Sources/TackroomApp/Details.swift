@@ -85,7 +85,7 @@ private struct OdometerFace: View, Animatable {
         let from = Array(repeating: Character(" "), count: width - a.count) + a
         let to = Array(repeating: Character(" "), count: width - b.count) + b
         let up = new >= old
-        HStack(spacing: 0) {
+        let digits = HStack(spacing: 0) {
             ForEach(0..<width, id: \.self) { i in
                 // At rest every digit is plain text; only a turning one gets a window.
                 if from[i] == to[i] || phase == 1 {
@@ -94,6 +94,18 @@ private struct OdometerFace: View, Animatable {
                     Wheel(from: from[i], to: to[i], progress: phase, up: up)
                 }
             }
+        }
+        if a.count != b.count && phase != 1 {
+            // 位數改變時，已有的數字隨滾輪逐漸移到新中心。
+            Text(String(up ? new : old)).hidden().overlay {
+                GeometryReader { box in
+                    let progress = min(1, max(0, phase))
+                    let travel = box.size.width * CGFloat(abs(a.count - b.count)) / CGFloat(width) / 2
+                    digits.offset(x: -travel * (up ? 1 - progress : progress))
+                }
+            }
+        } else {
+            digits
         }
     }
 }
@@ -188,13 +200,15 @@ struct Postmark: View {
         case blind, bronze, oxblood, graphite
 
         /// The foil lining the grooves, as a quiet metal: a soft sheen across, nothing bright.
-        func foil(center c: CGPoint, radius r: CGFloat) -> GraphicsContext.Shading? {
+        func foil(center c: CGPoint, radius r: CGFloat, dark: Bool) -> GraphicsContext.Shading? {
             let hexes: [String]
             switch self {
             case .blind: return nil
             case .bronze: hexes = ["#5A4330", "#86684A", "#A88C66", "#735638", "#4C3826"]
             case .oxblood: hexes = ["#47201B", "#713229", "#8E463A", "#622A22", "#3F1B17"]
-            case .graphite: hexes = ["#2F3032", "#545659", "#76797D", "#47494C", "#2A2B2D"]
+            case .graphite:
+                hexes = dark ? ["#797B7D", "#999A9B", "#B9B9B5", "#8D9093", "#747779"]
+                             : ["#2F3032", "#545659", "#76797D", "#47494C", "#2A2B2D"]
             }
             let stops = zip(hexes, [0, 0.36, 0.5, 0.66, 1.0]).map { Gradient.Stop(color: Color(hex: $0), location: $1) }
             return .linearGradient(Gradient(stops: stops), startPoint: CGPoint(x: c.x - r, y: c.y - r),
@@ -235,6 +249,7 @@ struct Postmark: View {
         (Array(site.prefix(28)), Array(" · \(day(date)) · "))
     }
 
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// The rim's letters, resolved at one size, and where each sits (degrees from twelve o'clock).
@@ -316,7 +331,7 @@ struct Postmark: View {
                                                startPoint: CGPoint(x: c.x - outer, y: c.y - outer),
                                                endPoint: CGPoint(x: c.x + outer, y: c.y + outer)))
             // A foil lines the bottom of each groove.
-            let foil = finish.foil(center: c, radius: outer)
+            let foil = finish.foil(center: c, radius: outer, dark: scheme == .dark)
             if let foil {
                 // Drawn as one shape, then the foil laid over it once in the seal's own frame,
                 // so its sheen runs straight across the letters as across the rings.
@@ -413,6 +428,7 @@ extension EnvironmentValues {
 struct ReceiptWear: View {
     let wear: Double
     let seed: String
+    var edge: ReceiptEdge = .perforated
 
     var body: some View {
         if wear > 0 {
@@ -428,7 +444,7 @@ struct ReceiptWear: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .clipShape(ReceiptShape())
+            .clipShape(ReceiptShape(edge: edge))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -516,11 +532,35 @@ struct PaperGrain: View {
 
 // MARK: - Margin notes
 
+/// 清單預覽和收據共用筆跡與日期。
+struct NoteInscription: View {
+    let text: String
+    let date: Date
+    var preview = false
+    var query = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(SkillSearchHit(.note, text, query: query)?.marked() ?? AttributedString(text))
+                .font(MarginNote.face)
+                .foregroundStyle(Theme.ink2)
+                .lineSpacing(3)
+                .multilineTextAlignment(.leading)
+                .lineLimit(preview ? 6 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Postmark.day(date))
+                .font(Typeface.data(9.5))
+                .foregroundStyle(Theme.ink3)
+        }
+    }
+}
+
 /// A skill's note, set under its particulars like an editor's note in a
 /// margin: a thin terracotta rule, the words in the reading serif's italic,
 /// and the day under them. A click on it writes over it; with no note, the
 /// same rule stands faint beside 「寫一則備註」, like a blank line on a form.
 struct MarginNote: View {
+    @EnvironmentObject private var query: SkillQuery
     @EnvironmentObject private var model: AppModel
     let skill: String
     /// The pointer is on the receipt's head.
@@ -546,17 +586,7 @@ struct MarginNote: View {
     private func written(_ note: SkillNotes.Note) -> some View {
         Button { model.writeNote(for: skill) } label: {
             ruled(Theme.brand.opacity(0.5)) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(note.text)
-                        .font(Self.face)
-                        .foregroundStyle(Theme.ink2)
-                        .lineSpacing(3)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(Postmark.day(note.date))
-                        .font(Typeface.data(9.5))
-                        .foregroundStyle(Theme.ink3)
-                }
+                NoteInscription(text: note.text, date: note.date, query: query.text)
             }
             .contentShape(Rectangle())
         }

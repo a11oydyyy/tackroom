@@ -167,7 +167,7 @@ extension Operations {
     }
 
     func planMCPUndo(_ entry: ActivityEntry, changes: [MCPChange]) -> Plan {
-        let title = L("恢復：\(entry.title)")
+        let title = L("復原：\(entry.title)")
         do {
             let previouslyUndone = changes.count > 1 ? try Activity.mcpUndoTransactions(of: entry.id, store: store) : []
             var undoable: [MCPChange] = []
@@ -191,7 +191,7 @@ extension Operations {
                 return try makeMCPPlan(title, op: .undo(of: entry.id), changes: undoable.map(\.reversed))
             }
             let targets = undoable.map { $0.name + " · " + $0.agent.name }.joined(separator: L("、"))
-            var plan = try makeMCPPlan(L("恢復：\(targets)"), op: .mcpUndo(of: entry.id, changes: undoable),
+            var plan = try makeMCPPlan(L("復原：\(targets)"), op: .mcpUndo(of: entry.id, changes: undoable),
                                        changes: undoable.map(\.reversed))
             plan.preview += warnings
             return plan

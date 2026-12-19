@@ -26,10 +26,11 @@ struct MCPAgentCard: View {
                     Circle().fill(Theme.brand).frame(width: 6, height: 6)
                     Text(L("\(wishes.count) 項變更未套用")).font(.system(size: 12)).foregroundStyle(Theme.ink2)
                     Spacer()
-                    Button(L("還原")) { withAnimation(Theme.spring) { wishes = [:] } }
+                    Button(L("復原")) { withAnimation(Theme.spring) { wishes = [:] } }
                         .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.ink3)
                         .hint(L("放棄這些選擇，設定檔不會被修改"), wash: false)
                     PillButton(title: L("預覽變更…"), primary: true, action: preview)
+                        .waitsWhile(model.directWriteBlocked) { model.waitReason }
                 }
                 .padding(.horizontal, 14).frame(height: 52)
                 .background(Theme.brand.opacity(0.05))
@@ -74,7 +75,7 @@ struct MCPAgentCard: View {
                     }
                 } else if !servers.isEmpty {
                     readOnly(servers, reason: servers.allSatisfy { $0.plugin != nil }
-                             ? L("隨 plugin 附帶的 MCP 由 plugin 管理。") : L("目前僅能修改全域的 MCP 設定。"))
+                             ? L("隨外掛附帶的 MCP 由外掛管理。") : L("目前僅能修改全域的 MCP 設定。"))
                 } else if let reason = addBlocker(agent) {
                     readOnly([], reason: reason)
                 } else { addChip(adapter) }
@@ -91,13 +92,13 @@ struct MCPAgentCard: View {
                 Text("—").foregroundStyle(Theme.ink3)
             } else {
                 let on = servers.contains(where: \.enabled)
-                Text(on ? L("開著") : L("關著")).font(.system(size: 12, weight: .semibold))
+                SwapText(on ? L("開著") : L("關著")).font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(on ? Theme.green : Theme.ink3)
             }
             Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(Theme.ink3)
         }
         .padding(.horizontal, 6).frame(height: 24)
-        .controlHint(reason)
+        .controlHint(reason, wash: false)
     }
 
     @ViewBuilder
@@ -107,8 +108,8 @@ struct MCPAgentCard: View {
             withAnimation(Theme.spring) { wishes[adapter.id] = picked ? nil : .add }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: picked ? "checkmark" : "plus").font(.system(size: 9.5, weight: .bold))
-                Text(picked ? L("將加入") : L("加入")).font(.system(size: 11.5))
+                Image(systemName: picked ? "checkmark" : "plus").font(.system(size: 9.5, weight: .semibold))
+                SwapText(picked ? L("將加入") : L("加入")).font(.system(size: 11.5))
             }
             .foregroundStyle(picked ? Color.white : Theme.brand)
             .padding(.horizontal, 11).frame(height: 24)
@@ -124,7 +125,7 @@ struct MCPAgentCard: View {
         guard let source = group.servers.first(where: {
             $0.scope == .global && $0.plugin == nil && MCPWriteAgent(rawValue: $0.harnessID) != nil
         }) else {
-            return group.isPluginOnly ? L("隨 plugin 附帶的 MCP 由 plugin 管理。") : L("目前僅能修改全域的 MCP 設定。")
+            return group.isPluginOnly ? L("隨外掛附帶的 MCP 由外掛管理。") : L("目前僅能修改全域的 MCP 設定。")
         }
         return model.operations.mcpBlocker(agent: agent, name: group.name, source: source)
     }
@@ -141,7 +142,7 @@ struct MCPPreviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             TwoTone(strong: plan.title, rest: "", size: 17,
-                    hint: L("確認前不會進行任何變更。套用後可在「紀錄」中恢復。"))
+                    hint: L("確認前不會進行任何變更。套用後可在「紀錄」中復原。"))
             if let blocker = plan.blocker {
                 Label(blocker, systemImage: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(Theme.amber)
             }
@@ -228,7 +229,7 @@ struct MCPPreviewSheet: View {
 
     private func keychainLine(_ text: String) -> some View {
         Text(text).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.ink2)
-            .lineLimit(1).truncationMode(.middle).help(text)
+            .lineLimit(1).truncationMode(.middle).hint(text, wash: false)
     }
 
     private func color(_ kind: PreviewLine.Kind) -> Color {
@@ -302,6 +303,7 @@ struct MCPAddSheet: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(eligible.isEmpty)
+                .waitsWhile(model.directWriteBlocked) { model.waitReason }
                 .controlHint(parseProblem ?? (draft == nil ? L("貼上 MCP 說明頁中的設定（支援 JSON 或 Codex 的 TOML）。") : nil), wash: false)
             }
         }
@@ -387,7 +389,7 @@ struct MCPAddSheet: View {
                 AgentLogo(adapter: adapter, size: 16).opacity(on ? 1 : 0.45)
                 Text(adapter.shortName).font(.system(size: 12))
                     .foregroundStyle(on ? Theme.ink : Theme.ink3)
-                Image(systemName: writable ? (on ? "checkmark" : "plus") : "lock").font(.system(size: 9, weight: .bold))
+                Image(systemName: writable ? (on ? "checkmark" : "plus") : "lock").font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(on ? Theme.brand : Theme.ink3)
             }
             .fixedSize()
@@ -398,6 +400,6 @@ struct MCPAddSheet: View {
         .buttonStyle(.plain)
         .disabled(!writable)
         .opacity(writable ? 1 : 0.6)
-        .controlHint(blocked)
+        .controlHint(blocked, wash: false)
     }
 }

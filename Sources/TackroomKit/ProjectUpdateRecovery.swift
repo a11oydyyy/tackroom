@@ -65,8 +65,20 @@ extension Operations.Pending {
               let patchIndex = plan.steps.firstIndex(where: { if case .patchLock = $0 { return true }; return false }),
               case .patchLock(let before, let after, let scope?) = plan.steps[patchIndex], scope.id == project.id,
               let old = before.skills[name], let next = after.skills[name],
-              (done < patchIndex ? entry == old : done == patchIndex ? entry == old || entry == next : entry == next),
-              let commit = next.commit, let hash = next.upstreamHash else { throw conflict }
+              (done < patchIndex ? entry == old : done == patchIndex ? entry == old || entry == next : entry == next)
+        else { throw conflict }
+        let commit: String, hash: String
+        if next.managedInPlace {
+            // 原地還原沒有上游提交。只可續做同一份快照與收據的操作。
+            guard old == next, prior == applied, next.projectSnapshotFingerprint == applied,
+                  review.copies.count == 1 else { throw conflict }
+            commit = applied
+            hash = next.contentHash
+        } else {
+            guard let revision = next.commit, let upstream = next.upstreamHash else { throw conflict }
+            commit = revision
+            hash = upstream
+        }
         let backupPath = store.projectUpdateBackup(project, name: name, id: backup).appendingPathComponent("snapshot").path
         guard try Scanner.removalFingerprint(at: backupPath) == prior else { throw conflict }
         return UpdateCandidate(name: name, fromCommit: old.commit, toCommit: commit, newPath: review.snapshot,

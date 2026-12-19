@@ -82,7 +82,7 @@ struct Sandbox {
     #expect(linked.state == .loaded)
     let gone = try #require(placements.first { $0.copy.name == "gone" })
     #expect(gone.copy.isBrokenLink)
-    #expect(gone.state == .notLoadable("連結失效"))
+    #expect(gone.state == .notLoadable("捷徑失效"))
 }
 
 @Test func claudePrefersGlobalOverProject() throws {

@@ -29,6 +29,7 @@ extension Operations {
             try plan.withProjectAccess {
                 try verifyRegisteredProject(plan)
                 try validating()
+                try verifyExclusive(plan)
                 for step in plan.steps {
                     if case .editProposalTag(let change) = step { try readTagBook().verify(change) }
                 }
@@ -187,14 +188,22 @@ extension Operations {
             case .verifyRemovedInstallation, .verifyRemovalFingerprint:
                 try verifyRemovalProgress(step)
             case .patchLock(let base, let new, let project?):
+                // 還原原地管理的版本不改收據，仍須核對同一份安裝。
+                for name in start.plan.reviewedSkillNames where base.skills[name]?.managedInPlace == true && base.skills[name] == new.skills[name] {
+                    guard store.readProjectLock(project).skills[name] == base.skills[name] else { throw FoundSkill.changed }
+                }
                 try applyPatch(base: base, new: new, to: &projects[project, default: store.readProjectLock(project)],
                                replay: resuming && index == start.done)
             case .patchLock(let base, let new, nil):
                 // A comparison can replace only a shortcut, leaving its lock
                 // entry identical. The receipt still belongs to that install.
-                if !resuming, case .packImport(let names, _) = start.plan.op {
-                    for name in names where base.skills[name] == new.skills[name] && projected.skills[name] != base.skills[name] {
-                        throw FoundSkill.changed
+                if !resuming {
+                    switch start.plan.op {
+                    case .packImport, .versionChange:
+                        for name in start.plan.op.skillNames where base.skills[name] == new.skills[name] && projected.skills[name] != base.skills[name] {
+                            throw FoundSkill.changed
+                        }
+                    default: break
                     }
                 }
                 try applyPatch(base: base, new: new, to: &projected, replay: resuming)
@@ -218,7 +227,7 @@ extension Operations {
                 try verifyText(path, expected: expected, replaced: resuming && index == start.done ? text : nil)
             case .trashReviewed(let name, let entry, let expected), .stageForCaseRename(let name, let entry, let expected, _):
                 guard projected.skills[name] == entry else {
-                    throw TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視恢復內容。"))
+                    throw TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視復原內容。"))
                 }
                 try checkReviewedFolder(store.skillDir(name).path, expected: expected, mayAlreadyBeRemoved: resuming && index == start.done)
                 if case .stageForCaseRename(_, _, _, let path) = step { scheduledStaging.insert(path) }
@@ -255,7 +264,7 @@ extension Operations {
             case .verifyRemovedInstallation, .verifyRemovalFingerprint:
                 try verifyRemovalProgress(step)
             case .patchLock(_, let next, let project?) where start.plan.requiresRegisteredProject == true:
-                for name in start.plan.op.skillNames {
+                for name in start.plan.reviewedSkillNames {
                     guard store.readProjectLock(project).skills[name] == next.skills[name] else { throw FoundSkill.changed }
                 }
             default: break
@@ -287,7 +296,7 @@ extension Operations {
     func checkReviewedFolder(_ path: String, expected: String?, mayAlreadyBeRemoved: Bool) throws {
         let current = try Scanner.removalFingerprint(at: path)
         guard current == expected || (mayAlreadyBeRemoved && current == nil) else {
-            throw TackroomError.conflict(L("預覽後本機檔案已有變更，請重新檢視恢復內容。"))
+            throw TackroomError.conflict(L("預覽後本機檔案已有變更，請重新檢視復原內容。"))
         }
     }
 

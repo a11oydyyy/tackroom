@@ -69,7 +69,10 @@ import Testing
         let repository = try Scanner.removalFingerprint(at: other)
         let initial = try Scanner.removalFingerprint(at: base)
         let keep = try #require(Paths.realpath(chooseExternal ? other : base))
-        try t.ops.execute(t.ops.planUseOneCopy(try #require(t.group("example")), keepPath: keep))
+        let plan = t.ops.planUseOneCopy(try #require(t.group("example")), keepPath: keep)
+        let reader = chooseExternal ? "Codex" : "Claude Code"
+        #expect(plan.preview.first?.text == L("\(reader) 將改用此版本"))
+        try t.ops.execute(plan)
         let now = try #require(t.ops.store.readLock().skills["example"])
         #expect(now.pack == original.skills["example"]?.pack)
         #expect(now.source == "github:acme/pack" && now.commit == "abc" && now.ref == "main")

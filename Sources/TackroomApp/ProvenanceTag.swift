@@ -13,9 +13,16 @@ struct ProvenanceTag: View {
 
     var body: some View {
         let words = model.provenanceWords(origin)
+        // A new mark swaps in place: that is the confirmation, nothing at the bottom.
+        Swaps(on: words.text) { tag(words) }
+            .fixedSize()
+            .popover(isPresented: $editing, arrowEdge: .bottom) { editor }
+    }
+
+    @ViewBuilder
+    private func tag(_ words: (text: String, hint: String)) -> some View {
         HStack(spacing: 10) {
             if origin.canMark, case .unknown = origin {
-                Text(words.text).hint(words.hint, wash: false)
                 // The way to write it down, as quiet as 「寫備註」.
                 Button(action: open) {
                     HStack(spacing: 4) {
@@ -38,8 +45,6 @@ struct ProvenanceTag: View {
                 Text(words.text).hint(words.hint, wash: false)
             }
         }
-        .fixedSize()
-        .popover(isPresented: $editing, arrowEdge: .bottom) { editor }
     }
 
     private var isMarked: Bool {

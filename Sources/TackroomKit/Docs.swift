@@ -90,14 +90,15 @@ public enum AgentDocs {
 extension Operations {
     /// Saves an edited document. The old text goes into the store, so the
     /// edit shows in Activity and can be undone.
-    public func planEditDoc(path: String, newContents: String, project: Project?) -> Plan {
+    public func planEditDoc(path: String, newContents: String, project: Project?, expected: String? = nil) -> Plan {
         let name = (path as NSString).lastPathComponent
         let title = L("修改 \(name)") + (project.map { L("（\($0.name)）") } ?? L("（全域）"))
-        let old = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        let old = expected ?? (try? String(contentsOfFile: path, encoding: .utf8))
         let backup = store.root.appendingPathComponent(AgentDocs.backupPath(for: path)).path
         return Plan(title: title, op: .editDoc(path: path, project: project), actor: actor,
                     preview: [PreviewLine(kind: .change, text: L("存檔 \(short(path))"))],
-                    steps: [.writeFile(path: backup, contents: old), .writeFile(path: path, contents: newContents), .commit(title)],
+                    steps: [.verifyText(path: path, text: old), .writeFile(path: backup, contents: old ?? AgentDocs.absent),
+                            .writeFile(path: path, contents: newContents), .commit(title)],
                     blocker: nil)
     }
 

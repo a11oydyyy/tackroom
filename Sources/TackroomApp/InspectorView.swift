@@ -34,16 +34,19 @@ struct DetailPane<Content: View>: View {
 /// in the list (or the sidebar) first, then its page is built: both in one go
 /// made one long frame. Pages fade in, so the empty frame before one is never seen.
 struct NextFrame<Content: View>: View {
+    var fade = false
+    var delay: Duration = .milliseconds(8)
     @ViewBuilder var content: () -> Content
     @State private var ready = false
 
     var body: some View {
         ZStack {
-            if ready { content().transition(.identity) } else { Color.clear }
+            if ready { content().transition(fade ? .opacity : .identity) } else { Color.clear }
         }
         .task {
-            try? await Task.sleep(for: .milliseconds(8))
-            if !Task.isCancelled { ready = true }
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            withAnimation(fade ? Theme.arrival : nil) { ready = true }
         }
     }
 }
@@ -104,10 +107,21 @@ struct PaneToolbarButton: View {
     let systemImage: String
     let help: String
     let action: () -> Void
+    @Environment(\.operationProgress) private var progress
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage).font(.system(size: 13))
+        let place = WorkPlace.preview("toolbar:" + systemImage)
+        Button {
+            if let progress { progress.pressing(place, action) } else { action() }
+        } label: {
+            Group {
+                if let progress {
+                    WorkLabel(.place(progress, place)) { Image(systemName: systemImage) }
+                } else {
+                    Image(systemName: systemImage)
+                }
+            }
+                .font(.system(size: 13))
                 .foregroundStyle(Theme.ink2)
                 .frame(width: 32, height: 28)
                 .hoverWash(Capsule())
@@ -125,7 +139,7 @@ struct PaneToolbarMenu<Items: View>: View {
 
     var body: some View {
         Menu { items } label: {
-            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium))
+            Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.ink2)
                 .frame(width: 32, height: 28)
                 .contentShape(Capsule())
@@ -153,6 +167,11 @@ struct SkillDetail: View {
     /// The agent icons and the receipt join once the head is on screen: the page
     /// is still fading in, and building it all at once made one long frame.
     @State private var settled = false
+    /// The card of every agent's switch, dropped from the stack on the particulars line.
+    /// Screen check in a stand-in home: `-agentRowOpen YES` opens it.
+    @State private var agentsOpen = Paths.standInHome() != nil && UserDefaults.standard.bool(forKey: "agentRowOpen")
+    @State private var stackFrame: CGRect = .zero
+    @State private var particularsWidth: CGFloat = 0
     /// The agent whose variant is being compared with the general version.
     @State private var comparingVariant: HarnessAdapter?
     @State private var comparisonTarget: ToggleChange?
@@ -181,8 +200,24 @@ struct SkillDetail: View {
         let changes: [FileChange]?
     }
     @StateObject private var drift = ReviewLoader<Drift, DriftReview>()
-    @State private var health: [HealthFinding]?
-    @State private var explainSubject: ExplainRequest.Subject?
+    private struct ProjectInput: Equatable, Sendable {
+        let folder: ProjectSkillFolder
+        let owner: ProjectReceipts.Owner?
+        let scan: Date?
+    }
+    private struct ProjectStatus: Sendable {
+        let tracked: Bool
+        let version: ProjectVersion?
+    }
+    @StateObject private var projectStatus = ReviewLoader<ProjectInput, ProjectStatus>()
+
+    private func projectInput(_ group: SkillGroup) -> ProjectInput? {
+        guard let folder = model.projectFolder(for: group) else { return nil }
+        return ProjectInput(folder: folder, owner: group.projectOwner, scan: model.lastScan)
+    }
+
+    @State private var healthReport: SkillHealth.Report?
+    private var health: [HealthFinding]? { healthReport?.findings }
 
     var body: some View {
         if let group = model.detailGroup(named: name, in: item) {
@@ -190,19 +225,23 @@ struct SkillDetail: View {
             // The fade and buttons float over the page as overlays, so sizing the
             // pane never has to measure the scrolling page against them.
             ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    content(group, scrollTo: { id in proxy.scrollTo(id, anchor: .top) })
-                        .onPreferenceChange(ExplainSubjectKey.self) { explainSubject = $0 }
-                        .padding(EdgeInsets(top: 48, leading: 40, bottom: 0, trailing: 40))
-                        .arrives(appeared)
-                        .scrollProbe($scrolled)
-                }
-                .tracksScroll()
-                .onAppear {
-                    // Screen check in a stand-in home: `-detailScroll content` scrolls to a section.
-                    if Paths.standInHome() != nil,
-                       let id = UserDefaults.standard.string(forKey: "detailScroll") {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { proxy.scrollTo(id, anchor: .top) }
+                GeometryReader { pane in
+                    let inset: CGFloat = 40
+                    ScrollView(.vertical, showsIndicators: false) {
+                        content(group, width: max(0, pane.size.width - 2 * inset), scrollTo: { id in proxy.scrollTo(id, anchor: .top) })
+                            .padding(.horizontal, inset)
+                            .arrives(appeared)
+                            .scrollProbe($scrolled)
+                    }
+                    .tracksScroll()
+                    // 工具列保留自己的高度，搜尋和手動捲動都不會蓋住紙面按鈕。
+                    .padding(.top, 48)
+                    .onAppear {
+                        // Screen check in a stand-in home: `-detailScroll content` scrolls to a section.
+                        if Paths.standInHome() != nil,
+                           let id = UserDefaults.standard.string(forKey: "detailScroll") {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { proxy.scrollTo(id, anchor: .top) }
+                        }
                     }
                 }
             }
@@ -218,11 +257,26 @@ struct SkillDetail: View {
                 topButtons(group)
                     .padding(.top, 14).padding(.trailing, 16)
             }
+            .hostsWork(model.progress, WorkPlace.health)
             // Checked again after every scan, so a file added or changed meanwhile shows up.
             .task(id: "\(model.shownCopy(of: group)?.entryPath ?? "")|\(model.shownCopy(of: group)?.contentHash ?? "")|\(model.lastScan?.timeIntervalSince1970 ?? 0)") {
-                guard let copy = model.shownCopy(of: group), !copy.isBrokenLink else { health = []; return }
-                let result = await model.tracked(L("正在檢查技能…"), priority: .utility) { SkillHealth.check(copy) }.value
-                if !Task.isCancelled { health = result }
+                let copy = model.shownCopy(of: group)
+                // Quiet: a problem shows as its notice; the check itself shows nowhere.
+                let result = await model.tracked(L("正在檢查技能…"), priority: .utility, at: WorkPlace.health) { SkillHealth.report(copy) }.value
+                if !Task.isCancelled { healthReport = result }
+            }
+            .task(id: projectInput(group)) {
+                let ops = model.operations
+                let home = model.home
+                await projectStatus.load(projectInput(group)) { query in
+                    Paths.$scopedHome.withValue(home) {
+                        var version: ProjectVersion?
+                        if let owner = query.owner, owner.entry.managedInPlace {
+                            version = try? ops.projectVersion(query.folder.name, project: owner.project, entry: owner.entry)
+                        }
+                        return ProjectStatus(tracked: query.folder.gitTracked, version: version)
+                    }
+                }
             }
             .task(id: input) {
                 let store = model.operations.store
@@ -241,7 +295,7 @@ struct SkillDetail: View {
                 if !Task.isCancelled { settled = true }
             }
             .onAppear {
-                withAnimation(Theme.ease.speed(0.92)) { appeared = true }
+                withAnimation(Theme.arrival) { appeared = true }
                 if Paths.standInHome() != nil {
                     let defaults = UserDefaults.standard
                     if let agent = defaults.string(forKey: "compareDuplicates"),
@@ -291,13 +345,6 @@ struct SkillDetail: View {
                     Label(L("比較重複載入的副本") + " · " + (model.adapter(load.id)?.name ?? load.id), systemImage: "rectangle.split.2x1")
                 }
             }
-            if let subject = explainSubject {
-                if let waiting = model.explanation(for: subject, status: .waiting) {
-                    Button { model.cancelExplanation(waiting) } label: { Label(L("取消等待 agent 回覆"), systemImage: "xmark.circle") }
-                } else {
-                    Button { model.askForExplanation(subject) } label: { Label(L("取得 agent 說明"), systemImage: "text.bubble") }
-                }
-            }
             Button {
                 model.activitySearch = ""
                 model.activitySkill = group.name
@@ -329,13 +376,15 @@ struct SkillDetail: View {
                     Label(L("匯出分享清單…"), systemImage: "square.and.arrow.up")
                 }
             }
-            VariantMenu(group: group, comparing: $comparingVariant)
+            VariantMenu(group: group, inProject: item.isProject, comparing: $comparingVariant)
             gitExclusion(group)
         }
         Divider()
-        if let adopt = adoptAction(group) {
+        if case .project(let folder) = model.management(of: group, in: item) {
+            ProjectManagementItems(folder: folder)
+        } else if let adopt = adoptAction(group) {
             Button(action: adopt) { Label(L("納入 Tackroom 管理…"), systemImage: "tray.and.arrow.down") }
-                .disabled(model.isWriting || model.proposal != nil)
+                .waitsWhile(model.directWriteBlocked) { model.waitReason }
         }
         if model.canDelete(group, in: item) {
             RemoveFromAgentMenu(group: group, item: item)
@@ -343,7 +392,9 @@ struct SkillDetail: View {
                 Label(L("刪除…"), systemImage: "trash")
             }
         }
-        if case .project(let pid) = item, let current = model.project(pid), let project = group.projectOwner?.project,
+        if let owner = group.projectOwner, owner.entry.managedInPlace {
+            StopProjectManagement(name: group.name, owner: owner)
+        } else if case .project(let pid) = item, let current = model.project(pid), let project = group.projectOwner?.project,
            Paths.realpath(current.path) == Paths.realpath(project.path) {
             Button(role: .destructive) { let n = group.name; model.propose { $0.planProjectRemove(n, project: project) } } label: {
                 Label(L("從此專案移除…"), systemImage: "trash")
@@ -366,7 +417,7 @@ struct SkillDetail: View {
                             model.propose { $0.planProjectToggle([change], project: project, excludeFromGit: excluded) }
                         }
                     ))
-                    .disabled(model.isWriting || model.proposal != nil)
+                    .waitsWhile(model.directWriteBlocked) { model.waitReason }
                 }
             }
         }
@@ -378,7 +429,7 @@ struct SkillDetail: View {
         switch model.management(of: group, in: item) {
         case .adopt: return { model.proposeAdoption(group) }
         case .chooseVersion: return { if comparing != .versions { toggleComparison(.versions) } }
-        case .managed, .unavailable: return nil
+        case .managed, .project, .unavailable: return nil
         }
     }
 
@@ -388,7 +439,7 @@ struct SkillDetail: View {
     /// icons, then the skill's own text on a receipt: the content is the
     /// centre of the page, and everything else is printed at its head.
     @ViewBuilder
-    private func content(_ group: SkillGroup, scrollTo: @escaping (String) -> Void) -> some View {
+    private func content(_ group: SkillGroup, width: CGFloat, scrollTo: @escaping (String) -> Void) -> some View {
         let entry = group.managementEntry
         let copy = model.shownCopy(of: group)
 
@@ -403,24 +454,29 @@ struct SkillDetail: View {
                 .id(group.name)
                 .padding(.top, 8)
 
-            SkillExplanation(group: group) {
-                metaLine(group, entry: entry)
-            }
-            .padding(.top, 10)
+            particulars(group, entry: entry)
+                .padding(.top, 10)
+                // The agent card floats over what follows.
+                .zIndex(1)
 
-            notices(group)
+            if let owner = group.projectOwner, owner.entry.managedInPlace,
+               let status = projectStatus.value(for: projectInput(group)) {
+                ProjectVersionNotice(name: group.name, owner: owner, version: status.version)
+            }
+            let list = noticeList(group)
+            notices(list)
             driftComparison(group)
-            comparison(group)
+            comparison(group, notices: list)
             healthNotice
 
-            if settled { settledPart(group, entry: entry, copy: copy, scrollTo: scrollTo) }
+            if settled { settledPart(group, entry: entry, copy: copy, width: width, scrollTo: scrollTo) }
 
             Color.clear.frame(height: 48)
         }
     }
 
     @ViewBuilder
-    private func settledPart(_ group: SkillGroup, entry: LockEntry?, copy: SkillCopy?, scrollTo: @escaping (String) -> Void) -> some View {
+    private func settledPart(_ group: SkillGroup, entry: LockEntry?, copy: SkillCopy?, width: CGFloat, scrollTo: @escaping (String) -> Void) -> some View {
             if let removed = entry?.removedUpstreamAt {
                 HStack(spacing: 8) {
                     Image(systemName: "clock").foregroundStyle(Theme.amber)
@@ -432,66 +488,122 @@ struct SkillDetail: View {
                 .font(Typeface.aux).id("agents").padding(.top, 18)
             } else if let plugin = group.plugin {
                 PluginSkillActions(group: group, plugin: plugin).id("agents").padding(.top, 18)
-            } else {
-                agentRow(group).id("agents").padding(.top, 18)
-                    .modifier(VariantSheet(name: group.name, comparing: $comparingVariant))
             }
 
-            let scripts = copy?.resolvedPath.map(model.scriptCount) ?? 0
-            SkillDocument(copyPath: copy?.entryPath, folder: copy?.isFlatFile == true ? nil : copy?.resolvedPath,
-                          entryFile: copy?.skillFile,
-                          fileSummary: L("共 \(copy?.fileCount ?? 0) 個檔案") + " · " + L("\(scripts) 個程式"),
-                          scrollTo: scrollTo,
-                          header: AnyView(receiptHeader(group, entry: entry, copy: copy)),
-                          margin: { AnyView(MarginNote(skill: group.name, headHovered: $0)) },
-                          sourceStamp: postmark(group.name, entry: entry),
-                          // Aged from the copy on show, the same file its text comes from.
-                          wear: ReceiptAge.wear(since: [installedDate(entry), model.updatedDate(file: copy?.skillFile)].compactMap { $0 }.max()),
-                          wearSeed: group.name)
-                .id(copy?.entryPath)
-                .padding(.top, 20)
-                .id("content")
+            // One receipt per copy the agents read, with a switcher above them (PaperStack.swift).
+            VersionedDocument(group: group, fallback: copy, width: width) { copy, edge, sheetHead in
+                let scripts = copy?.resolvedPath.map(model.scriptCount) ?? 0
+                SkillDocument(copyPath: copy?.entryPath, folder: copy?.isFlatFile == true ? nil : copy?.resolvedPath,
+                              entryFile: copy?.skillFile, revision: copy?.contentHash,
+                              fileSummary: L("共 \(copy?.fileCount ?? 0) 個檔案") + " · " + L("\(scripts) 個程式"),
+                              scrollTo: scrollTo,
+                              header: AnyView(VStack(alignment: .leading, spacing: 0) { sheetHead; receiptHeader(group, entry: entry, copy: copy, width: width) }),
+                              margin: { AnyView(MarginNote(skill: group.name, headHovered: $0)) },
+                              sourceStamp: postmark(group.name, entry: entry),
+                              // Aged from the copy on show, the same file its text comes from.
+                              wear: ReceiptAge.wear(since: [installedDate(entry), model.updatedDate(file: copy?.skillFile)].compactMap { $0 }.max()),
+                              wearSeed: group.name,
+                              edge: edge)
+                    .id(copy?.entryPath)
+            }
+            .padding(.top, 20)
+            .id("content")
+    }
+
+    /// Whether the agents sit on the particulars line: not for a plugin's skill,
+    /// nor one whose source is gone (its notice takes the agents' place).
+    private func agentsOnLine(_ group: SkillGroup, entry: LockEntry?) -> Bool {
+        group.plugin == nil && entry?.removedUpstreamAt == nil
+    }
+
+    /// The particulars, wrapping in the room left, and the agents that read
+    /// the skill pinned to the right end of the first line. A click on them
+    /// drops the card of every agent's switch over the page. In a narrow pane
+    /// the tags fold sooner, so the line keeps to two lines.
+    @ViewBuilder
+    private func particulars(_ group: SkillGroup, entry: LockEntry?) -> some View {
+        if agentsOnLine(group, entry: entry) {
+            let row = agentMarks(group)
+            let busy = model.directWriteBlocked
+            HStack(alignment: .top, spacing: 14) {
+                metaLine(group, entry: entry, tagLimit: particularsWidth > 0 && particularsWidth < 440 ? 1 : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                AgentStack(marks: row.marks.filter { $0.isOn || $0.half || $0.warning }, open: $agentsOpen)
+                    .frame(height: 22)
+                    .layoutPriority(1)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stackFrame = $0 }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { particularsWidth = $0 }
+            .overlay(alignment: .topTrailing) {
+                if agentsOpen {
+                    AgentCard(subject: group.name, marks: row.marks, busy: busy, anchor: stackFrame, close: closeAgents) { mark in
+                        row.switches.first { $0.id == mark.id }.flatMap { tap(group, $0, management: row.management) }
+                    }
+                    .offset(x: 6, y: 30)
+                    .transition(Theme.reduceMotion ? .opacity : .asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)).combined(with: .offset(y: -3)),
+                        removal: .opacity))
+                }
+            }
+            .id("agents")
+            .modifier(VariantSheet(name: group.name, comparing: $comparingVariant))
+        } else {
+            metaLine(group, entry: entry)
+        }
+    }
+
+    private func closeAgents() {
+        withAnimation(Theme.reduceMotion ? nil : .easeOut(duration: 0.14)) { agentsOpen = false }
     }
 
     /// 「✓ 已管理 · GitHub · 全域 · ● 開發工具 ＋」: management, source, scope and tags as one line.
-    private func metaLine(_ group: SkillGroup, entry: LockEntry?) -> some View {
+    private func metaLine(_ group: SkillGroup, entry: LockEntry?, tagLimit: Int? = nil) -> some View {
         // A managed skill's source is on the receipt; the line keeps its state and scope.
         let parts = entry != nil ? Array(scopeText(group, entry: entry).dropFirst()) : scopeText(group, entry: entry)
         let origin = model.provenance(of: group)
         return FlowRow(spacing: 6) {
-            if !group.isHarnessOwned {
-                // 「未管理」 is itself the way into management.
-                ManageBadge(managed: entry != nil, blocked: entry == nil ? model.adoptBlock(group, in: item) : nil,
-                            keepsPlace: group.placements.filter { !$0.copy.isBrokenLink && $0.scope == .global }.allSatisfy(\.copy.isSymlink),
-                            adopt: adoptAction(group))
-                    .disabled(model.isWriting || model.proposal != nil)
-                    .frame(height: 22)
+            // A change's result shows here, in place of the badge (`ResultSlot`).
+            ResultSlot(feedback: model.feedback, subject: .skill(group.name)) {
+                if !group.isHarnessOwned {
+                    let management = model.management(of: group, in: item)
+                    if management == .chooseVersion && model.openIssues(group).contains(.versionsDiffer) {
+                        Text(L("未管理")).foregroundStyle(Theme.ink2)
+                    } else {
+                        ManageBadge(management: management, inPlace: entry?.managedInPlace == true,
+                                    adopt: adoptAction(group), replayMark: model.parting?.adopting != group.name)
+                            .waitsWhile(model.directWriteBlocked) { model.waitReason }
+                    }
+                }
             }
+            .frame(height: 22)
             // Where an unmanaged skill came from, as far as this Mac can tell.
             if let origin {
-                HStack(spacing: 6) {
-                    if !group.isHarnessOwned { separator }
-                    ProvenanceTag(name: group.name, origin: origin)
-                }
-                .frame(height: 22)
+                if !group.isHarnessOwned { separator }
+                ProvenanceTag(name: group.name, origin: origin).frame(height: 22)
             }
             ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
+                if i > 0 || !group.isHarnessOwned || origin != nil { separator }
+                Text(part).lineLimit(1).truncationMode(.middle).frame(maxWidth: 300)
+                    .frame(height: 22).hint(part, wash: false)
+            }
+            if projectStatus.value(for: projectInput(group))?.tracked == true {
                 HStack(spacing: 6) {
-                    if i > 0 || !group.isHarnessOwned || origin != nil { separator }
-                    Text(part)
-                }
-                .frame(height: 22)
+                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").font(.system(size: 10))
+                    Text(L("Git 追蹤中"))
+                }.frame(height: 22)
             }
             // Tags are a group of their own: set apart by space, as wide as a dot
             // takes between two words, not by a dot.
             Color.clear.frame(width: 0, height: 22)
-            SkillTagRow(name: group.name, plain: true)
+            SkillTagRow(name: group.name, plain: true, limit: tagLimit)
         }
         .font(Typeface.aux).foregroundStyle(Theme.ink3)
     }
 
     private var separator: some View {
         Text("·").foregroundStyle(Theme.ink3.opacity(0.7)).accessibilityHidden(true)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, idealHeight: 22, maxHeight: .infinity)
+            .clipped().layoutValue(key: FlowSeparator.self, value: true)
     }
 
     private func label(_ text: String, trailing: String? = nil, hint: String? = nil) -> some View {
@@ -506,8 +618,7 @@ struct SkillDetail: View {
     // MARK: Notices
 
     @ViewBuilder
-    private func notices(_ group: SkillGroup) -> some View {
-        let list = noticeList(group)
+    private func notices(_ list: [Notice]) -> some View {
         if !list.isEmpty {
             // Plain rows between hairlines rather than cards, so they read as
             // margin notes and the skill itself stays the centre of the page.
@@ -558,11 +669,14 @@ struct SkillDetail: View {
             if let second = n.secondary { noticeButton(second.title, action: second.run) }
             if let act = n.action { noticeButton(act.title, strong: true, action: act.run) }
         }
-        .disabled(model.isWriting || model.proposal != nil)
+        .waitsWhile(model.directWriteBlocked) { model.waitReason }
     }
 
     private func noticeButton(_ title: String, strong: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
+        let place = WorkPlace.preview("notice:" + title)
+        return Button { model.progress.pressing(place, action) } label: {
+            WorkLabel(.place(model.progress, place)) { SwapText(title) }
+        }
             .buttonStyle(HoverTint(radius: 14, hPad: 10, height: 28))
             .font(.system(size: 12, weight: strong ? .semibold : .regular))
             .foregroundStyle(strong ? Theme.brand : Theme.ink)
@@ -580,6 +694,7 @@ struct SkillDetail: View {
         var why: String?
         var dismiss: (() -> Void)?
         var harness: String?
+        var retainedEntries: [String: String] = [:]
         var id: String { head + (harness ?? "") }
     }
 
@@ -602,7 +717,7 @@ struct SkillDetail: View {
             case .versionsDiffer:
                 let compare = model.management(of: group, in: item) == .chooseVersion
                     ? L("比較並納管…") : group.duplicateLoads.isEmpty ? L("並排比較") : L("比較不同版本")
-                out.append(Notice(head: L("各 agent 使用的版本不同"),
+                out.append(Notice(head: group.duplicateLoads.isEmpty ? L("各 agent 使用的版本不同") : L("副本內容不同"),
                                   action: (comparing == .versions ? L("收起比較") : compare, { toggleComparison(.versions) }),
                                   why: L("Tackroom 逐一比對各份的所有檔案後發現內容不同，其中可能有較舊的版本。若為刻意保留，可選擇「忽略」。"),
                                   dismiss: quiet))
@@ -612,18 +727,27 @@ struct SkillDetail: View {
                                   text: drift.value(for: driftInput(group))?.whitespaceOnly == true ? L("只有空格或換行不同。") : L("檔案與上次記錄的內容不同。"),
                                   action: (L("保留修改…"), { model.propose { $0.planAcceptDrift(n) } }),
                                   secondary: (showingDrift ? L("收起修改") : L("查看修改"), { withAnimation(Theme.ease) { showingDrift.toggle() } }),
-                                  why: L("檔案內容與 Tackroom 上次記錄的不同，可能由使用者或 agent 修改。選擇「保留」會記為本機版本，日後上游更新時將分別列出本機修改與作者修改；若要捨棄，請在比較下方選擇「還原」。")))
+                                  why: L("檔案內容與 Tackroom 上次記錄的不同，可能由使用者或 agent 修改。選擇「保留」會記為本機版本，日後上游更新時將分別列出本機修改與作者修改；若要捨棄，請在比較下方選擇「復原到上次記錄」。")))
             case .duplicate(let id):
                 let agent = model.adapter(id)?.name ?? id
                 let mode = ComparisonMode.duplicates(id)
-                var notice = Notice(head: L("重複載入"), text: L("\(agent) 會同時載入每一份。"),
+                let load = group.duplicateLoads.first { $0.id == id }
+                var notice = Notice(head: L("重複載入"), text: load.map { L("\(agent) 有 \($0.entries.count) 個同名入口") } ?? agent,
                                     why: L("可並排檢視入口與檔案。只能移除內容相同且可安全移除的全域捷徑。"),
                                     dismiss: quiet, harness: id)
-                if group.duplicateLoads.contains(where: { $0.id == id }) {
+                if load != nil {
                     notice.action = (comparing == mode ? L("收起比較") : L("並排比較"), { toggleComparison(mode) })
                 }
-                if group.hasDuplicateShortcut(for: id) {
+                // Only a step that would change something is offered.
+                let review = group.hasDuplicateShortcut(for: id) ? model.operations.duplicateReview(group, harness: id) : nil
+                notice.retainedEntries = review?.reasons ?? [:]
+                switch review?.remedy {
+                case .removeLinks:
                     notice.secondary = (L("移除多餘的捷徑…"), { model.propose { $0.planRemoveDuplicateLinks(group, harness: id) } })
+                case .turnOff where !item.isProject:
+                    notice.secondary = (L("關閉 \(agent) 的捷徑…"), { model.toggle(group.name, harness: id, on: false, in: item) })
+                    notice.why = L("其中一份是 Tackroom 為 \(agent) 建立的捷徑，另一份內容相同。關閉捷徑後，\(agent) 仍會載入另一份。")
+                default: break
                 }
                 out.append(notice)
             case .brokenLink(let path):
@@ -632,15 +756,15 @@ struct SkillDetail: View {
                 let locate = (L("重新定位…"), { model.locateTarget(for: group) })
                 out.append(Notice(head: L("捷徑失效"), text: Paths.abbreviate(path), red: true,
                                   action: canLocate ? locate : remove, secondary: canLocate ? remove : nil,
-                                  why: L("連結指向的資料夾已不存在，agent 無法載入。"), dismiss: quiet, harness: path))
+                                  why: L("捷徑指向的資料夾已不存在，agent 無法載入。"), dismiss: quiet, harness: path))
             case .unused:
                 let entry = model.lock.skills[group.name]
                 let changes = (entry?.harnesses ?? []).filter { model.agentVisibility[$0] != false }.map { ToggleChange(name: group.name, harness: $0, on: false) }
                 let advice = entry == nil ? L("納入管理後可一次關閉，日後隨時重新開啟。") : L("可對所有 agent 關閉，日後隨時重新開啟。")
-                out.append(Notice(head: L("最近 30 天未使用"),
+                out.append(Notice(head: L("最近 30 天無使用紀錄"),
                                   neutral: true,
                                   action: changes.isEmpty ? nil : (L("全部關閉…"), { let c = changes; model.propose { $0.planToggleMany(c, title: L("關閉未使用的 \(group.name)")) } }),
-                                  why: advice + "\n\n" + L("Tackroom 僅能從 Claude Code 與 Codex 的對話紀錄判斷是否使用（僅統計名稱）；其他 agent 無法取得紀錄，因此不會顯示此標示。開啟中的 skill 每次對話都會佔用部分上下文空間。"),
+                                  why: advice + "\n\n" + L("只統計 Claude Code 和 Codex 對話紀錄中的 skill 名稱。"),
                                   dismiss: quiet))
             case .problem(let text):
                 out.append(Notice(head: L("格式有誤"), text: text,
@@ -661,7 +785,8 @@ struct SkillDetail: View {
         // Not managed yet: said by 「未管理」 on the line of particulars, the way in itself.
         if group.isOffEverywhere, out.isEmpty {
             out.append(Notice(head: L("目前沒有 agent 使用"), text: L("檔案仍保存在 Tackroom。"), neutral: true,
-                              why: L("於下方開啟任一 agent 即可恢復。")))
+                              why: agentsOnLine(group, entry: group.managementEntry)
+                                  ? L("點按上方的 agent 圖示即可重新開啟。") : nil))
         }
         return out
     }
@@ -697,8 +822,6 @@ struct SkillDetail: View {
         let isOn: Bool
         /// Read through another agent's folder, not by its own switch.
         let via: HarnessAdapter?
-        /// Switched on for every project while this one is on show.
-        var inherited = false
         /// On, but the entrance is missing or the agent's own settings turn it off.
         let warning: Bool
         let locked: Bool
@@ -708,21 +831,27 @@ struct SkillDetail: View {
         var id: String { adapter.id }
     }
 
-    /// 「使用的 agent」 as one row of icons (see AgentStrip): full color when on,
+    /// Every agent's switch for this skill (see AgentCard): full color when on,
     /// grey when off, half-lit when used through another agent, the shared
     /// folder or every project. Click to switch; each change shows its preview
     /// first. The hint names the agent and its state.
-    private func agentRow(_ group: SkillGroup) -> some View {
+    private func agentMarks(_ group: SkillGroup) -> (marks: [AgentMark], switches: [AgentSwitch], management: SkillManagement) {
         let management = model.management(of: group, in: item)
-        var switches = (model.installedAdapters + AgentStripDemo.extra).map { agentSwitch(group, adapter: $0, management: management) }
+        let access = SkillAccess(group: group, adapters: model.adapters, inProject: item.isProject)
+        let installed = Set(model.installedAdapters.map(\.id))
+        let agents = model.visibleAdapters.filter { installed.contains($0.id) || access.available.contains($0.id) }
+        var switches = (agents + AgentStripDemo.extra).map { agentSwitch(group, adapter: $0, management: management) }
         if let shared = sharedSwitch(group) { switches.append(shared) }
         let marks = switches.map { sw in
-            AgentMark(adapter: sw.adapter, isOn: sw.isOn && sw.via == nil, half: sw.via != nil || sw.inherited,
-                      warning: sw.warning, fixed: sw.locked && !startsAdoption(sw, management), hint: sw.detail)
+            let indirect = access.indirect.contains(sw.id)
+            let on = sw.id == SharedSkills.id ? sw.isOn : access.available.contains(sw.id)
+            let state = access.candidates.contains(sw.id) ? L("同名副本由 OpenCode 啟動時擇一載入")
+                : indirect ? L("經由其他資料夾讀取") : sw.warning ? sw.state : nil
+            return AgentMark(adapter: sw.adapter, isOn: on && !indirect, half: indirect,
+                             warning: sw.warning, fixed: sw.locked && !startsAdoption(sw, management),
+                             accessState: state, hint: sw.detail)
         }
-        return AgentStrip(subject: group.name, marks: marks, busy: model.isWriting || model.proposal != nil) { mark in
-            switches.first { $0.id == mark.id }.flatMap { tap(group, $0, management: management) }
-        }
+        return (marks, switches, management)
     }
 
     /// An unmanaged skill's agent can still be switched: adoption comes first, then the switch.
@@ -744,6 +873,8 @@ struct SkillDetail: View {
             } else {
                 model.proposeAdoption(group, then: change)
             }
+        } else if group.projectOwner != nil || group.hasProjectCopy && group.managementEntry == nil {
+            return L("由專案資料夾提供")
         } else if sw.readOnly {
             return sw.warning ? sw.state : L("\(sw.adapter.name) 唯讀")
         } else {
@@ -804,7 +935,7 @@ struct SkillDetail: View {
             let detail = [adapter.name + L("：") + state + L("，") + action, active.map { Paths.abbreviate($0.copy.entryPath) }, git]
                 .compactMap { $0 }.joined(separator: "\n")
             let missing = own.map { !placements.contains(where: $0.matches) } ?? false
-            return AgentSwitch(adapter: adapter, isOn: own != nil, via: via, inherited: own == nil && inherited, warning: missing,
+            return AgentSwitch(adapter: adapter, isOn: own != nil, via: via, warning: missing,
                                locked: readOnly, readOnly: readOnly, state: missing ? L("缺少入口") : state, detail: detail)
         }
         let managed = group.managementEntry != nil
@@ -827,9 +958,11 @@ struct SkillDetail: View {
                 } == true
             }
         } : nil
-        let configOff = isOn && active == nil && placements.contains { $0.state == .disabledInConfig }
+        let configOff = active == nil && placements.contains { $0.state == .disabledInConfig }
         let locked = readOnly || !managed || independent
-        let state = via.map { L("經由 \($0.name) 讀取") } ?? (isOn ? L("已開啟") : managed ? L("未開啟") : L("未安裝"))
+        let state = configOff ? L("已在 agent 設定中停用")
+            : active?.state == .loadedDuplicate ? L("重複載入")
+            : via.map { L("經由 \($0.name) 讀取") } ?? (isOn ? L("已開啟") : managed ? L("未開啟") : L("未安裝"))
         let adopts = !managed && !readOnly && via == nil && (management == .adopt || management == .chooseVersion)
         let action = locked && !adopts ? nil : isOn ? L("點一下關閉") : L("點一下開啟")
         let path = active.map { (projectScope ? model.copyStatus($0) + " · " : "") + Paths.abbreviate($0.copy.entryPath) }
@@ -838,13 +971,13 @@ struct SkillDetail: View {
                       globalSwitch == .missingEntrance ? L("未掃描到全域入口，開啟可重新建立") : nil,
                       configOff ? L("已在 \(adapter.name) 自己的設定中關閉，Tackroom 不會改動設定檔") : nil,
                       readOnly ? L("唯讀") : adopts ? L("會先預覽納入管理，再預覽這項變更。")
-                          : !managed ? L("納入管理後才能在這裡開關") : nil,
-                      independent ? L("專案副本由專案管理。要切換啟用範圍，請先納管全域技能。") : nil,
+                          : !managed && !group.hasProjectCopy ? L("納入管理後才能在這裡開關") : nil,
+                      independent || (!managed && group.hasProjectCopy) ? L("由專案資料夾提供") : nil,
                       readOnly ? Self.readOnlyWhy : nil]
             .compactMap { $0 }.joined(separator: "\n")
         return AgentSwitch(adapter: adapter, isOn: isOn, via: via, warning: globalSwitch == .missingEntrance || configOff,
                            locked: locked, readOnly: readOnly,
-                           state: configOff ? L("已在 agent 設定中停用") : globalSwitch == .missingEntrance ? L("缺少入口") : state,
+                           state: globalSwitch == .missingEntrance ? L("缺少入口") : state,
                            detail: detail)
     }
 
@@ -858,7 +991,7 @@ struct SkillDetail: View {
     /// a look comes first, in colour; then 來源, 更新 and 上下文 in full ink;
     /// the rest is kept for reference as a stub grid below a perforation, with
     /// where the skill is kept in its hint.
-    private func receiptHeader(_ group: SkillGroup, entry: LockEntry?, copy: SkillCopy?) -> some View {
+    private func receiptHeader(_ group: SkillGroup, entry: LockEntry?, copy: SkillCopy?, width: CGFloat) -> some View {
         let origin = model.provenance(of: group)
         let source = entry.flatMap { $0.source.hasPrefix("github:") ? String($0.source.dropFirst(7)) : nil }
             ?? origin.map(model.provenanceDetail) ?? sourceLong(entry)
@@ -866,6 +999,11 @@ struct SkillDetail: View {
         let shortSource = Self.compactSource(source)
         var sourceItem = LeaderItem(key: L("來源"), value: shortSource, full: shortSource == source ? nil : source)
         if let url = entry == nil ? origin?.url : sourceURL(entry) { sourceItem.link = (L("打開"), { NSWorkspace.shared.open(url) }) }
+        if let folder = model.projectFolder(for: group) {
+            let location = LeaderItem(key: L("位置"), value: folder.relativePath, full: Paths.abbreviate(folder.path))
+            if entry?.managedInPlace == true { sourceItem = location }
+            if case .unknown = origin { sourceItem = location }
+        }
         let hasSource = entry != nil || origin != nil
         let context = LeaderItem(key: L("上下文"), value: model.contextCharacters(of: group).map {
             $0 == 0 ? L("僅限指定，不佔用") : L("每次對話大約 \($0.formatted()) 字元")
@@ -889,7 +1027,9 @@ struct SkillDetail: View {
         var main: [LeaderItem] = hasSource ? [sourceItem] : []
         if let upstream, !updateNeedsLook { main.append(LeaderItem(key: L("更新"), value: upstream.text, tone: Theme.ink)) }
         main.append(context)
-        let variants = model.adapters.filter { entry?.variants?[$0.id] != nil }.map(\.shortName)
+        let independent = model.adapters.filter { entry?.independentBases?[$0.id] != nil }.map(\.shortName)
+        if !independent.isEmpty { main.append(LeaderItem(key: L("獨立版"), value: independent.joined(separator: L("、")))) }
+        let variants = model.adapters.filter { entry?.variants?[$0.id] != nil && entry?.independentBases?[$0.id] == nil }.map(\.shortName)
             + (entry?.variants?[SharedSkills.id] == nil ? [] : [model.sharedTarget?.name].compactMap { $0 })
         if !variants.isEmpty { main.append(LeaderItem(key: L("適配版"), value: variants.joined(separator: L("、")))) }
         // Kept for reference.
@@ -899,7 +1039,11 @@ struct SkillDetail: View {
         if let commit = entry?.commit { minor.append(LeaderItem(key: L("版本"), value: Words.shortCommit(commit))) }
         if let date = installedDate(entry) { minor.append(LeaderItem(key: L("納入"), value: Self.day(date))) }
         if let date = model.updatedDate(of: group) { minor.append(LeaderItem(key: L("修改"), value: Self.day(date))) }
-        if let health, health.isEmpty { minor.append(LeaderItem(key: L("健檢"), value: L("沒有發現問題"))) }
+        switch healthReport {
+        case .unavailable: minor.append(LeaderItem(key: L("健檢"), value: L("無法檢查")))
+        case .checked(let items) where items.isEmpty: minor.append(LeaderItem(key: L("健檢"), value: L("沒有發現問題")))
+        default: break
+        }
 
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(attention) { LeaderRow(item: $0) }
@@ -912,7 +1056,7 @@ struct SkillDetail: View {
                     .frame(height: 1)
                     .padding(.top, 14).padding(.bottom, 12)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading),
-                                         count: Self.stubColumns(minor.count)),
+                                         count: Self.stubColumns(minor.count, width: width)),
                           alignment: .leading, spacing: 10) {
                     ForEach(minor) { m in
                         VStack(alignment: .leading, spacing: 3) {
@@ -955,8 +1099,10 @@ struct SkillDetail: View {
 
     /// Columns for the receipt's stub, so no row is left with one lone item:
     /// four make two by two, otherwise rows of up to three.
-    private static func stubColumns(_ count: Int) -> Int {
-        count == 4 ? 2 : min(max(count, 1), 3)
+    static func stubColumns(_ count: Int, width: CGFloat) -> Int {
+        // 最窄的加算機紙張扣掉兩側留白後，三欄放不下一個完整日期。
+        let limit = width < 350 || count == 4 ? 2 : 3
+        return min(max(count, 1), limit)
     }
 
     private func installedDate(_ entry: LockEntry?) -> Date? {
@@ -979,7 +1125,7 @@ struct SkillDetail: View {
         } else if group.isHarnessOwned, model.provenance(of: group) == nil {
             parts.append(L("隨 agent 附帶"))
         }
-        parts.append(group.projectOwner?.project.name ?? (group.hasProjectCopy ? L("專案") : L("全域")))
+        parts += model.scopeLabels(for: group)
         if group.placements.contains(where: { $0.state.isActive }) && group.placements.filter({ $0.state.isActive }).allSatisfy({ !$0.modelCanUse }) {
             parts.append(L("僅限指定"))
         }
@@ -1027,7 +1173,7 @@ struct SkillDetail: View {
                     DiffReceipt(changes: changes, left: L("上次記錄"), right: L("現在"))
                     HStack(spacing: 8) {
                         Spacer()
-                        PillButton(title: L("還原成上次記錄…")) { let n = group.name; model.propose { $0.planRestoreDrift(n) } }
+                        PillButton(title: L("復原到上次記錄…")) { let n = group.name; model.propose { $0.planRestoreDrift(n) } }
                         PillButton(title: L("保留修改…"), primary: true) { let n = group.name; model.propose { $0.planAcceptDrift(n) } }
                     }
                     .padding(.top, 10)
@@ -1042,11 +1188,12 @@ struct SkillDetail: View {
     }
 
     @ViewBuilder
-    private func comparison(_ group: SkillGroup) -> some View {
+    private func comparison(_ group: SkillGroup, notices: [Notice]) -> some View {
         if case .duplicates(let id) = comparing, let load = group.duplicateLoads.first(where: { $0.id == id }) {
             VStack(alignment: .leading, spacing: 0) {
                 label(L("並排比較") + " · " + (model.adapter(id)?.name ?? id), hint: L("唯讀，不會修改檔案"))
-                DuplicateComparison(load: load).id(id)
+                DuplicateComparison(load: load, item: item, reasons: notices.first { $0.harness == id }?.retainedEntries ?? [:])
+                    .id(id)
             }
             .transition(Motion.rise(-8))
         } else if comparing == .shared, let stored = model.storedCopies[group.name] {
@@ -1065,12 +1212,13 @@ struct SkillDetail: View {
                 if let changes = copies.value(for: input) {
                     VStack(spacing: 10) {
                         DiffReceipt(changes: changes, left: users(of: pair.left), right: users(of: pair.right),
-                                    empty: L("檔案內容相同，僅權限或連結不同。"))
+                                    empty: L("檔案內容相同，僅權限或捷徑不同。"),
+                                    entries: (pair.left.copy, pair.right.copy))
                         let next: SkillFollowUp? = model.management(of: group, in: item) == .chooseVersion
                             ? .adopt(group.name, then: comparisonTarget) : nil
                         if let target = comparisonTarget, let adapter = model.adapter(target.harness) {
                             Text(target.on ? L("選擇版本後，繼續設定 \(adapter.shortName) 啟用。") : L("選擇版本後，繼續設定 \(adapter.shortName) 停用。"))
-                                .font(.callout).foregroundStyle(Theme.ink2)
+                                .font(Typeface.body).foregroundStyle(Theme.ink2)
                         }
                         HStack(spacing: 8) {
                             PillButton(title: L("採用左側版本…")) { model.propose(next: next) { $0.planUseOneCopy(group, keepPath: a) } }
@@ -1105,6 +1253,8 @@ private struct SkillDescription: View {
     @State private var fullHeight: CGFloat = 0
     /// Reduce Motion: the new lines fade in instead of sliding open.
     @State private var faded = false
+    /// 「拷貝簡介」 tints the text for a moment: the menu has closed, so the text confirms it.
+    @State private var copied = false
 
     private var folds: Bool { fullHeight > foldedHeight + 1 }
 
@@ -1119,11 +1269,20 @@ private struct SkillDescription: View {
                         Button(L("拷貝簡介")) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(text, forType: .string)
+                            withAnimation(.easeOut(duration: 0.15)) { copied = true }
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(600))
+                                withAnimation(.easeOut(duration: 0.3)) { copied = false }
+                            }
                         }
                     }
             } else {
                 words(lines: 2).textSelection(.enabled)
             }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 5).fill(Theme.brand.opacity(0.1))
+                .padding(-4).opacity(copied ? 1 : 0)
         }
         .opacity(faded ? 0 : 1)
         .clipped()
@@ -1169,58 +1328,6 @@ private struct NoticeMark: View {
         Image(systemName: icon).font(.system(size: 13)).foregroundStyle(color)
             .frame(width: 16, alignment: .leading)
             .accessibilityHidden(true)
-    }
-}
-
-/// 「已管理」 or 「未管理」 with the same check mark as the list, as plain text.
-struct ManageBadge: View {
-    let managed: Bool
-    /// Why it can't be brought under management, when it can't.
-    var blocked: String? = nil
-    /// Only links point at the files, so managing it leaves them where they are.
-    var keepsPlace = false
-    /// Brings it under management (shows the preview first); nil = only a word.
-    var adopt: (() -> Void)? = nil
-    /// The tick draws itself once, when the skill becomes managed.
-    @State private var replay = 0
-    /// Screen check in a stand-in home only: `-mockBadgeHover YES` draws it as under the pointer.
-    @State private var hovering = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
-        && UserDefaults.standard.bool(forKey: "mockBadgeHover")
-
-    var body: some View {
-        Group {
-            if let adopt {
-                // Under the pointer it lights up; the hint says what a click does.
-                // The word stays, so nothing beside it moves and no room is kept.
-                Button(action: adopt) { label(lit: hovering).padding(.horizontal, 6).frame(height: 22) }
-                    .buttonStyle(HoverTint(radius: 8))
-                    .padding(.horizontal, -6)
-                    .onHover { hovering = $0 }
-                    .animation(Theme.hoverFade, value: hovering)
-                    .controlHint(L("點一下納入 Tackroom 管理：可為各 agent 開關、檢查上游更新。會先給你看預覽。")
-                                 + (keepsPlace ? "\n" + L("檔案留在原處，不檢查上游更新。") : ""), wash: false)
-            } else {
-                label(lit: false)
-                    .hint(managed ? L("由 Tackroom 保管：可為各 agent 開關、檢查上游更新，並偵測與還原外部修改。")
-                          : L("Tackroom 僅顯示，不會修改，也不檢查更新。") + (blocked.map { "\n" + L("無法納入管理：") + $0 } ?? ""), wash: false)
-            }
-        }
-        .whenChanged(of: managed) { _, now in if now { DispatchQueue.main.async { replay += 1 } } }
-    }
-
-    private func label(lit: Bool) -> some View {
-        HStack(spacing: 5) {
-            if managed {
-                ManagedMark(size: 13, replay: replay)
-            } else if lit {
-                Image(systemName: "plus.circle").font(.system(size: 12)).foregroundStyle(Theme.brand)
-                    .frame(width: 12, height: 12)
-            } else {
-                Circle().strokeBorder(Theme.ink3, style: StrokeStyle(lineWidth: 1, dash: [2, 1.6])).frame(width: 12, height: 12)
-            }
-            Text(managed ? L("已管理") : L("未管理")).font(Typeface.aux)
-                .foregroundStyle(lit ? Theme.brand : Theme.ink2)
-        }
     }
 }
 

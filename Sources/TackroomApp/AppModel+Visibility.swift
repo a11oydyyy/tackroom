@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import TackroomKit
 
@@ -17,15 +18,14 @@ extension AppModel {
         do {
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
             try JSONEncoder().encode(next).write(to: state.appendingPathComponent("agent-visibility.json"), options: .atomic)
-            progress.saved()
-            agentVisibility = next
+            withAnimation(Theme.ease) { agentVisibility = next }
             if selection == .agent(id), !installedAdapters.contains(where: { $0.id == id }) {
                 selection = .overview
             }
             selectedSkills.removeAll()
             recomputeUnused()
         } catch {
-            errorMessage = error.localizedDescription
+            fail(error.localizedDescription)
         }
     }
 }

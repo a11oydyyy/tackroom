@@ -6,22 +6,19 @@ enum Words {
     /// Why a risk finding matters, for someone who doesn't read code.
     static func riskWhy(_ text: String) -> String {
         let table: [(String, String)] = [
-            (L("新增會執行的程式"), L("AI 使用此 skill 時可能會執行它。")),
+            (L("新增可執行檔或指令碼"), L("AI 使用此 skill 時可能會執行它。")),
             (L("下載或解碼後直接執行"), L("從網路下載後直接執行，內容無法事先檢視。")),
             (L("要求系統權限"), L("使用管理員權限，或一次刪改大量檔案。")),
-            (L("會讀取金鑰"), L("涉及密碼或金鑰，可能被傳送出去。")),
+            (L("涉及金鑰"), L("請確認是文件範例，還是要求存取憑據。")),
             (L("要求 AI 忽略使用者指示"), L("要求 AI 忽略使用者指示或隱瞞操作，屬常見的惡意手法。")),
             (L("新增連到"), L("AI 可能連線到此網址，或將資料傳送過去。")),
-            (L("新增會連網的程式"), L("程式會連線到網路。")),
-            (L("會讀寫專案以外的檔案"), L("會存取專案以外的位置。")),
-            (L("強制性指令"), L("通常無害，請確認其要求內容。")),
             (L("二進位檔"), L("無法檢視內容，無法確認其用途。")),
         ]
         return table.first { text.contains($0.0) }?.1 ?? ""
     }
 
     /// How risk checking works, in plain words.
-    static let riskMethod = L("Tackroom 以固定規則比對特定寫法：可執行程式、網路連線、讀取金鑰、大量刪除檔案、要求 AI 隱瞞操作。僅檢查本次變更內容，不以作者身分判斷（帳號亦可能遭盜用）。符合規則不代表具惡意，未符合亦不代表安全。")
+    static let riskMethod = L("只按規則檢查本次變更，未驗證作者身分。標記的內容不一定有害，也可能有風險未被標記。")
 
     /// Short name of an issue, as in the list row.
     static func issueName(_ issue: SkillIssue) -> String {
@@ -40,7 +37,7 @@ enum Words {
         case .loaded:
             return placement.modelCanUse ? L("載入") : L("已載入，僅限指定")
         case .loadedDuplicate:
-            return L("載入（另有同名的一份也會載入）")
+            return L("同時載入多個同名入口")
         case .runtimeCandidate: return L("同名副本由 OpenCode 啟動時擇一載入")
         case .shadowed:
             return L("被同名的另一份蓋過")
@@ -87,7 +84,7 @@ enum Words {
         case .drifted:
             return L("檔案在 Tackroom 外部被修改，來源未知")
         case .unused:
-            return L("已開啟，但最近 30 天未使用")
+            return L("已開啟，最近 30 天無使用紀錄")
         }
     }
 

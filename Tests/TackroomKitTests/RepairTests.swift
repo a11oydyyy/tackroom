@@ -177,6 +177,60 @@ import Testing
         #expect(!plan.preview.contains { $0.kind == .remove })
     }
 
+    /// A friend's report: the managed shortcut in ~/.codex/skills and a folder with the same
+    /// content in ~/.agents/skills. The cleanup had nothing it could remove.
+    @Test func aManagedShortcutBesideTheSameSharedFolderIsTurnedOffInstead() throws {
+        let t = try OpsBox()
+        let personal = try t.box.skill(".codex/skills", "review")
+        try t.ops.execute(t.ops.planAdopt(try #require(t.group("review"))))
+        #expect(t.isLink(".codex/skills/review"))
+        let shared = t.box.path(".agents/skills/review")
+        try FileManager.default.createDirectory(atPath: t.box.path(".agents/skills"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: try #require(Paths.realpath(personal)), toPath: shared)
+        let group = try #require(t.group("review"))
+        #expect(group.issues.contains(.duplicate(harnessID: "codex")))
+        #expect(t.ops.planRemoveDuplicateLinks(group, harness: "codex").blocker != nil)
+        #expect(t.ops.duplicateRemedy(group, harness: "codex") == .turnOff)
+
+        let plan = t.ops.planToggle("review", harness: "codex", on: false)
+        #expect(plan.blocker == nil)
+        try t.ops.execute(plan)
+        let after = try #require(t.group("review"))
+        #expect(!after.issues.contains(.duplicate(harnessID: "codex")))
+        #expect(after.activeHarnessIDs.contains("codex"))
+        #expect(FileManager.default.fileExists(atPath: shared + "/SKILL.md"))
+        #expect(t.ops.duplicateRemedy(after, harness: "codex") == nil)
+        try t.ops.execute(t.ops.planUndo(try #require(Activity.load(store: t.ops.store).first)))
+        #expect(t.isLink(".codex/skills/review"))
+    }
+
+    @Test func aRemedyIsOfferedExactlyWhenItsPlanWouldChangeSomething() throws {
+        let t = try OpsBox(withDSH: true)
+        // The user's own link beside the folder it points at: the link can go.
+        let real = try t.box.skill(".agents/skills", "linked")
+        try link(t, ".codex/skills/linked", to: real)
+        // Two folders: nothing is safe to remove.
+        try t.box.skill(".agents/skills", "folders")
+        try t.box.skill(".codex/skills", "folders")
+        // DeepSeek reads only the shared link, so it stays.
+        let own = try t.box.skill(".codex/skills", "needed")
+        try link(t, ".agents/skills/needed", to: own)
+        // Managed files, but this agent isn't switched on in the record.
+        let kept = try t.box.skill(".tackroom/store/skills", "managed")
+        try link(t, ".codex/skills/managed", to: kept)
+        try link(t, ".agents/skills/managed", to: kept)
+        for (name, remedy) in [("linked", Operations.DuplicateRemedy.removeLinks), ("folders", nil), ("needed", nil), ("managed", nil)] {
+            let group = try #require(t.group(name))
+            #expect(group.issues.contains(.duplicate(harnessID: "codex")))
+            #expect(t.ops.duplicateRemedy(group, harness: "codex") == remedy)
+            if name == "needed" {
+                let review = t.ops.duplicateReview(group, harness: "codex")
+                #expect(review.reasons[t.box.path(".agents/skills/needed")]?.contains("DeepSeek") == true)
+            }
+            #expect((t.ops.planRemoveDuplicateLinks(group, harness: "codex").blocker == nil) == (remedy == .removeLinks))
+        }
+    }
+
     @Test func keepingARealSharedFolderRemovesOnlyTheShortcutAndCanBeUndone() throws {
         let t = try OpsBox()
         let real = try t.box.skill(".agents/skills", "review")
@@ -290,6 +344,20 @@ import Testing
         try FileManager.default.createDirectory(atPath: t.box.path("dev"), withIntermediateDirectories: true)
         try "---\nname: tk-flat\ndescription: x\n---\n".write(toFile: file, atomically: true, encoding: .utf8)
         #expect(t.ops.planUseOneCopy(try #require(t.group("tk-flat")), keepPath: file).blocker != nil)
+    }
+
+    @Test func versionPreviewNamesOnlyReadersOfTheReplacedVersion() throws {
+        let t = try OpsBox(withDSH: true, extra: [DefaultAdapters.cursor, DefaultAdapters.opencode])
+        let claude = try t.box.skill(".claude/skills", "sample", description: "first")
+        let codex = try t.box.skill(".codex/skills", "sample", description: "second")
+        try t.box.skill(".dsh/skills", "sample", description: "third")
+        let group = try #require(t.group("sample"))
+        let left = t.ops.planUseOneCopy(group, keepPath: claude)
+        let right = t.ops.planUseOneCopy(group, keepPath: codex)
+        #expect(left.preview.first?.text == L("\(DefaultAdapters.codex.name) 將改用此版本"))
+        let readers = ["Claude Code", "Cursor", "OpenCode"].joined(separator: L("、"))
+        #expect(right.preview.first?.text == L("\(readers) 將改用此版本"))
+        #expect(!t.isLink(".claude/skills/sample") && !t.isLink(".codex/skills/sample"))
     }
 
     @Test func choosingBetweenTwoVersionsPreservesTheThird() throws {

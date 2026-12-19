@@ -5,7 +5,7 @@ import TackroomKit
 /// The skill's own text, printed on a receipt: the skill's particulars in
 /// dotted rows at the head, its contents, then the text itself in the reading
 /// serif. SKILL.md shows first; any other file in the folder is one click
-/// away above the receipt. Long files open folded.
+/// away in the file tabs. Long files open folded.
 struct SkillDocument: View {
     @EnvironmentObject private var model: AppModel
     let copyPath: String?
@@ -13,6 +13,11 @@ struct SkillDocument: View {
     let folder: String?
     /// The instruction file (SKILL.md or the single file).
     let entryFile: String?
+    var revision: String?
+    struct ReadKey: Equatable {
+        let path: String?
+        let revision: String?
+    }
     /// 「共 3 個檔案 · 0 個程式」: the start of the receipt's foot.
     var fileSummary: String = ""
     /// Scrolls the detail pane to a line id ("L12").
@@ -26,6 +31,8 @@ struct SkillDocument: View {
     /// How worn the receipt is, 0…1 (see `ReceiptAge`), and what varies its folds.
     var wear: Double = 0
     var wearSeed: String = ""
+    /// The receipt's top edge: perforated, joined to a stub above it, or cut flat by a tear bar.
+    var edge: ReceiptEdge = .perforated
 
     struct OpenFile {
         let copyPath: String?
@@ -36,26 +43,33 @@ struct SkillDocument: View {
 
     @State private var openFile: OpenFile?
     @State private var expanded = false
+    @State private var pendingHeading: String?
     @State private var showAllFiles = false
     @State private var headHovered = false
     /// Read off the main thread, so picking a skill never waits on the disk.
     @State private var files: [String] = []
-    @State private var loaded: (path: String?, doc: Doc)?
+    @State private var loaded: (key: ReadKey, doc: Doc)?
 
-    private static let foldAt = 60
+    nonisolated private static let foldAt = 60
 
     func documentPath(openFile: OpenFile?) -> String? { openFile?.path(in: copyPath) ?? entryFile }
 
     var body: some View {
         let current = documentPath(openFile: openFile) ?? files.first
-        let doc = loaded.flatMap { $0.path == current ? $0.doc : nil } ?? Doc(lines: [])
+        let key = ReadKey(path: current, revision: revision)
+        let doc = loaded.flatMap { $0.key == key ? $0.doc : nil } ?? Doc(lines: [])
         let lines = doc.lines
         let long = lines.count > Self.foldAt
         let shown = expanded || !long ? lines : Array(lines.prefix(Self.foldAt))
-        let isMarkdown = current.map { ["md", "markdown", "txt", ""].contains(($0 as NSString).pathExtension.lowercased()) } ?? true
+        let isMarkdown = doc.markdown != nil
 
-        VStack(alignment: .leading, spacing: 10) {
-            if files.count > 1 { fileTabs(current: current) }
+        // 票根與出紙口都以文件頂端定位。分頁換行時只能把內文往下推。
+        let attached = edge != .perforated
+        VStack(alignment: .leading, spacing: attached ? 0 : 10) {
+            if !files.isEmpty {
+                fileTabs(current: current, original: doc.original)
+                    .padding(attached ? EdgeInsets(top: 16, leading: 26, bottom: 0, trailing: 26) : EdgeInsets())
+            }
 
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -70,8 +84,7 @@ struct SkillDocument: View {
                     ReceiptRule()
                     LeaderColumns(rows: toc.map { h in
                         LeaderItem(key: h.text, value: "L\(h.line + doc.bodyStart + 1)") {
-                            if h.line >= Self.foldAt { expanded = true }
-                            DispatchQueue.main.async { withAnimation(Theme.ease) { scrollTo("L\(h.line)") } }
+                            jump(to: "L\(h.line)", folded: !expanded && h.line >= Self.foldAt)
                         }
                     })
                 }
@@ -85,17 +98,26 @@ struct SkillDocument: View {
                         .lineSpacing(3).textSelection(.enabled)
                         .padding(.bottom, 14)
                 }
-                Group {
-                    if isMarkdown {
-                        MarkdownLines(lines: shown, offset: doc.bodyStart, numbered: true)
-                    } else {
-                        Text(shown.joined(separator: "\n"))
-                            .font(Typeface.data(11.5)).foregroundStyle(Theme.ink)
-                            .lineSpacing(4).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // One text to select across, ⌘A and ⌘F in; folded text opens first.
+                ReadingText(lines: shown, offset: doc.bodyStart, file: current, plain: !isMarkdown, numbered: true,
+                            markdown: doc.markdown,
+                            unfold: long && !expanded ? { withAnimation(Theme.ease) { expanded = true } } : nil,
+                            openable: Set(files),
+                            open: { f in
+                                withAnimation(Theme.ease) {
+                                    openFile = OpenFile(copyPath: copyPath, path: f)
+                                    expanded = false
+                                }
+                            },
+                            scrollTo: { id in
+                                let line = Int(id.dropFirst()) ?? 0
+                                jump(to: id, folded: !expanded && line >= Self.foldAt)
+                            }, anchorsChanged: { anchors in
+                                if let id = pendingHeading, anchors.contains(where: { $0.id == id }) {
+                                    jump(to: id, folded: false)
+                                }
+                            })
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 .overlay(alignment: .bottom) {
                     if long && !expanded {
                         ZStack(alignment: .bottom) {
@@ -123,40 +145,77 @@ struct SkillDocument: View {
                         .buttonStyle(HoverTint(radius: 14, hPad: 14, height: 28)).font(Typeface.aux).foregroundStyle(Theme.ink2)
                         .frame(maxWidth: .infinity).padding(.top, 8)
                 }
-                ReceiptRule()
-                footer(doc)
+                if doc.hasReadingStats {
+                    ReceiptRule()
+                    footer(doc)
+                }
             }
             .id(current)
             .transition(.opacity)
-            .padding(EdgeInsets(top: 28, leading: 30, bottom: 34, trailing: 30))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                LiftedCorners()
-                ReceiptShape().fill(Theme.paper)
-                    .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
-                    .shadow(color: .black.opacity(0.06), radius: 14, y: 6)
-                    .overlay { ReceiptWear(wear: wear, seed: wearSeed) }
+            // A slow read shows on the receipt itself, never in the floating box.
+            .overlay(alignment: .topLeading) {
+                if loaded?.key != key {
+                    WorkLine(progress: model.progress, place: WorkPlace.skillText, title: L("正在讀取技能內容…"))
+                }
+            }
+            .padding(EdgeInsets(top: attached && !files.isEmpty ? 14 : 28, leading: 30, bottom: 34, trailing: 30))
+            // Held to the top: while a long text's height is a guess, centred print
+            // slid on its paper each time the guess changed.
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background { if !attached { paper } }
+        }
+        .background { if attached { paper } }
+        .task(id: [folder, entryFile, revision]) {
+            let (folder, entry) = (folder, entryFile)
+            let list = await model.tracked(L("正在讀取技能內容…"), priority: .utility, at: WorkPlace.skillText) { Self.files(in: folder, entry: entry) }.value
+            guard !Task.isCancelled else { return }
+            files = list
+            if let tab = openFile?.path(in: copyPath), !list.contains(tab) {
+                openFile = nil
+                expanded = false
             }
         }
-        .task(id: (folder ?? "") + "|" + (entryFile ?? "")) {
-            let (folder, entry) = (folder, entryFile)
-            let list = await model.tracked(L("正在讀取技能內容…"), priority: .utility) { Self.files(in: folder, entry: entry) }.value
-            if !Task.isCancelled { files = list }
-        }
-        .task(id: current ?? "") {
+        .task(id: key) {
+            pendingHeading = nil
             let path = current
-            let doc = await model.tracked(L("正在讀取技能內容…"), priority: .utility) { path.map(Self.load) ?? .missing }.value
+            let doc = await model.tracked(L("正在讀取技能內容…"), priority: .utility, at: WorkPlace.skillText) { path.map(Self.load) ?? .missing }.value
             guard !Task.isCancelled else { return }
-            withAnimation(loaded == nil ? nil : .easeOut(duration: 0.15)) { loaded = (path, doc) }
+            withAnimation(loaded == nil ? nil : .easeOut(duration: 0.15)) { loaded = (key, doc) }
+        }
+    }
+
+    private func jump(to id: String, folded: Bool) {
+        pendingHeading = folded ? id : nil
+        if folded { expanded = true }
+        else { withAnimation(Theme.ease) { scrollTo(id) } }
+    }
+
+    private var paper: some View {
+        ZStack {
+            LiftedCorners()
+            ReceiptShape(edge: edge).fill(Theme.paper)
+                .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+                .shadow(color: .black.opacity(0.06), radius: 14, y: 6)
+                .overlay { ReceiptWear(wear: wear, seed: wearSeed, edge: edge) }
         }
     }
 
     /// The folder's files as plain names in the data face; the one shown is
-    /// underlined in ink.
-    private func fileTabs(current: String?) -> some View {
+    /// underlined in ink. 「拷貝全文」 at the end copies the file shown, as written.
+    private func fileTabs(current: String?, original: String?) -> some View {
         let cap = 9
         let shownFiles = showAllFiles || files.count <= cap + 1 ? files : Array(files.prefix(cap))
-        return FlowRow(spacing: 2) {
+        return FlowRow(spacing: 2, trailingControl: original != nil && current != nil) {
+            if let original, let current {
+                CopyFeedbackButton(title: L("拷貝全文")) {
+                    NSPasteboard.general.clearContents()
+                    return NSPasteboard.general.setString(original, forType: .string)
+                }
+                .id(current)
+                .fixedSize()
+                .controlHint(L("拷貝 \(relative(current)) 的原文"), wash: false)
+                .padding(.top, 1)
+            }
             ForEach(shownFiles, id: \.self) { f in
                 let on = f == current
                 Button {
@@ -233,9 +292,13 @@ struct SkillDocument: View {
         var lines: [String]
         var frontmatter: [String] = []
         var bodyStart = 0
+        // 只允許複製當前預覽已完整讀取的原文，保留前言與原始換行。
+        var original: String?
+        var markdown: ReadingMarkdown?
         var state: LoadState = .ok
         // Worked out once when the file is read, off the main thread.
         var latin = 0, cjk = 0
+        var hasReadingStats: Bool { state == .ok && (latin > 0 || cjk > 0) }
         var headings: [(line: Int, text: String)] = []
         static let missing = Doc(lines: [], state: .missingFile)
     }
@@ -244,12 +307,23 @@ struct SkillDocument: View {
         let limit = 400_000
         guard let handle = FileHandle(forReadingAtPath: path) else { return .missing }
         defer { try? handle.close() }
-        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-        let data = (try? handle.read(upToCount: limit)) ?? Data()
-        if data.prefix(4096).contains(0) { return Doc(lines: [], state: .binary) }
-        let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+        let bytes: Data
+        do { bytes = try handle.read(upToCount: limit + 1) ?? Data() }
+        catch { return .missing }
+        let data = bytes.prefix(limit)
+        if data.contains(0) { return Doc(lines: [], state: .binary) }
+        let complete = bytes.count <= limit
+        let size = complete ? bytes.count : Int((try? handle.seekToEnd()) ?? UInt64(bytes.count))
+        var doc = Doc(lines: [], original: complete ? String(data: data, encoding: .utf8) : nil,
+                      state: complete ? .ok : .tooBig(size))
+        let text = (doc.original ?? String(decoding: data, as: UTF8.self)).replacingOccurrences(of: "\r\n", with: "\n")
         var lines = text.components(separatedBy: "\n")
-        var doc = Doc(lines: [], state: size > limit ? .tooBig(size) : .ok)
+        let markdown = ["md", "markdown", "txt", ""].contains((path as NSString).pathExtension.lowercased())
+        if !markdown {
+            doc.lines = lines
+            (doc.latin, doc.cjk) = wordCount(lines)
+            return doc
+        }
         // Frontmatter shows small and grey above the body.
         if lines.first?.trimmingCharacters(in: .whitespaces) == "---",
            let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) {
@@ -257,10 +331,17 @@ struct SkillDocument: View {
             lines = Array(lines[(end + 1)...])
             doc.bodyStart = end + 1
         }
-        while lines.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeFirst(); doc.bodyStart += 1 }
+        let first = lines.firstIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? lines.count
+        lines.removeFirst(first)
+        doc.bodyStart += first
         doc.lines = lines
         (doc.latin, doc.cjk) = wordCount(lines)
-        doc.headings = headings(lines)
+        let source = ReadingMarkdown(lines: lines)
+        doc.markdown = source
+        doc.headings = source.blocks.compactMap { block in
+            guard case .heading(let level) = block.kind, level <= 2 else { return nil }
+            return (block.start, block.text)
+        }
         return doc
     }
 
@@ -301,171 +382,32 @@ struct SkillDocument: View {
         }
         return out
     }
-
-    nonisolated static func headings(_ lines: [String]) -> [(line: Int, text: String)] {
-        var out: [(Int, String)] = []
-        var inCode = false
-        for (i, l) in lines.enumerated() {
-            if l.hasPrefix("```") { inCode.toggle(); continue }
-            if !inCode, l.hasPrefix("## ") || l.hasPrefix("# ") {
-                out.append((i, l.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)))
-            }
-        }
-        return out
-    }
-}
-
-/// A light Markdown renderer for reading: headings, lists, quotes, code
-/// blocks and inline styles, set in the reading serif at 15 (1.7 line
-/// height). Commands in backticks are the page's one touch of leather brown.
-struct MarkdownLines: View {
-    let lines: [String]
-    let offset: Int
-    /// Line numbers in the left margin, shown only while the pointer is on that block.
-    var numbered = false
-    private let blocks: [Block]
-
-    init(lines: [String], offset: Int, numbered: Bool = false) {
-        self.lines = lines
-        self.offset = offset
-        self.numbered = numbered
-        blocks = Self.blocks(lines)
-    }
-
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(blocks, id: \.start) { b in
-                Group {
-                    if numbered, b.kind.isNumbered {
-                        NumberedBlock(number: b.start + offset + 1) { view(for: b) }
-                    } else {
-                        view(for: b)
-                    }
-                }
-                .id("L\(b.start)")
-            }
-        }
-    }
-
-    enum Kind {
-        case heading(Int), code, bullet(String), quote, paragraph, blank
-        var isNumbered: Bool { if case .blank = self { return false } else { return true } }
-    }
-    struct Block { var start: Int; var kind: Kind; var text: String }
-
-    private static let size: CGFloat = 15
-    /// 15 pt at 1.7: the font's own line height is about 18.
-    private static let leading: CGFloat = 7.5
-
-    private static func blocks(_ lines: [String]) -> [Block] {
-        var out: [Block] = []
-        var i = 0
-        while i < lines.count {
-            let l = lines[i]
-            let t = l.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("```") {
-                var code: [String] = []
-                let s = i; i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(lines[i]); i += 1 }
-                out.append(Block(start: s, kind: .code, text: code.joined(separator: "\n"))); i += 1; continue
-            }
-            if t.isEmpty { out.append(Block(start: i, kind: .blank, text: "")) }
-            else if t.hasPrefix("#") {
-                let level = t.prefix(while: { $0 == "#" }).count
-                out.append(Block(start: i, kind: .heading(level), text: t.dropFirst(level).trimmingCharacters(in: .whitespaces)))
-            } else if let m = t.firstMatch(of: /^([-*+]|\d+\.)\s+(.*)$/) {
-                let marker = m.1.first == "-" || m.1.first == "*" || m.1.first == "+" ? "•" : String(m.1)
-                let indent = l.prefix(while: { $0 == " " }).count / 2
-                out.append(Block(start: i, kind: .bullet(String(repeating: "    ", count: indent) + marker), text: String(m.2)))
-            } else if t.hasPrefix(">") {
-                out.append(Block(start: i, kind: .quote, text: t.dropFirst().trimmingCharacters(in: .whitespaces)))
-            } else {
-                out.append(Block(start: i, kind: .paragraph, text: t))
-            }
-            i += 1
-        }
-        return out
-    }
-
-    /// Inline Markdown; code spans in the data face, a little smaller, in brown.
-    private func inline(_ s: String, size: CGFloat = Self.size) -> Text {
-        var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
-        for run in a.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            a[run.range].font = Typeface.data((size * 0.82).rounded())
-            a[run.range].foregroundColor = Theme.brand
-        }
-        return Text(a)
-    }
-
-    @ViewBuilder
-    private func view(for b: Block) -> some View {
-        switch b.kind {
-        case .blank:
-            Color.clear.frame(height: 6)
-        case .heading(let level):
-            inline(b.text, size: level == 1 ? 24 : level == 2 ? 18 : 16)
-                .font(level == 1 ? Typeface.reading(24, weight: .semibold)
-                      : level == 2 ? Typeface.reading(18, weight: .semibold) : Typeface.reading(16, italic: true))
-                .foregroundStyle(Theme.ink)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, level == 1 ? 2 : 14).padding(.bottom, 4)
-                .textSelection(.enabled)
-        case .code:
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(b.text).font(Typeface.data(12)).foregroundStyle(Theme.ink).lineSpacing(4)
-                    .textSelection(.enabled).padding(12)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.pillBg))
-            .padding(.vertical, 6)
-        case .bullet(let marker):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker).font(.system(size: 12.5).monospacedDigit()).foregroundStyle(Theme.ink3)
-                inline(b.text).font(Typeface.reading(Self.size)).foregroundStyle(Theme.ink)
-                    .lineSpacing(Self.leading).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 2).textSelection(.enabled)
-        case .quote:
-            inline(b.text).font(Typeface.reading(Self.size)).foregroundStyle(Theme.ink2).lineSpacing(Self.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 12)
-                .overlay(alignment: .leading) { Theme.selStroke.frame(width: 2) }
-                .padding(.vertical, 3)
-        case .paragraph:
-            inline(b.text).font(Typeface.reading(Self.size)).foregroundStyle(Theme.ink).lineSpacing(Self.leading)
-                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 2).textSelection(.enabled)
-        }
-    }
-}
-
-/// A block of the text with its line number in the margin, shown on hover.
-private struct NumberedBlock<Content: View>: View {
-    let number: Int
-    @ViewBuilder var content: Content
-    @State private var hovering = false
-
-    var body: some View {
-        content
-            .overlay(alignment: .topLeading) {
-                Text("\(number)")
-                    .font(Typeface.data(10)).foregroundStyle(Theme.ink3)
-                    .frame(width: 22, alignment: .trailing)
-                    .offset(x: -28, y: 6)
-                    .opacity(hovering ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
-    }
 }
 
 // MARK: - Receipt
 
+/// How a receipt's top edge is cut.
+enum ReceiptEdge: Equatable {
+    /// Perforated, like a till receipt.
+    case perforated
+    /// Joined to the chosen stub of a stub row: a ticket stub rises from the
+    /// top edge at `x`, `width` wide and `height` tall, with its two upper
+    /// corners notched. Left of `plainUntil` the edge is a tear line, not holes.
+    case stub(x: CGFloat, width: CGFloat, height: CGFloat, plainUntil: CGFloat)
+    /// Cut straight by a tear bar.
+    case flat
+}
+
 /// Paper with a perforated top and bottom edge, like a till receipt.
 struct ReceiptShape: Shape {
+    var edge: ReceiptEdge = .perforated
     var radius: CGFloat = 4.5
     var period: CGFloat = 11
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { if case .stub(let x, let w, _, _) = edge { AnimatablePair(x, w) } else { AnimatablePair(0, 0) } }
+        set { if case .stub(_, _, let h, let until) = edge { edge = .stub(x: newValue.first, width: newValue.second, height: h, plainUntil: until) } }
+    }
 
     func path(in rect: CGRect) -> Path {
         // Traced as one outline with half-circle bites along the top and bottom
@@ -475,9 +417,27 @@ struct ReceiptShape: Shape {
         let centers = (0..<count).map { start + CGFloat($0) * period }
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        for x in centers {
-            p.addLine(to: CGPoint(x: x - radius, y: rect.minY))
-            p.addArc(center: CGPoint(x: x, y: rect.minY), radius: radius, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
+        switch edge {
+        case .perforated:
+            for x in centers {
+                p.addLine(to: CGPoint(x: x - radius, y: rect.minY))
+                p.addArc(center: CGPoint(x: x, y: rect.minY), radius: radius, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
+            }
+        case .flat:
+            break
+        case .stub(let x, let width, let height, let plainUntil):
+            // The stub: up the left side, notched corners, down the right side.
+            let l = rect.minX + x, r = l + width, top = rect.minY - height, notch: CGFloat = 5
+            p.addLine(to: CGPoint(x: l, y: rect.minY))
+            p.addLine(to: CGPoint(x: l, y: top + notch))
+            p.addArc(center: CGPoint(x: l, y: top), radius: notch, startAngle: .degrees(90), endAngle: .degrees(0), clockwise: true)
+            p.addLine(to: CGPoint(x: r - notch, y: top))
+            p.addArc(center: CGPoint(x: r, y: top), radius: notch, startAngle: .degrees(180), endAngle: .degrees(90), clockwise: true)
+            p.addLine(to: CGPoint(x: r, y: rect.minY))
+            for c in centers where c - radius > rect.minX + max(plainUntil, r) + 2 {
+                p.addLine(to: CGPoint(x: c - radius, y: rect.minY))
+                p.addArc(center: CGPoint(x: c, y: rect.minY), radius: radius, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
+            }
         }
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
@@ -598,9 +558,21 @@ struct RuleLine: Shape {
     }
 }
 
+/// 分隔符只有和下一項一起放得下才顯示，不佔下一行的開頭。
+struct FlowSeparator: LayoutValueKey {
+    static let defaultValue = false
+
+    static func fits(x: CGFloat, width: CGFloat, spacing: CGFloat, next: CGFloat, available: CGFloat) -> Bool {
+        x > 0 && x + width + spacing + next <= available
+    }
+}
+
 /// Wraps chips onto as many rows as needed.
 struct FlowRow: Layout {
     var spacing: CGFloat = 6
+    /// Pin the first subview to the right of row one. Wrapped file names
+    /// still have the full paper width available to them.
+    var trailingControl = false
 
     /// Each chip's size for the last row width asked about: sizing and placing
     /// ask the same question, and every chip's text is measured only once.
@@ -613,22 +585,40 @@ struct FlowRow: Layout {
     func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        let width = proposal.width ?? 400
-        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
-        for s in sizes(subviews, within: width, cache: &cache) {
-            if x > 0, x + s.width > width { x = 0; y += row + spacing; row = 0 }
-            x += s.width + spacing; row = max(row, s.height)
-        }
-        return CGSize(width: width, height: y + row)
+        arrange(width: proposal.width ?? 400, subviews: subviews, cache: &cache, origin: nil)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
-        for (v, s) in zip(subviews, sizes(subviews, within: bounds.width, cache: &cache)) {
-            if x > bounds.minX, x + s.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
-            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
-            x += s.width + spacing; row = max(row, s.height)
+        _ = arrange(width: bounds.width, subviews: subviews, cache: &cache, origin: bounds.origin)
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews, cache: inout Cache, origin: CGPoint?) -> CGSize {
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, available = width
+        let measured = sizes(subviews, within: width, cache: &cache)
+        for (i, size) in measured.enumerated() {
+            if subviews[i][FlowSeparator.self],
+               i + 1 == measured.count || !FlowSeparator.fits(x: x, width: size.width, spacing: spacing,
+                                                             next: measured[i + 1].width, available: available) {
+                if let origin { subviews[i].place(at: origin, proposal: .zero) }
+                continue
+            }
+            let pinned = trailingControl && i == 0
+            if pinned {
+                available = max(0, width - size.width - 8)
+            } else if row > 0, x + size.width > available {
+                x = 0
+                y += row + spacing
+                row = 0
+                available = width
+            }
+            if let origin {
+                let point = CGPoint(x: origin.x + (pinned ? width - size.width : x), y: origin.y + y)
+                subviews[i].place(at: point, proposal: ProposedViewSize(size))
+            }
+            if !pinned { x += size.width + spacing }
+            row = max(row, size.height)
         }
+        return CGSize(width: width, height: y + row)
     }
 
     /// Every chip's natural size, squeezed to the row width when it is longer.

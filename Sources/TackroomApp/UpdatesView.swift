@@ -7,6 +7,8 @@ struct ListColumn<Content: View, Footer: View>: View {
     let strong: String
     let rest: String
     var hint: String? = nil
+    /// The page whose results take the subtitle's place (`PageTitle`).
+    var page: ResultPage? = nil
     /// Shown under the title (a search field, say).
     var accessory: AnyView? = nil
     @ViewBuilder var content: Content
@@ -15,7 +17,11 @@ struct ListColumn<Content: View, Footer: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
-                TwoTone(strong: strong, rest: rest, hint: hint)
+                if let page {
+                    PageTitle(strong: strong, rest: rest, hint: hint, page: page)
+                } else {
+                    TwoTone(strong: strong, rest: rest, hint: hint)
+                }
                 if let accessory { accessory }
             }
                 .padding(EdgeInsets(top: 24, leading: 22, bottom: 12, trailing: 22))
@@ -103,19 +109,34 @@ struct PillButton: View {
     var primary = false
     /// Red: a red fill when primary (the button that confirms a deletion), else red text.
     var destructive = false
+    /// Work this button starts: its title gives way to the working glyph while it runs.
+    var work: WorkSource?
     let action: () -> Void
+    @Environment(\.operationProgress) private var progress
+
+    /// Without work of its own, a preview it starts is shown on it.
+    private var previewPlace: String { WorkPlace.preview("pill:" + title) }
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .lineLimit(1).fixedSize()
-                .font(.system(size: 12.5, weight: primary ? .semibold : .regular))
-                .foregroundStyle(primary ? (destructive ? Color.white : Theme.onSolid) : (destructive ? Theme.red : Theme.ink))
-                .padding(.horizontal, primary ? 18 : 14).frame(height: 32)
-                .background(Capsule().fill(primary ? (destructive ? Theme.danger : Theme.solid) : Theme.soft))
-                .hoverWash(Capsule(), color: primary ? (destructive ? Color.white : Theme.onSolid).opacity(0.14) : Theme.tint)
+        let shown = work ?? progress.map { WorkSource.place($0, previewPlace) }
+        Button {
+            if work == nil, let progress { progress.pressing(previewPlace, action) } else { action() }
+        } label: {
+            Group {
+                if let shown {
+                    WorkLabel(shown) { SwapText(title) }
+                        .environment(\.confirmationLabel, primary ? ConfirmationLabel(title: title, destructive: destructive) : nil)
+                } else {
+                    SwapText(title)
+                }
+            }
+            .lineLimit(1).fixedSize()
+            .font(.system(size: 12.5, weight: primary ? .semibold : .regular))
+            .foregroundStyle(primary ? (destructive ? Color.white : Theme.onSolid) : (destructive ? Theme.red : Theme.ink))
+            .padding(.horizontal, primary ? 18 : 14).frame(height: 32)
         }
-        .buttonStyle(PressScale())
+        .buttonStyle(CapsuleButtonStyle(primary: primary, destructive: destructive))
+        .marksWork(shown)
     }
 }
 
@@ -128,9 +149,7 @@ struct UpdatesView: View {
     private var listSummary: String {
         if !model.packChecks.isEmpty { return L("技能包有變更") }
         if !model.updateRows.isEmpty { return L("\(model.updateRows.count) 個新版本待審。") }
-        if model.isCheckingUpdates { return L("檢查中…") }
-        if !model.updateFailures.isEmpty { return L("更新檢查未完成") }
-        return L("沒有新版本。")
+        return ""
     }
 
     private var batchButton: some View {
@@ -140,61 +159,107 @@ struct UpdatesView: View {
         .buttonStyle(HoverTint(radius: 12, base: Theme.soft, hPad: 9, height: 24))
         .foregroundStyle(Theme.ink)
         .controlHint(L("一次審閱並套用可批次更新的項目。"), wash: false)
-        .disabled(model.isWriting || model.proposal != nil || model.updateBatch != nil)
+        .disabled(model.updateBatch != nil)
+        .waitsWhile(model.isWriting || model.proposal != nil) { model.waitReason }
     }
 
     @State private var showingFailures = false
+
+    private func updateRow(_ u: UpdateCandidate, current: UpdateCandidate?, result: ShownResult?, failure: InlineFailure?) -> some View {
+        let sev = model.severity(of: u)
+        let tint = failure != nil || sev == .high ? Theme.red : model.tagStyle(for: u.name).color
+        return TileRow(icon: result == nil ? "M8 2a6 6 0 1 0 .01 0M8 5v6M5.5 8.5 8 11l2.5-2.5" : "M3.5 8.5 6.5 11.5 12.5 4.5",
+                color: result == nil ? tint : Theme.green,
+                isSelected: u.id == current?.id, namespace: ns) {
+            HStack {
+                Text(u.name).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+                Spacer()
+                Swaps(on: result?.id) {
+                    if result != nil {
+                        ResultUndo().font(.system(size: 11.5, weight: .semibold))
+                    } else {
+                        Text(When.text(commitDate(u))).font(.system(size: 11)).foregroundStyle(Theme.ink3)
+                    }
+                }
+            }
+            .frame(height: 19)
+            if let failure {
+                FailureLine(issue: failure, inRow: true).id(failure.id).frame(height: 16)
+            } else {
+                versionLine(u, result: result)
+            }
+            if let project = u.project {
+                Text(L("專案 \(project.name)")).font(.system(size: 11)).foregroundStyle(Theme.ink3).lineLimit(1)
+            }
+            Text(result != nil ? L("剛剛") : model.riskSummary(of: u))
+                .font(.system(size: 11, weight: result == nil && sev >= .medium ? .semibold : .regular))
+                .foregroundStyle(result != nil ? Theme.ink3 : sev == .high ? Theme.red : sev == .medium ? Theme.amber : Theme.ink3)
+                .frame(height: 16).padding(.top, 2)
+        }
+        .onTapGesture { if model.updateRows.contains(where: { $0.id == u.id }) { withAnimation(Theme.selection) { model.selectUpdate(u) } } }
+    }
+
+    private func versionLine(_ u: UpdateCandidate, result: ShownResult?) -> some View {
+            HStack(spacing: 0) {
+                if let result {
+                    Text(result.text + " · ").foregroundStyle(Theme.green).fontWeight(.semibold)
+                } else {
+                    Text(sourceLabel(u)).truncationMode(.middle)
+                    Text(" · ")
+                }
+                Text(L("\(u.fromCommit.map(Words.shortCommit) ?? L("本機版")) → \(Words.shortCommit(u.toCommit))"))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(result == nil ? Theme.ink2 : Theme.green)
+                    .layoutPriority(1)
+                if result == nil, u.hasLocalEdits || u.local == .unknown {
+                    Text(u.hasLocalEdits ? L(" · 本機已修改") : L(" · 無法比對"))
+                        .foregroundStyle(Theme.amber).layoutPriority(2)
+                }
+            }
+            .font(.system(size: 11)).foregroundStyle(Theme.ink2).lineLimit(1)
+            .frame(height: 16)
+            .hint(sourceLabel(u) + " · " + L("\(u.fromCommit ?? L("本機版")) → \(u.toCommit)"))
+    }
 
     var body: some View {
         let current = model.currentUpdate
         let rows = model.updateRows
         HStack(spacing: 0) {
-            ListColumn(strong: L("更新"), rest: listSummary) {
+            ListColumn(strong: L("更新"), rest: listSummary, page: .updates) {
                 ForEach(model.packChecks) { check in
                     Button { model.previewSync(check) } label: {
                         VStack(alignment: .leading, spacing: 5) {
-                            Label(check.pack.title, systemImage: "shippingbox").font(Typeface.heading)
+                            Label { Text(check.pack.title) } icon: {
+                                WorkLabel(.place(model.progress, WorkPlace.pack(check.id))) { Image(systemName: "shippingbox") }
+                            }.font(Typeface.heading)
+                                .lineLimit(2).truncationMode(.middle)
                             Text(L("新增 \(check.added.count) · 更新 \(check.updates.count) · 下架 \(check.removed.count)"))
                                 .font(.caption).foregroundStyle(Theme.ink2)
                             if !check.returned.isEmpty || check.hasExpired {
                                 Text(L("恢復 \(check.returned.count) · 待清理 \(check.expiredCount)"))
                                     .font(.caption).foregroundStyle(Theme.ink2)
                             }
-                            if let message = model.packIssues[check.id] {
-                                Text(message).font(.caption).foregroundStyle(Theme.amber)
-                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.soft))
                     }.buttonStyle(.plain)
-                }
-                if !rows.isEmpty {
-                    GroupHeader(title: L("待審"), n: rows.count, trailing: rows.count >= 2 ? AnyView(batchButton) : nil)
-                    ForEach(rows) { u in
-                        let sev = model.severity(of: u)
-                        let tint = sev == .high ? Theme.red : model.tagStyle(for: u.name).color
-                        TileRow(icon: "M8 2a6 6 0 1 0 .01 0M8 5v6M5.5 8.5 8 11l2.5-2.5", color: tint,
-                                isSelected: u.id == current?.id, namespace: ns) {
-                            HStack {
-                                Text(u.name).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
-                                Spacer()
-                                Text(When.text(commitDate(u))).font(.system(size: 11)).foregroundStyle(Theme.ink3)
-                            }
-                            .frame(height: 19)
-                            (Text(sourceLabel(u) + " · ") + Text(L("\(u.fromCommit ?? L("本機版")) → \(u.toCommit)")).font(.system(size: 11, design: .monospaced))
-                             + Text(u.hasLocalEdits ? L(" · 本機已修改") : u.local == .unknown ? L(" · 無法比對") : ""))
-                                .font(.system(size: 11)).foregroundStyle(Theme.ink2).lineLimit(1)
-                                .frame(height: 16)
-                            if let project = u.project {
-                                Text(L("專案 \(project.name)")).font(.system(size: 11)).foregroundStyle(Theme.ink3).lineLimit(1)
-                            }
-                            Text(model.riskSummary(of: u))
-                                .font(.system(size: 11, weight: sev >= .medium ? .semibold : .regular))
-                                .foregroundStyle(sev == .high ? Theme.red : sev == .medium ? Theme.amber : Theme.ink3)
-                                .frame(height: 16).padding(.top, 2)
+                    if let message = model.packIssues[check.id] {
+                        HStack {
+                            Label(message, systemImage: "exclamationmark.circle.fill")
+                                .foregroundStyle(Theme.red).textSelection(.enabled)
+                            Spacer(minLength: 0)
+                            Button(L("重試")) { model.previewSync(check) }
+                                .disabled(!model.canReviewPack)
+                            Button { model.packIssues[check.id] = nil } label: { Image(systemName: "xmark") }
+                                .accessibilityLabel(L("關閉提示"))
                         }
-                        .onTapGesture { withAnimation(Theme.spring) { model.selectUpdate(u) } }
+                        .font(.caption).buttonStyle(.plain).padding(.horizontal, 12)
                     }
+                }
+                PendingUpdateRows(feedback: model.feedback, rows: rows) {
+                    GroupHeader(title: L("待審"), n: rows.count, trailing: rows.count >= 2 ? AnyView(batchButton) : nil)
+                } row: { u, result, failure in
+                    updateRow(u, current: current, result: result, failure: failure)
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
@@ -202,10 +267,12 @@ struct UpdatesView: View {
                          ?? model.lastUpdateCheck.map { L("上次檢查：") + When.text($0) + " " + $0.formatted(date: .omitted, time: .shortened) } ?? L("尚未檢查"))
                         .font(.system(size: 11.5)).foregroundStyle(model.lastCheckProblem == nil ? Theme.ink3 : Theme.amber)
                         .hint(L("啟動時檢查一次，之後每 6 小時檢查一次。僅比對上游作者發布的內容，本機修改不會視為新版本。"))
-                    Button(model.isCheckingUpdates ? L("檢查中…") : L("立即檢查")) { model.checkUpdates() }
+                    let checking = WorkSource.place(model.progress, WorkPlace.updateCheck)
+                    Button { model.checkUpdates() } label: { WorkLabel(checking) { Text(L("立即檢查")) } }
                         .buttonStyle(HoverTint(radius: 14, base: Theme.soft, hPad: 12, height: 28))
                         .font(.system(size: 12, weight: .semibold))
                         .disabled(model.isCheckingUpdates)
+                        .marksWork(checking)
                     if !model.updateFailures.isEmpty {
                         Button(L("\(model.updateFailures.count) 個無法檢查")) { showingFailures = true }
                             .buttonStyle(.link).font(.system(size: 12)).foregroundStyle(Theme.amber)
@@ -237,9 +304,10 @@ struct UpdatesView: View {
                         EmptyDetail(title: L("檢查中…"))
                     }
                 } else if model.updateSelectionPinned, model.updateSelection != nil {
-                    EmptyDetail(title: L("這個更新已不在待審清單。"))
-                } else if model.isCheckingUpdates {
-                    EmptyDetail(title: L("檢查中…"))
+                    EmptyDetail(title: L("這個更新已不在待審清單"))
+                } else if model.isCheckingUpdates && model.packChecks.isEmpty {
+                    // The check button already shows the work; an empty list has no conclusion yet.
+                    Color.clear.dragsWindow()
                 } else if let check = model.packChecks.first {
                     EmptyDetail(title: check.pack.title, hint: L("技能包有變更"),
                                 action: (L("檢視變更"), { model.previewSync(check) }))
@@ -248,7 +316,6 @@ struct UpdatesView: View {
                                 action: (L("重新檢查"), { model.checkUpdates() }))
                 } else {
                     EmptyDetail(title: L("沒有待審的更新"),
-                                hint: L("已套用、略過或固定的版本，皆記錄於「紀錄」。"),
                                 action: (L("開啟紀錄"), { model.selection = .activity }))
                 }
             }
@@ -263,9 +330,7 @@ struct UpdatesView: View {
 
     private func sourceLabel(_ u: UpdateCandidate) -> String {
         guard let e = model.updateEntry(u) else { return "" }
-        if e.source.hasPrefix("github:") { return String(e.source.dropFirst(7)) }
-        if e.source.hasPrefix("git:") { return "git" }
-        return e.source
+        return UpdateSource(e).label
     }
 
     private func commitDate(_ u: UpdateCandidate) -> Date? {

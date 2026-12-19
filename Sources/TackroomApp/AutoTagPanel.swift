@@ -52,9 +52,10 @@ struct AutoTagPanel: View {
                 .padding(.top, 18)
             }
             HStack(spacing: 8) {
-                if !draft.groups.isEmpty { applyButton }
+                Spacer()
                 PillButton(title: L("取消")) { model.closeAutoTag() }
                     .keyboardShortcut(.cancelAction)
+                if !draft.groups.isEmpty { applyButton }
             }
             .padding(.top, 18)
         }
@@ -100,17 +101,8 @@ struct AutoTagPanel: View {
     }
 
     private var applyButton: some View {
-        Button { model.applyAutoTag() } label: {
-            Text(L("套用（\(draft.selected.count)）"))
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18).frame(height: 32)
-                .background(Capsule().fill(Theme.brandFill))
-                .hoverWash(Capsule(), color: .white.opacity(0.14))
-        }
-        .buttonStyle(PressScale())
-        .disabled(draft.selected.isEmpty)
-        .opacity(draft.selected.isEmpty ? 0.5 : 1)
+        PillButton(title: L("套用（\(draft.selected.count)）"), primary: true) { model.applyAutoTag() }
+            .disabled(draft.selected.isEmpty)
     }
 
     private func binding(for skill: String) -> Binding<Bool> {

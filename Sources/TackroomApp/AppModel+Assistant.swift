@@ -28,7 +28,8 @@ extension AppModel {
 
     func loadAssistantModels(_ tool: SkillAssistant.Tool, refresh: Bool) async throws {
         guard installedAssistants.contains(tool), refresh || assistantModels[tool] == nil else { return }
-        let result = await tracked(L("正在讀取模型清單…"), priority: refresh ? .userInitiated : .utility) {
+        let result = await tracked(L("正在讀取模型清單…"), priority: refresh ? .userInitiated : .utility,
+                                   at: refresh ? WorkPlace.assistantModels : nil) {
             Result { try refresh ? tool.refreshModels() : tool.localModels() }
         }.value
         guard installedAssistants.contains(tool), refresh || assistantModels[tool] == nil else { return }

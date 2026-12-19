@@ -15,26 +15,33 @@ struct DiffReceipt: View {
     /// Said on the paper when no file's text differs.
     var empty: String? = nil
     var entries: (left: SkillCopy, right: SkillCopy)? = nil
+    var readers: (left: [String], right: [String])? = nil
+    var retention: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DiffColumns {
-                heading(left, copy: entries?.left)
+                heading(left, copy: entries?.left, agents: readers?.left)
             } right: {
-                heading(right, copy: entries?.right)
+                heading(right, copy: entries?.right, agents: readers?.right)
             }
             .font(Typeface.aux).foregroundStyle(Theme.ink2)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 2)
             ReceiptRule(double: true)
+            if changes.isEmpty, let empty {
+                Text(empty).font(Typeface.aux).foregroundStyle(Theme.ink)
+            }
+            if let retention {
+                Text(retention).font(Typeface.aux).foregroundStyle(Theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(changes.isEmpty ? .top : .bottom, changes.isEmpty ? 4 : 8)
+            }
             ReviewPages(items: changes, limit: 4) { page in
                 ForEach(Array(page.enumerated()), id: \.element.id) { i, change in
                     if i > 0 { ReceiptRule() }
                     DiffReceiptFile(change: change)
                 }
-            }
-            if changes.isEmpty, let empty {
-                Text(empty).font(Typeface.aux).foregroundStyle(Theme.ink2)
             }
         }
         .padding(EdgeInsets(top: 26, leading: 24, bottom: 28, trailing: 24))
@@ -46,16 +53,32 @@ struct DiffReceipt: View {
         }
     }
 
-    @ViewBuilder private func heading(_ title: String, copy: SkillCopy?) -> some View {
+    @ViewBuilder private func heading(_ title: String, copy: SkillCopy?, agents: [String]?) -> some View {
         if let copy {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).fontWeight(.semibold)
-                Text(Paths.abbreviate(copy.entryPath)).foregroundStyle(Theme.ink)
+            let path = Paths.abbreviate(copy.entryPath)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(title).fontWeight(.semibold)
+                    Spacer(minLength: 0)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: copy.entryPath)])
+                    } label: {
+                        Image(systemName: "folder").frame(width: 24, height: 22)
+                    }
+                    .buttonStyle(HoverTint(radius: 6, base: Theme.soft))
+                    .controlHint(L("在 Finder 顯示"), wash: false)
+                    .accessibilityLabel(L("在 Finder 顯示") + " " + path)
+                }
+                Text(path).foregroundStyle(Theme.ink).textSelection(.enabled)
                 if copy.isSymlink, let target = copy.resolvedPath {
-                    Text("→ " + Paths.abbreviate(target))
+                    Text("→ " + Paths.abbreviate(target)).textSelection(.enabled)
+                }
+                if let agents, !agents.isEmpty {
+                    Text(agents.joined(separator: L("、")))
+                        .foregroundStyle(Theme.ink2).padding(.top, 2)
+                        .accessibilityLabel(L("使用的 agent") + L("：") + agents.joined(separator: L("、")))
                 }
             }
-            .textSelection(.enabled)
         } else {
             Text(title)
         }
@@ -67,6 +90,8 @@ struct DiffReceipt: View {
 struct DuplicateComparison: View {
     @EnvironmentObject private var model: AppModel
     let load: DuplicateLoad
+    let item: SidebarItem
+    let reasons: [String: String]
     @State private var left: String?
     @State private var right: String?
     var body: some View {
@@ -80,7 +105,17 @@ struct DuplicateComparison: View {
             .padding(.bottom, 10)
         }
         ReadOnlyComparison(left: pair.left.copy, right: pair.right.copy,
-                           leftTitle: title(pair.left), rightTitle: title(pair.right))
+                           leftTitle: title(pair.left), rightTitle: title(pair.right),
+                           readers: (model.readers(of: pair.left, in: item), model.readers(of: pair.right, in: item)),
+                           retention: Self.retention(pair.left, pair.right, reasons: reasons))
+    }
+
+    static func retention(_ a: Placement, _ b: Placement, reasons: [String: String]) -> String? {
+        if a.isHarnessOwned || b.isHarnessOwned { return L("外掛和內建入口為唯讀。") }
+        if a.scope == .project || b.scope == .project { return L("專案入口由專案管理。") }
+        if !a.copy.isSymlink && !b.copy.isSymlink { return L("兩側都是原件，沒有捷徑可移除。") }
+        if a.copy.contentHash != b.copy.contentHash { return L("只可移除內容相同的捷徑。") }
+        return reasons[a.copy.entryPath] ?? reasons[b.copy.entryPath]
     }
 
     private func chooser(_ label: String, entries: [Placement], selected: Placement, select: @escaping @MainActor @Sendable (String) -> Void) -> some View {
@@ -125,6 +160,8 @@ private struct ReadOnlyComparison: View {
     let right: SkillCopy
     let leftTitle: String
     let rightTitle: String
+    var readers: (left: [String], right: [String])? = nil
+    var retention: String? = nil
     private struct Input: Hashable, Sendable {
         let old: String
         let new: String
@@ -139,7 +176,7 @@ private struct ReadOnlyComparison: View {
                 if let changes = preview.value(for: input) {
                     DiffReceipt(changes: changes, left: leftTitle, right: rightTitle,
                                 empty: old == new ? L("這兩個入口指向同一份副本。") : L("兩份檔案內容相同，載入路徑不同。"),
-                                entries: (left, right))
+                                entries: (left, right), readers: readers, retention: retention)
                         .id(input)
                 } else {
                     ProgressLine(title: L("正在比較檔案…")).padding(20)

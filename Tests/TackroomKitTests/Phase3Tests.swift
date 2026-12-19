@@ -42,6 +42,23 @@ import Testing
         #expect(ContextBudget.characters(of: manualCopy, harnessID: "claude-code") == 0)
     }
 
+    @Test func healthRequiresReadableInstructions() throws {
+        let box = try Sandbox()
+        let path = try box.skill("s", "receipt", description: "Review meeting notes.")
+        let copy = try #require(Scanner.readEntry(path, name: "receipt", acceptFlatMarkdown: false))
+        #expect(SkillHealth.report(copy) == .checked([]))
+        let file = URL(fileURLWithPath: try #require(copy.skillFile))
+        try Data([0, 1, 2]).write(to: file)
+        #expect(SkillHealth.report(copy) == .unavailable)
+        try FileManager.default.removeItem(at: file)
+        #expect(SkillHealth.report(copy) == .unavailable)
+        #expect(SkillHealth.report(nil) == .unavailable)
+        let link = path + "-broken"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path + "-missing")
+        let broken = try #require(Scanner.readEntry(link, name: "broken", acceptFlatMarkdown: false))
+        #expect(SkillHealth.report(broken) == .unavailable)
+    }
+
     @Test func unusedOnlyForAgentsWithLogs() throws {
         let box = try Sandbox()
         let path = try box.skill(".claude/skills", "tk-idle")

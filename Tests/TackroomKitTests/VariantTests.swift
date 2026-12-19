@@ -94,6 +94,10 @@ import Testing
         #expect(!t.isLink(".codex/skills/review"))
         try t.ops.execute(t.ops.planResetVariant("review", harness: "codex"))
         #expect(Paths.pointsTo(link, t.ops.store.skillDir("review").path))
+        let reset = try #require(Activity.load(store: t.ops.store).first)
+        try t.ops.execute(t.ops.planUndo(reset))
+        #expect(Paths.pointsTo(link, t.ops.store.variantDir("review", harness: "codex").path))
+        #expect(!t.isLink(".codex/skills/review"))
     }
 
     @Test func updateAndUndoPreserveManualVariantEdits() throws {

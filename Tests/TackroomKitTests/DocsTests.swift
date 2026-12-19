@@ -3,6 +3,17 @@ import Testing
 @testable import TackroomKit
 
 @Suite(.serialized) struct DocsTests {
+    @Test func aLateEditCannotBeOverwrittenByAnOlderSave() throws {
+        let t = try OpsBox()
+        let path = t.box.path("AGENTS.md")
+        try "before".write(toFile: path, atomically: true, encoding: .utf8)
+        let plan = t.ops.planEditDoc(path: path, newContents: "mine", project: nil)
+        try "external".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(throws: (any Error).self) { try t.ops.execute(plan) }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "external")
+        #expect(t.ops.pendingPlan() == nil)
+    }
+
     @Test func editDocIsRecordedAndCanBeUndone() throws {
         let t = try OpsBox()
         let project = t.box.root.appendingPathComponent("proj")

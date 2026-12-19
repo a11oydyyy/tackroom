@@ -14,65 +14,49 @@ extension AppModel {
         names.compactMap { detailGroup(named: $0, in: item) }.filter { canDelete($0, in: item) }
     }
 
-    func proposeDelete(_ names: [String], in item: SidebarItem) {
+    @discardableResult
+    func proposeDelete(_ names: [String], in item: SidebarItem, at place: String? = nil) -> Task<Void, Never>? {
         let groups = deletableGroups(names, in: item)
-        guard !groups.isEmpty, !isWriting else { return }
+        guard !groups.isEmpty, let request = claimPreview() else { return nil }
         recordInteraction()
-        let ops = operations
-        Task {
-            let review = await tracked(L("正在準備刪除預覽…")) { ops.prepareDelete(groups) }.value
+        let ops = operations, place = place ?? progress.takePressed()
+            ?? (groups.count == 1 ? WorkPlace.row(groups[0].name, item) : nil)
+        return Task {
+            let review = await tracked(L("正在準備刪除預覽…"), at: place, quiet: true) { ops.prepareDelete(groups) }.value
+            if let place { progress.endWithoutCheck(at: place) }
+            guard finishPreview(request) else { return }
             proposal = review.confirmation
             deleteReview = review
         }
     }
 
     func runDelete(_ review: DeleteReview) {
+        let place = progress.takePressed()
         guard beginWrite([review.confirmation]) else { return }
         let page = selection ?? .overview
-        let next = neighbor(after: Set(review.names), in: page)
+        let selection = (interactionStamp, picks.now, neighbor(after: Set(review.names), in: page))
         let ops = operations
         Task {
-            let error = await tracked(L("正在刪除技能…"), writing: true) { () -> String? in
-                do { try ops.delete(review); return nil } catch { return error.localizedDescription }
+            let result = await tracked(L("正在刪除技能…"), writing: true, at: place) {
+                Result { try ops.delete(review) }
             }.value
             isWriting = false
-            if let error {
-                errorMessage = error
+            if case .failure(let error) = result {
+                reportFailure(error.localizedDescription, on: .page(.skills), title: review.confirmation.title)
             } else {
-                withAnimation(Theme.spring) {
-                    selectedSkills = []
-                    selectedSkill = next
-                }
-            }
-            animateNextScan = error == nil
-            await refresh()
-            // The toast's undo needs the new Activity entry, which the scan brings.
-            if error == nil {
+                resolveFailure(on: .page(.skills))
+                selectionAfterDelete = selection
+                // 先讓退場的卡片接手結果，避免短暫露出下一輪掃描進度。
                 let text = review.names.count == 1 ? L("已刪除 \(review.names[0])") : L("已刪除 \(review.names.count) 個 skill")
+                let target: ResultSubject? = self.selection == page ? .page(.skills) : nil
                 if let batch = review.batch {
-                    showToast(text, undo: { self.proposeUndoBatch(batch) }, undoReviews: true)
+                    showToast(text, undo: { self.proposeUndoBatch(batch) }, undoReviews: true, on: target)
                 } else {
                     let title = L("刪除 \(review.names[0])")
-                    showToast(text, undo: { self.proposeUndoLatest(titled: title) }, undoReviews: true)
+                    showChangeWithUndo(text, activityTitle: title, on: target)
                 }
             }
-        }
-    }
-
-    /// The single plan just run is the newest Activity entry.
-    /// A scan still under way may not have brought it yet: a few more are
-    /// awaited before it counts as gone.
-    private func proposeUndoLatest(titled title: String) {
-        Task {
-            for attempt in 0..<5 {
-                if let entry = activity.first, entry.title == title {
-                    if entry.canUndo { propose { $0.planUndo(entry) } } else { errorMessage = L("此紀錄無法恢復。") }
-                    return
-                }
-                if attempt > 0 { try? await Task.sleep(for: .milliseconds(400)) }
-                await refresh()
-            }
-            errorMessage = L("此紀錄無法恢復。")
+            await refresh()
         }
     }
 

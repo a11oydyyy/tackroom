@@ -74,24 +74,27 @@ struct SkillAssistantPicker: View {
                 } label: {
                     Text(modelTitle).lineLimit(1).truncationMode(.middle)
                 }
+                .disabled(refreshing)
                 .frame(maxWidth: 260, alignment: .trailing)
                 .fixedSize(horizontal: true, vertical: false)
-                .help(selection.model.isEmpty ? modelTitle : selection.model)
+                .controlHint(selection.model.isEmpty ? modelTitle : selection.model, wash: false)
                 .popover(isPresented: $custom) { customModel }
                 if tool != .claude {
-                    if refreshing { ProgressView().controlSize(.small) }
-                    else {
-                        Button { refresh() } label: {
-                            Label(L("重新取得模型清單"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                    Button { refresh() } label: {
+                        WorkLabel(.place(model.progress, WorkPlace.assistantModels), spins: true) { phase in
+                            RefreshGlyph(phase: phase).frame(width: 14, height: 14)
                         }
-                        .buttonStyle(.borderless)
-                        .help(L("透過 CLI 取得模型清單，可能需要連線。"))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(L("重新取得模型清單"))
+                    .controlHint(L("透過 CLI 取得模型清單，可能需要連線。"), wash: false)
                 }
             }
         }
-        .disabled(!installed || refreshing)
-        if refreshing { ProgressLine(title: L("正在讀取模型清單…")) }
+        .disabled(!installed)
 
         HStack {
             Text(L("思考程度"))
@@ -122,7 +125,7 @@ struct SkillAssistantPicker: View {
 
     private var customModel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L("模型 ID")).font(.headline)
+            Text(L("模型 ID")).font(Typeface.heading)
             TextField("model-id", text: $draft).textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
@@ -140,15 +143,15 @@ struct SkillAssistantPicker: View {
 
     private func effortLabel(_ level: String) -> String {
         switch level {
-        case "none": L("關閉 (None)")
-        case "minimal": L("最低 (Minimal)")
-        case "low": L("低 (Low)")
-        case "medium": L("中 (Medium)")
-        case "high": L("高 (High)")
-        case "xhigh": L("極高 (XHigh)")
-        case "max": L("最大 (Max)")
-        case "ultra": L("超高 (Ultra)")
-        case "persistent": L("持續 (Persistent)")
+        case "none": L("關閉（None）")
+        case "minimal": L("最低（Minimal）")
+        case "low": L("低（Low）")
+        case "medium": L("中（Medium）")
+        case "high": L("高（High）")
+        case "xhigh": L("極高（XHigh）")
+        case "max": L("最大（Max）")
+        case "ultra": L("超高（Ultra）")
+        case "persistent": L("持續（Persistent）")
         default: level
         }
     }
@@ -159,6 +162,7 @@ struct SkillAssistantPicker: View {
 
     private func refresh() {
         let requested = tool
+        guard !refreshing else { return }
         refreshing = true
         refreshError = nil
         Task {

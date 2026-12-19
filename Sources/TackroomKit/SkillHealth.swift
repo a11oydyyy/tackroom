@@ -47,7 +47,25 @@ public struct HealthFinding: Sendable, Hashable, Identifiable {
 }
 
 public enum SkillHealth {
+    public enum Report: Sendable, Equatable {
+        case unavailable
+        case checked([HealthFinding])
+
+        public var findings: [HealthFinding] {
+            if case .checked(let items) = self { return items }
+            return []
+        }
+    }
+
     public static func check(_ copy: SkillCopy) -> [HealthFinding] {
+        report(copy).findings
+    }
+
+    /// A missing or unreadable instruction file is not a successful check.
+    public static func report(_ copy: SkillCopy?) -> Report {
+        guard let copy, !copy.isBrokenLink, let file = copy.skillFile,
+              let text = try? String(contentsOfFile: file, encoding: .utf8), !text.utf8.prefix(4096).contains(0)
+        else { return .unavailable }
         var out: [HealthFinding] = []
         let description = copy.description.trimmingCharacters(in: .whitespacesAndNewlines)
         if description.isEmpty {
@@ -61,21 +79,20 @@ public enum SkillHealth {
             out.append(.init(kind: .nameMismatch, text: L("名稱「\(copy.name)」與資料夾「\(folder)」不同；部分 agent 以資料夾名稱為準。")))
         }
         guard let root = copy.isFlatFile ? nil : copy.resolvedPath else {
-            return out + instructionLength(copy)
+            return .checked(out + instructionLength(text))
         }
         var total: Int64 = 0
         var largest: (String, Int64)?
         var privates: [String] = []
-        if let walker = FileManager.default.enumerator(atPath: root) {
-            while let rel = walker.nextObject() as? String {
-                let last = (rel as NSString).lastPathComponent
-                if Scanner.isIgnored(last) { walker.skipDescendants(); continue }
-                if SkillPrivacy.isPrivate(last) { privates.append(rel); walker.skipDescendants(); continue }
-                let attrs = walker.fileAttributes
-                guard attrs?[.type] as? FileAttributeType == .typeRegular, let size = (attrs?[.size] as? NSNumber)?.int64Value else { continue }
-                total += size
-                if size > (largest?.1 ?? 0) { largest = (rel, size) }
-            }
+        guard let walker = FileManager.default.enumerator(atPath: root) else { return .unavailable }
+        while let rel = walker.nextObject() as? String {
+            let last = (rel as NSString).lastPathComponent
+            if Scanner.isIgnored(last) { walker.skipDescendants(); continue }
+            if SkillPrivacy.isPrivate(last) { privates.append(rel); walker.skipDescendants(); continue }
+            let attrs = walker.fileAttributes
+            guard attrs?[.type] as? FileAttributeType == .typeRegular, let size = (attrs?[.size] as? NSNumber)?.int64Value else { continue }
+            total += size
+            if size > (largest?.1 ?? 0) { largest = (rel, size) }
         }
         if !privates.isEmpty {
             out.append(.init(kind: .privateFiles, text: L("含有可能存放密碼或個人資料的檔案：\(privates.prefix(3).joined(separator: L("、")))。分享此 skill 前請先確認。")))
@@ -84,11 +101,10 @@ public enum SkillHealth {
             let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
             out.append(.init(kind: .largeFiles, text: L("檔案合計 \(size)，最大為 \(largest.0)；一般 skill 約數十 KB，請確認是否誤放檔案。")))
         }
-        return out + instructionLength(copy)
+        return .checked(out + instructionLength(text))
     }
 
-    private static func instructionLength(_ copy: SkillCopy) -> [HealthFinding] {
-        guard let file = copy.skillFile, let text = try? String(contentsOfFile: file, encoding: .utf8) else { return [] }
+    private static func instructionLength(_ text: String) -> [HealthFinding] {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
         guard lines > 800 else { return [] }
         return [.init(kind: .longInstructions, text: L("SKILL.md 有 \(lines) 行：內容很長時，可以把細節拆到其他檔案，只在需要時讀取。"))]

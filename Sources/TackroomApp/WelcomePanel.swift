@@ -17,7 +17,6 @@ struct WelcomePanel: View {
                 Text(L("歡迎使用 Tackroom"))
                     .font(Typeface.name())
                     .tracking(-0.54)
-                    .hint(L("Tackroom 不會自行修改任何檔案，每項變更都會先預覽，並可恢復。"))
                 Text(L("在此 Mac 上找到 \(agents) 個 agent、\(groups.count) 個 skill。"))
                     .font(.system(size: 13.5)).foregroundStyle(Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -27,7 +26,7 @@ struct WelcomePanel: View {
                 VStack(spacing: 0) {
                     step(number: 1,
                          title: attention > 0 ? L("檢視需留意的 \(attention) 個") : L("目前沒有需要留意的 skill"),
-                         hint: L("例如捷徑失效、同一 skill 重複載入、作者發布新版本。每一項皆附原因與建議處理方式。"),
+                         hint: L("包括失效的捷徑、重複載入的 skill 和可用更新。"),
                          button: attention > 0 ? L("查看") : nil) {
                         model.listFilter = .attention
                         model.closeWelcome()
@@ -53,10 +52,10 @@ struct WelcomePanel: View {
                 .card()
                 .padding(.top, 24)
 
-                Button { model.closeWelcome() } label: {
-                    Text("開始使用").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                HStack {
+                    Spacer()
+                    PillButton(title: L("直接瀏覽")) { model.closeWelcome() }
                 }
-                .buttonStyle(.plain)
                 .padding(.top, 16)
             }
             .padding(EdgeInsets(top: 72, leading: 36, bottom: 40, trailing: 36))
@@ -73,7 +72,7 @@ struct WelcomePanel: View {
                 .foregroundStyle(Theme.brand)
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(Theme.brand.opacity(0.12)))
-            VStack(alignment: .leading, spacing: 4) {
+            let copy = VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Theme.ink)
                     .hint(hint)
                 if let text {
@@ -81,8 +80,22 @@ struct WelcomePanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
-            if let button { PillButton(title: button, action: action) }
+            if let button {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        copy.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        PillButton(title: button, action: action)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        copy.fixedSize(horizontal: false, vertical: true)
+                        PillButton(title: button, action: action)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                copy.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(16)
         .overlay(alignment: .bottom) { if !last { Theme.line.frame(height: 0.5) } }

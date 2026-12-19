@@ -8,6 +8,19 @@ public extension Operations {
         planApplyUpdate(update, listFiles: false)
     }
 
+    /// Re-export from the local source cache and only prepare a preview for the exact reviewed copy.
+    func planRetryUpdate(_ update: UpdateCandidate) -> Plan {
+        let scan = UpdateChecker(store: store, home: home, adapters: adapters).recheck(update)
+        guard update.local == .none, !update.isRepairingProjectUpdate, scan.updates.first == update else {
+            let reason = scan.scopedFailures[update.key]
+                ?? scan.scopedFailures[UpdateScopeKey(name: nil, project: update.project)]
+                ?? L("審閱後新版本的檔案又有變更，請重新檢查更新後再審閱。")
+            return Plan(title: update.key.label, op: .update(name: update.name), actor: actor,
+                        preview: [], steps: [], blocker: reason)
+        }
+        return planApplyUpdate(update)
+    }
+
     internal func planApplyUpdate(_ update: UpdateCandidate, listFiles: Bool, pluginHash: String? = nil) -> Plan {
         guard let project = update.project else {
             return applyUpdate(update, listFiles: listFiles, original: store.readLock(), pluginHash: pluginHash)
@@ -40,7 +53,7 @@ public extension Operations {
         }
         var preview = [PreviewLine(kind: .change, text: L("替換 \(update.name) 的 \(changes.count) 個檔案"))]
         if dropsEdits {
-            preview.append(PreviewLine(kind: .warning, text: L("本機版本與上游不同的地方會被新版取代；可在「紀錄」退回")))
+            preview.append(PreviewLine(kind: .warning, text: L("本機版本與上游不同的地方會被新版取代；可在「紀錄」中復原")))
         }
         preview += agentsLine(entry)
         if listFiles {
@@ -124,7 +137,7 @@ public extension Operations {
                 return Plan(title: title, op: .projectSetting(name: name, project: project), actor: actor,
                             preview: [], steps: [], blocker: ProjectUpdateReview.rename)
             }
-            return publishProjectUpdate(update, project: project, review: review, title: title, preview: preview,
+            return publishProjectUpdate(name, project: project, review: review, title: title, preview: preview,
                                         original: original, entry: entry, files: files, fingerprint: after, checks: checks)
         }
         if newName != name {
@@ -280,7 +293,7 @@ public extension Operations {
         let blocker = update.projectReview.flatMap { review in
             original.skills[update.name] == review.entry ? nil : FoundSkill.changed.localizedDescription
         }
-        var plan = updateSetting(name: update.name, title: title, original: original, lock: lock, project: project, blocker: blocker)
+        var plan = updateSetting(name: update.name, title: title, preference: .skip, original: original, lock: lock, project: project, blocker: blocker)
         if let review = update.projectReview { plan.projectBinding = review.binding }
         return plan
     }
@@ -301,15 +314,17 @@ public extension Operations {
         var lock = original
         let title = pinned ? L("固定 \(name) 目前的版本") : L("取消固定 \(name) 目前的版本")
         lock.skills[name]?.pinned = pinned
-        return updateSetting(name: name, title: title, original: original, lock: lock, project: project)
+        return updateSetting(name: name, title: title, preference: pinned ? .pin : .unpin, original: original, lock: lock, project: project)
     }
 
-    private func updateSetting(name: String, title: String, original: Lockfile, lock: Lockfile,
+    private func updateSetting(name: String, title: String, preference: Plan.UpdatePreference, original: Lockfile, lock: Lockfile,
                                project: Project?, blocker: String? = nil) -> Plan {
         let title = project.map { L("\(title)（專案 \($0.name)）") } ?? title
         let op = project.map { JournalOp.projectSetting(name: name, project: $0) } ?? .setting(name: name)
-        return Plan(title: title, op: op, actor: actor, preview: [],
-                    steps: [.patchLock(base: original, new: lock, project: project), .commit(title)], blocker: blocker)
+        var plan = Plan(title: title, op: op, actor: actor, preview: [],
+                        steps: [.patchLock(base: original, new: lock, project: project), .commit(title)], blocker: blocker)
+        plan.updatePreference = preference
+        return plan
     }
 
     /// Puts back the version from before an update.
@@ -366,10 +381,14 @@ public extension Operations {
         }
         var variants: [Step] = []
         if applied.variants != old.variants {
-            guard current.variants == applied.variants else { return blocked(FoundSkill.changed.localizedDescription) }
+            guard current.variants == applied.variants, current.independentBases == applied.independentBases else { return blocked(FoundSkill.changed.localizedDescription) }
             do {
-                variants = try retireVariants(name, entry: current, preview: &preview)
-                variants += try restoreVariants(name, entry: old, before: commit, replacing: true, preview: &preview)
+                // 上游更新沒有寫獨立版，復原時也不能動它。
+                var retiring = current, restoring = old
+                retiring.variants = current.variants?.filter { current.independentBases?[$0.key] == nil }
+                restoring.variants = old.variants?.filter { old.independentBases?[$0.key] == nil }
+                variants = try retireVariants(name, entry: retiring, preview: &preview)
+                variants += try restoreVariants(name, entry: restoring, before: commit, replacing: true, preview: &preview)
                 current.variants = old.variants
             } catch { return blocked(error.localizedDescription) }
         }

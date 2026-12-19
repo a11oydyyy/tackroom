@@ -27,7 +27,7 @@ struct DocsView: View {
         HStack(spacing: 0) {
             ListColumn(strong: L("文件"), rest: all.isEmpty ? L("尚未找到文件。") : L("\(all.count) 份文件。"),
                        hint: L("列出全域的 CLAUDE.md、AGENTS.md、GEMINI.md，以及已登記專案最上層的 .md 檔。")
-                           + "\n\n" + L("每次儲存都會記錄，並可恢復。")) {
+                           + "\n\n" + L("每次儲存都會記錄，並可復原。"), page: .docs) {
                 DocSyncCard().padding(.horizontal, 2)
                 ForEach(sections, id: \.key) { section in
                     let isOpen = overrides[section.key] ?? (section.key == "global" || projectsOpenByDefault)
@@ -58,7 +58,7 @@ struct DocsView: View {
                             }
                             .onTapGesture {
                                 model.recordInteraction()
-                                withAnimation(Theme.spring) { selected = doc.path }
+                                withAnimation(Theme.selection) { selected = doc.path }
                             }
                         }
                     }
@@ -115,10 +115,10 @@ private struct DisclosureGroupHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(HoverButtonStyle())
-        .accessibilityLabel(L("\(title), \(n) 份文件"))
+        .accessibilityLabel(L("\(title)（\(n) 份文件）"))
         .accessibilityValue(isOpen ? L("已展開") : hasHiddenDraft ? L("已收合，含未儲存的文件") : L("已收合"))
         .accessibilityAddTraits(.isHeader)
-        .controlHint(L("按住 ⌥ 點按可全部展開或收合"))
+        .controlHint(L("按住 ⌥ 點按可全部展開或收合"), wash: false)
     }
 }
 
@@ -136,58 +136,69 @@ struct DocEditor: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 8) {
-                        Text("文件").font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(0.7)
-                            .foregroundStyle(Theme.ink2)
-                            .padding(.horizontal, 7).frame(height: 20)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.pillBg))
-                        Text(Paths.abbreviate(doc.path)).font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                            .lineLimit(1).truncationMode(.head)
-                    }
-                    Text(doc.name).font(Typeface.name()).tracking(-0.45)
-                        .hint(doc.readBy.map { $0 + L("，每次開始工作時都會遵循。") } ?? L("參考文件，agent 不會自動讀取。"))
-                        .padding(.top, 10)
-
-                    if conflict {
-                        HStack(spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.amber)
-                            Text("編輯期間，此檔案已被其他程式修改。").font(.system(size: 12.5))
-                            Spacer()
-                            PillButton(title: L("載入最新版本")) { load(force: true) }
-                            PillButton(title: L("保留本機版本"), primary: true) { save(force: true) }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 8) {
+                            Text("文件").font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(0.7)
+                                .foregroundStyle(Theme.ink2)
+                                .padding(.horizontal, 7).frame(height: 20)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.pillBg))
+                            ResultSlot(feedback: model.feedback, subject: .document(doc.path)) {
+                                let path = Paths.abbreviate(doc.path)
+                                if path != doc.name {
+                                    Text(path).foregroundStyle(Theme.ink2).lineLimit(1).truncationMode(.head)
+                                }
+                            }.font(.system(size: 12))
                         }
-                        .padding(14).card().padding(.top, 18)
-                    }
+                        Text(doc.name).font(Typeface.name()).tracking(-0.45)
+                            .hint(doc.readBy.map { $0 + L("，每次開始工作時都會遵循。") } ?? L("參考文件，agent 不會自動讀取。"))
+                            .padding(.top, 10)
 
-                    Group {
-                        if original == nil {
-                            Text("無法讀取此檔案。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
-                        } else if editing {
-                            TextEditor(text: $text)
-                                .font(.system(size: 13, design: .monospaced))
-                                .scrollContentBackground(.hidden)
-                                .frame(height: 560)
-                                .whenChanged(of: text) { model.docDrafts[doc.path] = changed ? text : nil }
-                        } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text("文件為空，按「編輯」開始撰寫。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
-                        } else {
-                            MarkdownLines(lines: text.components(separatedBy: "\n"), offset: 0)
+                        if conflict {
+                            HStack(spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.amber)
+                                Text("編輯期間，此檔案已被其他程式修改。").font(.system(size: 12.5))
+                                Spacer()
+                                PillButton(title: L("載入最新版本")) { load(force: true) }
+                                    .disabled(saving)
+                                PillButton(title: L("保留本機版本"), primary: true) { save(force: true) }
+                                    .disabled(saving)
+                                    .waitsWhile(model.directWriteBlocked) { model.waitReason }
+                            }
+                            .padding(14).card().padding(.top, 18)
                         }
-                    }
-                    .padding(EdgeInsets(top: 20, leading: 22, bottom: 22, trailing: 22))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.paper)
-                        .shadow(color: .black.opacity(0.07), radius: 10, y: 4)
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(editing ? Theme.brandSoft : Theme.hair, lineWidth: editing ? 1.2 : 0.5)))
-                    .padding(.top, 22)
 
-                    Color.clear.frame(height: 100)
+                        Group {
+                            if original == nil {
+                                Text("無法讀取此檔案。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                            } else if editing {
+                                TextEditor(text: $text)
+                                    .disabled(saving)
+                                    .font(.system(size: 13, design: .monospaced))
+                                    .scrollContentBackground(.hidden)
+                                    .frame(height: 560)
+                                    .whenChanged(of: text) { model.docDrafts[doc.path] = changed ? text : nil }
+                            } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("文件為空，按「編輯」開始撰寫。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                            } else {
+                                ReadingText(lines: text.components(separatedBy: "\n"), file: doc.path,
+                                            scrollTo: { id in withAnimation(Theme.ease) { proxy.scrollTo(id, anchor: .top) } })
+                            }
+                        }
+                        .padding(EdgeInsets(top: 20, leading: 22, bottom: 22, trailing: 22))
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.paper)
+                            .shadow(color: .black.opacity(0.07), radius: 10, y: 4)
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(editing ? Theme.brandSoft : Theme.hair, lineWidth: editing ? 1.2 : 0.5)))
+                        .padding(.top, 22)
+
+                        Color.clear.frame(height: 100)
+                    }
+                    .padding(EdgeInsets(top: 44, leading: 40, bottom: 0, trailing: 40))
+                    .arrives(appeared)
                 }
-                .padding(EdgeInsets(top: 44, leading: 40, bottom: 0, trailing: 40))
-                .arrives(appeared)
             }
 
             ActionDock {
@@ -198,9 +209,11 @@ struct DocEditor: View {
                             text = original ?? ""; model.docDrafts[doc.path] = nil; editing = false; conflict = false
                         }
                     }
-                    PillButton(title: saving ? L("儲存中…") : L("儲存"), primary: true) { save(force: false) }
+                    .disabled(saving)
+                    PillButton(title: L("儲存"), primary: true, work: .place(model.progress, WorkPlace.docSave(doc.path))) { save(force: false) }
                         .keyboardShortcut("s")
                         .disabled(!changed || saving)
+                        .waitsWhile(model.directWriteBlocked) { model.waitReason }
                 } else {
                     PillButton(title: L("在 Finder 顯示")) { NSWorkspace.shared.selectFile(doc.path, inFileViewerRootedAtPath: "") }
                     PillButton(title: L("編輯"), primary: true) { withAnimation(Theme.ease) { editing = true } }
@@ -210,7 +223,7 @@ struct DocEditor: View {
         }
         .onAppear {
             load(force: false)
-            withAnimation(Theme.ease) { appeared = true }
+            withAnimation(Theme.arrival) { appeared = true }
         }
     }
 
@@ -227,16 +240,22 @@ struct DocEditor: View {
 
     private func save(force: Bool) {
         // Someone else changed the file while it was open: ask first.
-        if !force, let onDisk = model.readDoc(doc), onDisk != original {
+        guard !saving else { return }
+        let onDisk = model.readDoc(doc)
+        if !force, onDisk != original {
             withAnimation(Theme.ease) { conflict = true }
             return
         }
         saving = true
         let saved = text
-        model.saveDoc(doc, text: saved) { error in
+        model.saveDoc(doc, text: saved, expected: onDisk) { error in
             saving = false
             if error == nil {
-                withAnimation(Theme.ease) { original = saved; editing = false; conflict = false }
+                withAnimation(Theme.ease) {
+                    original = saved
+                    editing = text != saved || model.docDrafts[doc.path] != nil
+                    conflict = false
+                }
             }
         }
     }

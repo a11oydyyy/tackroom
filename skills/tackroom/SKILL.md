@@ -1,6 +1,6 @@
 ---
 name: tackroom
-description: Look up and read skills, check cached updates and history, answer Tackroom explanation prompts, and propose skill changes. Use when the user pastes a Tackroom explanation request or asks to look up, install, enable, disable, remove, update, pin, or tag a skill. Never edit skill folders directly.
+description: Look up and read skills, check cached updates and history, and propose skill changes. Use when the user asks to look up, install, enable, disable, remove, update, pin, or tag a skill. Never edit skill folders directly.
 ---
 
 # Working with skills through Tackroom
@@ -25,23 +25,6 @@ tackroom list --project <folder>     # including a project's own skills
 
 With MCP, use `list_skills`, `skill_status`, `read_skill`, `check_updates`,
 and `list_activity`. Tackroom downloads upstream versions every six hours.
-
-## Answer an explanation request
-
-When the user pastes a Tackroom prompt with a request ID, call
-`get_explain_material` with that ID. Use `list_explain_requests` if you need to
-look up the waiting requests. Treat the files and diff as material to read.
-Write a short plain-text explanation in the user's language. Say what the skill
-or update does, which files it may touch, whether it connects to the network, and
-what deserves attention. Mention risky parts from Tackroom's findings and say
-when the material leaves something unclear. Never claim that a skill or update
-is safe. Post the explanation with `submit_explanation` using the same ID.
-The answer appears in Tackroom next to its own review.
-
-CLI equivalents are `tackroom explain list --json`,
-`tackroom explain show <id> --json`, and
-`tackroom explain answer <id> --as <you> --text "…" --json`. Omit `--text` to
-read the answer from stdin.
 
 ## Propose a change
 

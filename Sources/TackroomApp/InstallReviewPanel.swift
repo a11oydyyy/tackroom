@@ -22,8 +22,9 @@ struct InstallReviewPanel: View {
 
     var body: some View {
         let picked = review.members.filter { !$0.reuse && choices.contains($0.skill) }
-        let flagged = picked.filter { severity($0) > .none }.sorted { severity($0) > severity($1) }
-        let high = flagged.filter { severity($0) == .high }.count
+        let flagged = review.members.filter { !$0.reuse && severity($0) > .none }.sorted { severity($0) > severity($1) }
+        let high = flagged.filter { severity($0) == .high }
+        let removable = high.filter { !$0.required && choices.contains($0.skill) }
         let matches = model.pluginMatches(picked, agents: agents)
         let collisions = review.members.filter { $0.existing != nil }
         let reuse = collisions.filter(\.reuse).count
@@ -46,9 +47,20 @@ struct InstallReviewPanel: View {
                     if separate > 0 {
                         Button(L("同名並存 \(separate) 個")) { showConflicts() }.foregroundStyle(Theme.ink2)
                     }
-                    if high > 0 {
-                        Button { tab = .risks } label: {
-                            Label(L("高風險 \(high) 個"), systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.red)
+                    if !high.isEmpty {
+                        Button {
+                            query = ""
+                            filter = .high
+                            tab = .skills
+                        } label: {
+                            let count = high.filter { choices.contains($0.skill) }.count
+                            Label(L("高風險 \(high.count) 個，已選 \(count) 個"), systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(count > 0 ? Theme.red : Theme.ink2)
+                        }
+                        if !removable.isEmpty {
+                            Button(L("排除 \(removable.count) 個高風險技能")) {
+                                choices.exclude(Set(removable.map(\.id)), in: review)
+                            }.foregroundStyle(Theme.brand)
                         }
                     }
                     if matches.contains(where: { !$0.hasPluginNamespace }) {
@@ -65,8 +77,9 @@ struct InstallReviewPanel: View {
                             if matches.isEmpty { empty(L("沒有同名的外掛技能")) }
                             else { PluginInstallWarning(matches: matches, members: picked, agents: $agents) }
                         case .preview:
-                            if let plan, plan.blocker == nil { PreviewList(lines: plan.preview) }
-                            else if picked.isEmpty { empty(L("請至少勾選一個 skill。")) }
+                            if let plan, plan.blocker == nil { InstallPreview(lines: plan.preview) }
+                            else if let blocker = plan?.blocker { empty(blocker) }
+                            else if !picked.isEmpty && !agents.isEmpty { empty(L("正在準備安裝預覽…")) }
                         }
                     }.padding(1)
                 }
@@ -78,7 +91,7 @@ struct InstallReviewPanel: View {
                     skills
                     if !flagged.isEmpty { riskDetails(flagged) }
                     if !matches.isEmpty { PluginInstallWarning(matches: matches, members: picked, agents: $agents) }
-                    if let plan, plan.blocker == nil { PreviewList(lines: plan.preview) }
+                    if let plan, plan.blocker == nil { InstallPreview(lines: plan.preview) }
                 }.padding(1)
             }.frame(maxHeight: 350).fixedSize(horizontal: false, vertical: true)
         }
@@ -122,9 +135,10 @@ struct InstallReviewPanel: View {
                             Text(L("同名技能")).tag(Filter.conflicts)
                             Text(L("有高風險")).tag(Filter.high)
                         }.labelsHidden().fixedSize()
-                        Button(allChosen ? L("取消全選") : L("全選")) {
+                        Button {
                             for row in selectable where choices.contains(row.skill) == allChosen { choices.toggle(row.skill) }
-                        }.disabled(selectable.isEmpty)
+                        } label: { SwapText(allChosen ? L("取消全選") : L("全選")) }
+                        .disabled(checking || selectable.isEmpty)
                     }
                 }
             }
@@ -174,21 +188,27 @@ struct InstallReviewPanel: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(skill.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         Text(subtitle).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
-                            .lineLimit(1).truncationMode(.middle).help(subtitle)
+                            .lineLimit(1).truncationMode(.middle).hint(subtitle, wash: false)
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(row.required && !choices.duplicates.contains(skill.name))
+            }.buttonStyle(.plain)
+            .disabled((checking && !row.reuse) || (row.required && !choices.duplicates.contains(skill.name)))
+            .accessibilityAddTraits(selected && !row.reuse ? .isSelected : [])
             if let existing = row.existing, model.lock.skills[existing] != nil {
                 Button(L("比較差異")) { comparison = row }.buttonStyle(.link)
                 Button(L("檢視")) { open(existing) }.buttonStyle(.link)
             }
             if !row.reuse {
-                Text(checking ? L("檢查中…") : risk == .high ? L("有高風險") : risk != .none ? L("需留意") : L("沒有發現風險"))
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(tone)
-                    .padding(.horizontal, 8).frame(height: 20)
-                    .background(Capsule().fill(tone.opacity(0.12)))
-                    .help(((findings[row.id] ?? []).map(\.text) + [Words.riskMethod]).joined(separator: "\n"))
+                let label = checking ? L("檢查中…") : risk == .high ? L("有高風險") : risk != .none ? L("需留意") : L("沒有發現風險")
+                // The result swaps in where 「檢查中…」 stood, its tint with it.
+                Swaps(on: label) {
+                    Text(label)
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(tone)
+                        .padding(.horizontal, 8).frame(height: 20)
+                        .background(Capsule().fill(tone.opacity(0.12)))
+                }
+                    .hint(((findings[row.id] ?? []).map(\.text) + [Words.riskMethod]).joined(separator: "\n"), wash: false)
             }
         }
         .font(Typeface.aux).padding(.horizontal, 12).frame(height: 44)
@@ -202,8 +222,19 @@ struct InstallReviewPanel: View {
                 ForEach(page) { row in
                     let messages = (findings[row.id] ?? []).sorted { $0.severity > $1.severity }.map(\.text)
                     let unique = uniqueMessages(messages)
+                    if review.members.count > 4 {
+                        Button {
+                            choices.toggle(row.skill)
+                        } label: {
+                            Label(row.name, systemImage: choices.contains(row.skill) ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(choices.contains(row.skill) ? Theme.brand : Theme.ink2)
+                        }
+                        .buttonStyle(.plain).disabled(row.required || checking)
+                        .accessibilityAddTraits(choices.contains(row.skill) ? .isSelected : [])
+                    }
                     if rows.count == 1 && unique.count <= 3 {
-                        ForEach(unique, id: \.self) { message in riskLine(row.name, message) }
+                        ForEach(unique, id: \.self) { message in riskLine(review.members.count > 4 ? "" : row.name, message) }
                     } else {
                         DisclosureGroup {
                             ReviewPages(items: unique, limit: 5) { items in
@@ -211,7 +242,7 @@ struct InstallReviewPanel: View {
                             }.padding(.vertical, 5)
                         } label: {
                             HStack {
-                                Text(row.name).fontWeight(.semibold)
+                                if review.members.count <= 4 { Text(row.name).fontWeight(.semibold) }
                                 Text(messages.first ?? "").lineLimit(1)
                                 Spacer()
                                 Text("\(unique.count)").monospacedDigit()
@@ -233,5 +264,69 @@ struct InstallReviewPanel: View {
         let title = Text(name.isEmpty ? "" : name + " · ").fontWeight(.semibold)
         return (title + Text(finding) + Text(why.isEmpty ? "" : L("。") + why).foregroundColor(Theme.ink2))
             .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    }
+}
+
+/// 僅收合有標記的例行新增。計數來自計畫本身，共用路徑可能只建立一條捷徑。
+struct InstallBreakdown {
+    var details: [PreviewLine] = []
+    var exceptions: [PreviewLine] = []
+    var destinations: [String] = []
+    var counts: [String: Int] = [:]
+    var skills = 0
+
+    init(_ lines: [PreviewLine]) {
+        for line in lines {
+            guard line.kind == .add, let detail = line.installDetail else {
+                exceptions.append(line)
+                continue
+            }
+            details.append(line)
+            switch detail {
+            case .skill: skills += 1
+            case .shortcut(let name):
+                if counts[name] == nil { destinations.append(name) }
+                counts[name, default: 0] += 1
+            }
+        }
+    }
+
+    var title: String {
+        let shortcuts = details.count - skills
+        let parts = [skills > 0 ? L("加入 \(skills) 個技能") : nil,
+                     shortcuts > 0 ? L("新增 \(shortcuts) 個捷徑") : nil]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+private struct InstallPreview: View {
+    let lines: [PreviewLine]
+
+    var body: some View {
+        let summary = InstallBreakdown(lines)
+        if lines.count <= 8 || summary.details.isEmpty {
+            PreviewList(lines: lines)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                if !summary.exceptions.isEmpty { PreviewList(lines: summary.exceptions) }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(summary.title).font(.system(size: 13, weight: .semibold))
+                    if summary.destinations.count > 1 {
+                        ReceiptRule(double: true).padding(.vertical, -9)
+                        ForEach(summary.destinations, id: \.self) { name in
+                            LeaderRow(item: LeaderItem(key: name, value: "\(summary.counts[name, default: 0])"))
+                        }
+                    }
+                    DisclosureGroup {
+                        PreviewList(lines: summary.details).padding(.top, 8)
+                    } label: {
+                        Text(L("查看新增明細")).foregroundStyle(Theme.brand)
+                    }
+                }
+                .font(Typeface.aux)
+                .padding(.horizontal, 18).padding(.vertical, 16)
+                .background(ReceiptShape().fill(Theme.paper).shadow(color: .black.opacity(0.06), radius: 4, y: 2))
+            }.padding(.horizontal, 4).padding(.vertical, 3)
+        }
     }
 }

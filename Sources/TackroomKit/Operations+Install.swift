@@ -49,7 +49,7 @@ extension Operations {
             }
             fingerprints[target] = skill.fingerprint
             steps.append(.copyDir(from: skill.path, to: target))
-            preview.append(PreviewLine(kind: .add, text: L("加入 Tackroom：\(skill.name)")))
+            preview.append(PreviewLine(kind: .add, text: L("加入 Tackroom：\(skill.name)"), installDetail: .skill))
             for id in harnesses {
                 guard let adapter = globalTargets.first(where: { $0.id == id }), let link = linkPath(adapter, skill.name) else { continue }
                 if FileManager.default.fileExists(atPath: link) || isSymlink(link) {
@@ -57,7 +57,7 @@ extension Operations {
                     break
                 }
                 steps.append(.link(at: link, to: target))
-                preview.append(PreviewLine(kind: .add, text: L("\(adapter.name)：新增捷徑 \(short(link))")))
+                preview.append(PreviewLine(kind: .add, text: L("\(adapter.name)：新增捷徑 \(short(link))"), installDetail: .shortcut(adapter.name)))
             }
             let hash = skill.contentHash
             let origin = origins[skill.path]

@@ -9,7 +9,7 @@ enum SidebarSection: String, CaseIterable {
         switch self {
         case .browse: L("瀏覽")
         case .projects: L("專案")
-        case .agents: "AGENT"
+        case .agents: L("Agent")
         case .tags: L("標籤")
         }
     }
@@ -27,12 +27,8 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // Align the collapse button with the native traffic lights.
-            HStack {
-                Spacer()
-                SidebarToggleButton(help: L("收起側欄")) { withAnimation(Theme.spring) { model.sidebarShown = false } }
-            }
-            .frame(height: 22)
+            // 按鈕由 ContentView 置於側欄動畫之外，保留標題列的拖曳區。
+            Color.clear.frame(height: 22)
             .padding(.bottom, 25)
             .contentShape(Rectangle())
             .dragsWindow()
@@ -95,10 +91,16 @@ struct SidebarView: View {
 
             Button { openSettings() } label: {
                 HStack(spacing: 9) {
-                    PathIcon(d: "M6.5 2v8a2.5 2.5 0 0 0 5 0V8.6M4 5.2h5.4", box: 16, size: 12, lineWidth: 1.7)
-                        .foregroundStyle(Theme.onSolid)
-                        .frame(width: 20, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.solid))
+                    Group {
+                        if let icon = AppArtwork.icon {
+                            Image(nsImage: icon).renderingMode(.original).resizable().interpolation(.high)
+                                .frame(width: 28, height: 28)
+                        } else {
+                            Image(systemName: "tray.full.fill")
+                        }
+                    }
+                    .frame(width: 20, height: 28)
+                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Tackroom").font(.system(size: 12, weight: .semibold))
                         Text("~/.tackroom").font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.ink3)
@@ -111,13 +113,13 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(HoverButtonStyle(radius: 9))
-            .controlHint(L("設定"))
+            .controlHint(L("設定"), wash: false)
         }
         .font(.system(size: 13))
         .foregroundStyle(Theme.ink)
         // The selected fill slides from row to row.
         .environment(\.sidebarSelection, selectionNS)
-        .animation(Theme.reduceMotion ? nil : Theme.spring, value: model.selection)
+        .animation(Theme.selection, value: model.selection)
         .padding(EdgeInsets(top: 7, leading: 8, bottom: 8, trailing: 8))
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.side)
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hair, lineWidth: 0.5)))
@@ -144,7 +146,7 @@ struct SidebarView: View {
 
     private var collapsedTags: [(name: String, count: Int)] {
         guard case .tag(let name) = model.selection, model.tagBook.tag(named: name) != nil else { return [] }
-        return [(name, model.groups(for: .tag(name), search: false).count)]
+        return [(name, model.inventoryGroups(for: .tag(name)).count)]
     }
 
     @ViewBuilder
@@ -198,8 +200,10 @@ struct SidebarView: View {
         Button { model.selection = target } label: {
             PlayOnRise(count: playsOnRise ? count : 0) { plays in
                 HStack(spacing: 9) {
-                    GlyphIcon(glyph: glyph, size: 15, lineWidth: 1.4, play: plays)
-                        .foregroundStyle(tint)
+                    SidebarWork(progress: model.progress, section: target) {
+                        GlyphIcon(glyph: glyph, size: 15, lineWidth: 1.4, play: plays)
+                    }
+                    .foregroundStyle(tint)
                     Text(title).foregroundStyle(labelTint).lineLimit(1)
                     Spacer(minLength: 4)
                     if count > 0 { CountPill(n: count, hot: hot) }
@@ -240,7 +244,7 @@ struct SidebarView: View {
         }
         .buttonStyle(HoverButtonStyle())
         .accessibilityAddTraits(model.selection == .project(project.id) ? .isSelected : [])
-        .controlHint(problem ?? Paths.abbreviate(project.path))
+        .controlHint(problem ?? Paths.abbreviate(project.path), wash: false)
         .contextMenu {
             Button("在 Finder 顯示") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path) }
             Button("重新指定位置…") { relocating = project.id; pickingProject = true }
@@ -281,7 +285,7 @@ private struct SidebarSectionHeader: View {
         .onHover { hovering = $0 }
         .accessibilityLabel(collapsed ? L("\(section.title)，已收合") : L("\(section.title)，已展開"))
         .accessibilityAddTraits(.isHeader)
-        .controlHint(L("按住 ⌥ 點按可全部展開或收合"))
+        .controlHint(L("按住 ⌥ 點按可全部展開或收合"), wash: false)
         .padding(.top, section == .browse ? 0 : 12)
     }
 }
@@ -322,11 +326,12 @@ extension View {
 /// Plain button that shows the mockup's faint hover fill.
 struct HoverButtonStyle: ButtonStyle {
     var radius: CGFloat = 8
+    @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hovering ? Theme.hover : .clear))
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hovering && enabled ? Theme.hover : .clear))
             .onHover { hovering = $0 }
             .animation(Theme.hoverFade, value: hovering)
     }
@@ -359,7 +364,7 @@ struct SidebarTagRow: View {
         }
         .buttonStyle(HoverButtonStyle())
         .accessibilityAddTraits(model.selection == .tag(name) ? .isSelected : [])
-        .controlHint(count == 0 ? L("將 skill 拖到此處即可加上此標籤") : L("\(count) 個 skill"))
+        .controlHint(count == 0 ? L("將 skill 拖到此處即可加上此標籤") : L("\(count) 個 skill"), wash: false)
         .contextMenu {
             Button("重新命名…") { model.tagPrompt = TagPrompt(.rename(name)) }
             Menu("顏色") {
@@ -390,17 +395,27 @@ struct SidebarTagRow: View {
 /// (built with the macOS 27 SDK) SwiftUI no longer receives clicks, so a small
 /// AppKit view on top takes the click and the hover; the look stays SwiftUI's.
 struct SidebarToggleButton: View {
+    var progress: OperationProgress? = nil
     let help: String
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        PathIcon(d: "M2 3h12v10H2zM6 3v10", box: 16, size: 16, lineWidth: 1.3)
+        let glyph = PathIcon(d: "M2 3h12v10H2zM6 3v10", box: 16, size: 16, lineWidth: 1.3)
+        // 保持標題列的 AppKit 點擊區不變，只有內層圖示隨側欄狀態切換。
+        ZStack {
+            if let progress { SidebarWork(progress: progress, section: nil) { glyph } }
+            else { glyph }
+        }
             .frame(width: 26, height: 22)
             .foregroundStyle(Theme.ink3)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Theme.hover : .clear))
             .animation(Theme.hoverFade, value: hovering)
-            .overlay(TitlebarClickArea(action: action, hovering: $hovering))
+            .overlay {
+                GeometryReader { geometry in
+                    TitlebarClickArea(origin: geometry.frame(in: .global).origin, action: action, hovering: $hovering)
+                }
+            }
             .hint(help, wash: false)
             .accessibilityElement()
             .accessibilityLabel(help)
@@ -413,7 +428,8 @@ struct SidebarToggleButton: View {
 /// The window keeps mouse-downs there for itself unless the view that should get
 /// them lives in the title bar, so this places a transparent AppKit view over the
 /// same spot inside the title bar and keeps it aligned.
-private struct TitlebarClickArea: NSViewRepresentable {
+struct TitlebarClickArea: NSViewRepresentable {
+    let origin: CGPoint
     let action: () -> Void
     @Binding var hovering: Bool
 
@@ -422,7 +438,11 @@ private struct TitlebarClickArea: NSViewRepresentable {
     func updateNSView(_ view: Anchor, context: Context) {
         view.target.action = action
         view.target.hover = { hovering = $0 }
-        view.place()
+        // 拖曳欄寬時只有 SwiftUI 外層位移，錨點本身的 frame 可能完全不變。
+        if view.lastOrigin != origin {
+            view.lastOrigin = origin
+            DispatchQueue.main.async { [weak view] in view?.place() }
+        }
     }
 
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.target.removeFromSuperview() }
@@ -430,9 +450,12 @@ private struct TitlebarClickArea: NSViewRepresentable {
     /// Marks the spot in the SwiftUI layout; takes no events itself.
     final class Anchor: NSView {
         let target = ClickView()
+        var lastOrigin: CGPoint?
         private var observers: [NSObjectProtocol] = []
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            target.superview === self ? super.hitTest(point) : nil
+        }
         override func setFrameOrigin(_ newOrigin: NSPoint) { super.setFrameOrigin(newOrigin); place() }
         override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); place() }
         override func layout() { super.layout(); place() }
@@ -447,19 +470,20 @@ private struct TitlebarClickArea: NSViewRepresentable {
                     MainActor.assumeIsolated { self?.place() }
                 })
             }
-            DispatchQueue.main.async { self.place() }
+            DispatchQueue.main.async { [weak self] in self?.place() }
         }
 
         /// The title bar view that holds the traffic lights.
         private var titlebar: NSView? { window?.standardWindowButton(.closeButton)?.superview }
 
         func place() {
-            // In full screen the title bar moves to a window of its own; clicks reach SwiftUI there.
-            guard let titlebar, let window, titlebar.window === window, !isHiddenOrHasHiddenAncestor else {
+            guard let window, !isHiddenOrHasHiddenAncestor else {
                 target.removeFromSuperview(); return
             }
-            if target.superview !== titlebar { titlebar.addSubview(target) }
-            target.frame = titlebar.convert(bounds, from: self)
+            // 全螢幕時標題列可能屬於另一個視窗，改由原位的錨點承接點擊。
+            let parent = titlebar.flatMap { $0.window === window ? $0 : nil } ?? self
+            if target.superview !== parent { parent.addSubview(target) }
+            target.frame = parent.convert(bounds, from: self)
         }
     }
 
@@ -489,6 +513,33 @@ private struct TitlebarClickArea: NSViewRepresentable {
             guard pressed, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
             hover(false)
             action()
+        }
+    }
+}
+
+/// 只替換圖示，保留標題、數量與點擊範圍。快速完成的工作不閃動。
+struct SidebarWork<Icon: View>: View {
+    @ObservedObject var progress: OperationProgress
+    let section: SidebarItem?
+    @ViewBuilder let icon: Icon
+    @State private var active: UUID?
+
+    var body: some View {
+        let entry = section.map { progress.sidebar[$0] } ?? progress.current
+        let visible = entry != nil && entry?.id == active
+        Swaps(on: visible) {
+            if visible, let entry {
+                WorkGlyph(fraction: entry.fraction, lineWidth: 2)
+                    .frame(width: 15, height: 15)
+                    .controlHint(entry.title, wash: false)
+            } else { icon }
+        }
+        .accessibilityValue(visible ? entry?.title ?? "" : "")
+        .task(id: entry?.id) {
+            guard let entry else { active = nil; return }
+            let remaining = 0.2 - Date().timeIntervalSince(entry.started)
+            if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+            if !Task.isCancelled { active = entry.id }
         }
     }
 }

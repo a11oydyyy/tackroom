@@ -8,6 +8,7 @@ struct InstallSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
+    var snapshot: String? = nil
     @State private var address = ""
     @State private var loading: String?
     @State private var github: GitHubSource?
@@ -43,22 +44,31 @@ struct InstallSheet: View {
 
     private func selection(_ review: InstallReview) -> InstallSelection? {
         let selected = review.members.filter { !$0.reuse && choices.contains($0.skill) }.map(\.skill)
-        return InstallSelection(skills: selected, harnesses: choosableAgents.map(\.id).filter(agents.contains),
+        return InstallSelection(skills: selected, harnesses: targets.choices.map(\.id).filter(agents.contains),
                          target: target, project: target.flatMap(model.project), source: source, commit: commit, origins: origins,
                          review: review, excludeFromGit: excludeFromGit, keepEdits: keepEdits)
     }
 
     var body: some View {
         let review = self.review
-        let request = selection(review)
+        let request = checkingRisks || error != nil ? nil : selection(review)
         let plan = preview.value(for: request)
         let count = review.members.filter { !$0.reuse && choices.contains($0.skill) }.count
         let reused = !found.isEmpty && review.members.allSatisfy(\.reuse)
         VStack(alignment: .leading, spacing: 16) {
-            TwoTone(strong: found.isEmpty ? L("安裝 skill") : reused ? L("同來源沿用 \(found.count) 個") : L("安裝 \(count) 個"),
+            HStack(alignment: .firstTextBaseline) {
+                TwoTone(strong: found.isEmpty ? L("安裝 skill") : reused ? L("同來源沿用 \(found.count) 個") : L("安裝 \(count) 個"),
                     rest: "", size: 20,
-                    hint: reused ? L("這些技能已納管。可檢查更新或調整啟用範圍。") : !found.isEmpty ? L("請先檢視內容與風險，按「安裝」後才會安裝。") :
-                        model.bindingPack == nil ? L("貼上 GitHub 網址，或拖入資料夾、.zip 檔。") : L("請確認來源包含本機技能包的全部成員。"))
+                    hint: reused ? L("這些技能已納管。可檢查更新或調整啟用範圍。") :
+                        model.bindingPack != nil && found.isEmpty ? L("請確認來源包含本機技能包的全部成員。") : nil)
+
+                if !found.isEmpty && !reused && !agents.isEmpty {
+                    Spacer()
+                    SwapText(targets.summary(agents))
+                        .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(Theme.ink2)
+                }
+            }
 
             if found.isEmpty {
                 HStack(spacing: 7) {
@@ -76,12 +86,9 @@ struct InstallSheet: View {
                 .disabled(loading != nil)
                 if model.bindingPack == nil {
                     dropZone.disabled(loading != nil)
-                    HStack(spacing: 4) {
-                        Text("自行建立 skill").font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                        Button("建立新 skill…") { close(); DispatchQueue.main.async { model.showingCreate = true } }
-                            .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.brand)
-                            .disabled(loading != nil)
-                    }
+                    Button("建立新 skill…") { close(); DispatchQueue.main.async { model.showingCreate = true } }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.brand)
+                        .disabled(loading != nil)
                 }
             }
 
@@ -106,17 +113,23 @@ struct InstallSheet: View {
         }
         .onAppear {
             if model.bindingPack == nil, case .project(let id) = model.selection { target = id }
-            agents = defaultAgents
+            agents = targets.initial
+            if snapshot != nil && UserDefaults.standard.bool(forKey: "installAllAgents") {
+                agents = targets.installed
+            }
             editingAddress = model.installSource == nil
             if let url = model.installSource { load(url) }
         }
         .onDisappear { closed = true }
         .whenChanged(of: target) {
-            agents = defaultAgents
+            agents = targets.initial
             takingOver = false
         }
         .whenChanged(of: model.lock) { takingOver = false }
         .whenChanged(of: request) { if tab == .preview { tab = .skills } }
+        .whenChanged(of: plan != nil) {
+            if snapshot == "preview" && plan != nil { tab = .preview }
+        }
         .task(id: request) {
             let ops = model.operations, home = model.home
             await preview.load(request) { input in
@@ -137,7 +150,7 @@ struct InstallSheet: View {
             } else if takingOver || model.bindingPack != nil {
                 Toggle(L("保留本機差異與各 agent 適配版"), isOn: $keepEdits)
             }
-            FlowRow(spacing: 10) {
+            InstallTargetPicker(options: targets, agents: $agents) {
                 Text("安裝至").font(.system(size: 12)).foregroundStyle(Theme.ink2)
                 Picker("", selection: $target) {
                     // A list from a friend installs globally.
@@ -146,23 +159,8 @@ struct InstallSheet: View {
                         Text("專案：\(project.name)").tag(UUID?.some(project.id))
                     }
                 }
-                .labelsHidden().fixedSize()
+                .labelsHidden().frame(maxWidth: 186, alignment: .leading)
                 .disabled(!origins.isEmpty || model.bindingPack != nil)
-                Text("套用於").font(.system(size: 12)).foregroundStyle(Theme.ink2).padding(.leading, 6)
-                ForEach(choosableAgents) { adapter in
-                    Button {
-                        if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }
-                    } label: {
-                        HStack(spacing: 6) {
-                            AgentLogo(adapter: adapter, size: 16)
-                            Text(adapter.name).font(.system(size: 12))
-                        }
-                        .padding(.leading, 4).padding(.trailing, 10).frame(height: 26)
-                        .background(Capsule().fill(agents.contains(adapter.id) ? Theme.brand.opacity(0.14) : Theme.soft))
-                        .overlay(Capsule().strokeBorder(agents.contains(adapter.id) ? Theme.brand : .clear, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
     }
@@ -178,8 +176,8 @@ struct InstallSheet: View {
         if reused { return nil }
         if count == 0 { return L("請至少勾選一個 skill。") }
         if let target, model.project(target) == nil { return L("找不到目標專案，請重新選擇。") }
-        if agents.isDisjoint(with: choosableAgents.map(\.id)) { return L("至少選一個 agent。") }
-        if model.isWriting { return L("請等候目前的變更完成。") }
+        if agents.isDisjoint(with: targets.choices.map(\.id)) { return L("至少選一個 agent。") }
+        if model.directWriteBlocked { return model.waitReason }
         return plan?.blocker
     }
 
@@ -190,11 +188,15 @@ struct InstallSheet: View {
             && (!address.contains("github.com/") || (try? GitHubSource(address)) != nil)
         let canInstall = plan != nil && blocker == nil && !checkingRisks && loading == nil
         return VStack(alignment: .leading, spacing: 12) {
-            if let loading { ProgressLine(title: loading) }
-            else if let blocker {
+            // While nothing is found yet, the 取得 button shows the work itself.
+            if let loading, !found.isEmpty { ProgressLine(title: loading) }
+            else if error == nil && !reused && count > 0 && agents.isEmpty && !checkingRisks
+                        && (target == nil || target.flatMap(model.project) != nil) {
+                Text(L("至少選一個 agent。")).font(Typeface.aux).foregroundStyle(Theme.ink2)
+            } else if let blocker {
                 Label(blocker, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(Theme.amber).font(.system(size: 12.5))
-                    .lineLimit(4).help(blocker).textSelection(.enabled)
+                    .lineLimit(4).hint(blocker, wash: false).textSelection(.enabled)
             } else if checkingRisks { ProgressLine(title: L("正在檢查風險…"), completed: checkedCount, total: found.count) }
             else if !found.isEmpty && !reused && plan == nil { ProgressLine(title: L("正在準備安裝預覽…")) }
 
@@ -215,9 +217,9 @@ struct InstallSheet: View {
                 Spacer()
                 PillButton(title: L("取消")) { close() }.keyboardShortcut(.cancelAction)
                 if found.isEmpty {
-                    PillButton(title: loading == nil ? L("取得") : L("取得中…"), primary: true, action: fetch)
+                    PillButton(title: L("取得"), primary: true, work: .active(loading != nil), action: fetch)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!canFetch).opacity(canFetch ? 1 : 0.38)
+                        .disabled(!canFetch)
                 } else if reused {
                     if review.members.contains(where: { model.lock.skills[$0.name]?.remoteURL != nil }) {
                         PillButton(title: L("檢查更新…"), primary: true) {
@@ -229,12 +231,12 @@ struct InstallSheet: View {
                 } else {
                     PillButton(title: needsPreview ? L("預覽安裝") : count == 0 ? L("安裝") : L("安裝 \(count) 個"), primary: true) {
                         guard canInstall, request == selection(review), let current = preview.value(for: request),
-                              current.blocker == nil, !model.isWriting else { return }
+                              current.blocker == nil, !model.directWriteBlocked else { return }
                         if needsPreview { tab = .preview; return }
                         model.run(current)
                         close()
                     }
-                    .disabled(!canInstall).opacity(canInstall ? 1 : 0.38)
+                    .disabled(!canInstall)
                 }
             }
         }
@@ -268,22 +270,7 @@ struct InstallSheet: View {
             }
     }
 
-    /// Agents Tackroom can install for, at the chosen place.
-    private var defaultAgents: Set<String> {
-        if target == nil, model.selection == .shared, let shared = model.sharedTarget { return [shared.id] }
-        var roots = Set<String>()
-        let installed = Set(model.installedAdapters.map(\.id))
-        return Set(choosableAgents.compactMap { adapter in
-            guard installed.contains(adapter.id) else { return nil }
-            if target != nil, let root = adapter.projectWriteDir, !roots.insert(root).inserted { return nil }
-            return adapter.id
-        })
-    }
-
-    private var choosableAgents: [HarnessAdapter] {
-        let choices = model.visibleAdapters.filter { target == nil ? $0.writeDir != nil : $0.projectWriteDir != nil }
-        return target == nil ? choices + [model.sharedTarget].compactMap { $0 } : choices
-    }
+    private var targets: InstallTargets { model.installTargets(inProject: target != nil) }
 
     private func fetch() {
         guard !closed, loading == nil, found.isEmpty,
@@ -374,7 +361,19 @@ struct InstallSheet: View {
                     guard !closed, requestID == id else { return }
                     checkingRisks = false
                     switch checked {
-                    case .success(let report): findings = report
+                    case .success(let report):
+                        findings = report
+                        if snapshot == "risks" { tab = .risks }
+                        if candidates.count > 1 {
+                            let high = Set(report.filter { $0.value.contains { $0.severity == .high } }.keys)
+                            choices.exclude(high, in: review)
+                            if snapshot == "includeHigh" {
+                                for row in review.members where !row.reuse && !row.required && high.contains(row.id)
+                                    && !choices.duplicates.contains(row.skill.name) {
+                                    choices.toggle(row.skill)
+                                }
+                            }
+                        }
                     case .failure(let problem): error = problem.localizedDescription
                     }
                 }
@@ -415,6 +414,12 @@ struct InstallChoices: Sendable {
 
     var selected: [FoundSkill] { skills.filter(contains) }
     func contains(_ skill: FoundSkill) -> Bool { keys[skill.id].flatMap { chosen[$0] } == skill.id }
+    mutating func exclude(_ ids: Set<String>, in review: InstallReview) {
+        for row in review.members where ids.contains(row.id) && !row.required && !row.reuse && contains(row.skill) {
+            toggle(row.skill)
+        }
+    }
+
     mutating func toggle(_ skill: FoundSkill) {
         if let key = keys[skill.id] { chosen[key] = contains(skill) ? nil : skill.id }
     }

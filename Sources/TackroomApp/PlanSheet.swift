@@ -18,7 +18,7 @@ struct PlanSheet: View {
             }
             if let path = plan.adoptionAccessPath {
                 Text(L("請在 Finder 的「取得資訊」確認存取權限，再重試。"))
-                    .font(.callout).foregroundStyle(Theme.ink2)
+                    .font(Typeface.body).foregroundStyle(Theme.ink2)
                 HStack {
                     PillButton(title: L("在 Finder 顯示")) {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -37,18 +37,18 @@ struct PlanSheet: View {
                     default: return false
                     }
                 }) {
-                    Text("原檔案會移至垃圾桶，並可在「紀錄」中恢復。")
+                    Text("原檔案會移至垃圾桶，並可在「紀錄」中復原。")
                         .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                 }
             }
             if let next = model.skillFollowUp, plan.blocker == nil {
                 switch next {
                 case .adopt:
-                    Text(L("確認後會預覽納管步驟。")).font(.callout)
+                    Text(L("確認後會預覽納管步驟。")).font(Typeface.body)
                 case .toggle(let change):
                     let agent = model.adapter(change.harness)?.shortName ?? change.harness
                     Text(change.on ? L("納管後將檢查是否需要為 \(agent) 啟用。") : L("納管後將檢查是否需要為 \(agent) 停用。"))
-                        .font(.callout)
+                        .font(Typeface.body)
                 }
             }
             PlanConfirmationButtons(plan: plan)
@@ -109,7 +109,7 @@ private struct AdoptionChoices: View {
                                 }
                                 Text(diff.modes[index] ?? L("缺少")).monospacedDigit().fontWeight(.semibold)
                             }
-                            .font(.callout)
+                            .font(Typeface.body)
                         }
                         if index + 1 < review.paths.count { Divider() }
                     }
@@ -178,7 +178,7 @@ struct DeleteSheet: View {
             .frame(maxHeight: 340)
             .fixedSize(horizontal: false, vertical: true)
             if plan.blocker == nil {
-                Text("刪除後可在提示列選擇「復原」，或於「紀錄」中恢復。")
+                Text("刪除後可立即復原，也可在「紀錄」中復原。")
                     .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
             }
             PlanConfirmationButtons(plan: plan)
@@ -245,7 +245,7 @@ struct PreviewList: View {
                     ForEach(Array(page.enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: icon(line.kind)).foregroundStyle(color(line.kind)).frame(width: 14)
-                            Text(line.text).font(.callout)
+                            Text(line.text).font(Typeface.body)
                                 .foregroundStyle(line.kind == .keep ? Theme.ink2 : Theme.ink)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)

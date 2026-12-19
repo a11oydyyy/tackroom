@@ -25,6 +25,8 @@ public struct LockEntry: Sendable, Hashable, Codable {
     public var harnesses: [String]
     /// Per-agent forks. The value is the last recorded content hash, not a path.
     public var variants: [String: String]?
+    /// 獨立版本最近一次分支或合併時的完整指紋。其餘適配版沿用上游合併策略。
+    public internal(set) var independentBases: [String: String]?
     /// Only the approved tool and digest belong in Git. Instructions are private.
     public var readaptations: [String: String]?
     /// 各 agent 使用非預設名稱的入口；關閉後仍保留，供再次啟用。
@@ -38,6 +40,8 @@ public struct LockEntry: Sendable, Hashable, Codable {
     var projectGitIdentity: String?
     var projectGitDirectory: String?
     var projectCopyPaths: [String: String]?
+    var projectSnapshotFingerprint: String?
+    public var managedInPlace: Bool { source == "project:in-place" }
     /// The name declared upstream when this copy uses a pack-qualified local name.
     public var upstreamName: String?
     /// Unmodified plugin manifest hash, before applying a local namespace.
@@ -106,6 +110,7 @@ public struct Lockfile: Sendable, Hashable, Codable {
             lock.skills[name]?.upstreamName = v["upstream_name"]?.string
             lock.skills[name]?.pluginSourceHash = v["plugin_source_hash"]?.string
             lock.skills[name]?.installationID = v["installation_id"]?.string
+            lock.skills[name]?.independentBases = v["independent_bases"]?.table?.compactMapValues(\.string)
             lock.skills[name]?.variants = v["variants"]?.table?.compactMapValues(\.string)
             lock.skills[name]?.readaptations = v["readaptations"]?.table?.compactMapValues(\.string)
             lock.skills[name]?.projectGitRoot = v["project_git_root"]?.string
@@ -115,12 +120,14 @@ public struct Lockfile: Sendable, Hashable, Codable {
             lock.skills[name]?.projectIdentity = v["project_identity"]?.string
             lock.skills[name]?.projectGitIdentity = v["project_git_identity"]?.string
             lock.skills[name]?.projectGitDirectory = v["project_git_directory"]?.string
+            lock.skills[name]?.projectSnapshotFingerprint = v["project_snapshot"]?.string
             lock.skills[name]?.projectCopyPaths = v["project_copy_paths"]?.table?.compactMapValues(\.string)
             lock.skills[name]?.entryFolders = v["entry_folders"]?.table?.compactMapValues(\.strings)
             if let id = v["pack_id"]?.string {
                 lock.skills[name]?.pack = SkillPackSettings(id: id, alias: v["pack_alias"]?.string,
                     policy: v["pack_policy"]?.string.flatMap(PackPolicy.init(rawValue:)) ?? .manual,
                     sourceFolder: v["pack_folder"]?.string)
+                lock.skills[name]?.pack?.skippedMembers = v["pack_skipped"]?.table?.compactMapValues(\.string)
             }
             if let removed = v["removed_upstream_at"]?.string.flatMap(TimeInterval.init), removed.isFinite {
                 lock.skills[name]?.removedUpstreamAt = Date(timeIntervalSince1970: removed)
@@ -154,6 +161,10 @@ public struct Lockfile: Sendable, Hashable, Codable {
                 let pairs = variants.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
                 out += "variants = { " + pairs.joined(separator: ", ") + " }\n"
             }
+            if let bases = e.independentBases {
+                let pairs = bases.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
+                out += "independent_bases = { " + pairs.joined(separator: ", ") + " }\n"
+            }
             if let rules = e.readaptations {
                 let pairs = rules.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
                 out += "readaptations = { " + pairs.joined(separator: ", ") + " }\n"
@@ -165,6 +176,7 @@ public struct Lockfile: Sendable, Hashable, Codable {
             if let identity = e.projectIdentity { out += "project_identity = \(q(identity))\n" }
             if let identity = e.projectGitIdentity { out += "project_git_identity = \(q(identity))\n" }
             if let directory = e.projectGitDirectory { out += "project_git_directory = \(q(directory))\n" }
+            if let hash = e.projectSnapshotFingerprint { out += "project_snapshot = \(q(hash))\n" }
             if let paths = e.projectCopyPaths {
                 let pairs = paths.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
                 out += "project_copy_paths = { " + pairs.joined(separator: ", ") + " }\n"
@@ -180,6 +192,10 @@ public struct Lockfile: Sendable, Hashable, Codable {
                 out += "pack_id = \(q(pack.id))\npack_policy = \(q(pack.policy.rawValue))\n"
                 if let alias = pack.alias { out += "pack_alias = \(q(alias))\n" }
                 if let folder = pack.sourceFolder { out += "pack_folder = \(q(folder))\n" }
+                if let skipped = pack.skippedMembers {
+                    let pairs = skipped.sorted { $0.key < $1.key }.map { q($0.key) + " = " + q($0.value) }
+                    out += "pack_skipped = { " + pairs.joined(separator: ", ") + " }\n"
+                }
             }
             if let removed = e.removedUpstreamAt {
                 out += "removed_upstream_at = \(q(String(removed.timeIntervalSince1970)))\n"

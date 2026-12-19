@@ -220,6 +220,115 @@ struct PackSyncTests {
         #expect(ops.pendingPlan() == nil)
     }
 
+    @Test func nameCollisionBlocksWholeSyncButAllowsSelectiveInstall() throws {
+        let (t, up, checker) = try installed()
+        try t.box.skill(".codex/skills", "existing")
+        let local = t.box.root.appendingPathComponent(".codex/skills/existing/SKILL.md")
+        let original = try Data(contentsOf: local)
+        for name in ["another", "existing"] {
+            try up.write("skills/\(name)/SKILL.md", "---\nname: \(name)\ndescription: Test\n---\nUpstream\n")
+        }
+        try up.commit("new members")
+        let check = try #require(checker.run(inspectPacks: true).packChecks.first)
+        let plan = t.ops.planSyncPack(check)
+        #expect(plan.blocker?.contains("existing") == true)
+        #expect(plan.steps.isEmpty)
+        let download = try checker.downloadForInstall(up.url)
+        defer { try? FileManager.default.removeItem(at: download.folder) }
+        let review = InstallReview(SkillFinder.find(in: download.folder.path), source: "git:" + up.url,
+                                   ref: nil, sourceFolder: nil, lock: t.ops.store.readLock(), localNames: ["existing"])
+        let other = try #require(review.members.first { $0.skill.name == "another" })
+        let selection = t.ops.planReviewedInstall(review, choosing: [other.id], harnesses: ["codex"], commit: download.commit)
+        try t.ops.execute(selection)
+        #expect(t.isLink(".codex/skills/another"))
+        #expect(try Data(contentsOf: local) == original)
+        #expect(t.ops.store.readLock().skills["existing"] == nil)
+    }
+
+    @Test func mixedConflictChoicesPersistAndRenamedMemberKeepsUpdating() throws {
+        let (t, up, checker) = try installed()
+        for name in ["keep-me", "another", "both"] {
+            try up.write("skills/\(name)/SKILL.md", "---\nname: \(name)\ndescription: Test\n---\nNew\n")
+            if name != "another" { try t.box.skill(".codex/skills", name) }
+        }
+        try up.commit("three members")
+        let check = try #require(checker.run(inspectPacks: true).packChecks.first)
+        let conflicts = t.ops.previewPackSync(check).conflicts
+        let keep = try #require(conflicts.first { $0.id == "keep-me" })
+        let both = try #require(conflicts.first { $0.id == "both" })
+        let original = t.ops.store.readLock()
+        #expect(t.ops.planSyncPack(check, choices: [keep: .keep]).steps.isEmpty)
+        #expect(t.ops.planSyncPack(check, automatic: true, choices: [keep: .keep, both: .separate]).blocker != nil)
+        let plan = t.ops.planSyncPack(check, choices: [keep: .keep, both: .separate])
+        try #require(plan.blocker == nil, "\(String(describing: plan.blocker))")
+        #expect(plan.preview.filter { $0.kind == .add && $0.text.contains(both.alternate) && $0.installDetail == nil }.count == 1)
+        #expect(t.ops.store.readLock() == original)
+        try t.ops.execute(plan)
+        let lock = t.ops.store.readLock()
+        #expect(lock.skills["keep-me"] == nil && lock.skills["both"] == nil)
+        #expect(lock.skills[both.alternate]?.upstreamName == "both")
+        #expect(lock.skills["another"]?.pack?.skippedMembers?["keep-me"] == "skills/keep-me")
+        #expect(t.isLink(".codex/skills/" + both.alternate))
+        #expect(!t.isLink(".codex/skills/both") && !t.isLink(".codex/skills/keep-me"))
+        try up.write("skills/both/SKILL.md", "---\nname: both\ndescription: Test\n---\nNewer\n")
+        try up.write("skills/keep-me/SKILL.md", "---\nname: keep-me\ndescription: Test\n---\nNewer\n")
+        try up.commit("update both")
+        let next = try #require(checker.run(inspectPacks: true).packChecks.first)
+        #expect(next.added.isEmpty)
+        #expect(next.updates.map(\.name) == [both.alternate])
+        try t.ops.execute(t.ops.planSyncPack(next))
+        #expect(try String(contentsOfFile: t.box.path(".codex/skills/" + both.alternate + "/SKILL.md"), encoding: .utf8).contains("Newer"))
+        let pack = try #require(SkillPack.indexed(in: t.ops.store.readLock())["another"])
+        try t.ops.execute(t.ops.planPackSettings(pack, reconsider: "keep-me"))
+        let reset = try #require(checker.run(fetch: false, inspectPacks: true).packChecks.first)
+        #expect(reset.added.map(\.name) == ["keep-me"])
+    }
+
+    @Test func keepOnlyRecordsNoFilesAndRejectsStaleNames() throws {
+        let (t, up, checker) = try installed()
+        try t.box.skill(".codex/skills", "mine")
+        try up.write("skills/mine/SKILL.md", "---\nname: mine\ndescription: Test\n---\nNew\n")
+        try up.commit("collision")
+        let check = try #require(checker.run(inspectPacks: true).packChecks.first)
+        let first = try #require(t.ops.previewPackSync(check).conflicts.first)
+        try t.box.skill(".codex/skills", first.alternate)
+        #expect(t.ops.planSyncPack(check, choices: [first: .separate]).steps.isEmpty)
+        let current = try #require(t.ops.previewPackSync(check).conflicts.first)
+        #expect(current.alternate != first.alternate)
+        let plan = t.ops.planSyncPack(check, choices: [current: .keep])
+        try #require(plan.blocker == nil)
+        try t.ops.execute(plan)
+        #expect(t.ops.store.readLock().skills["mine"] == nil)
+        let next = try #require(checker.run(fetch: false, inspectPacks: true).packChecks.first)
+        #expect(!next.needsReview)
+        #expect(t.ops.planSyncPack(check, choices: [current: .keep]).blocker != nil)
+    }
+
+    @Test func conflictWithAnotherManagedSourceRequiresExplicitChoice() throws {
+        let (t, up, checker) = try installed()
+        try t.box.skill("other", "shared")
+        try t.ops.execute(t.ops.planAdd(SkillFinder.find(in: t.box.path("other")), harnesses: [], source: "local:other"))
+        let existing = try #require(t.ops.store.readLock().skills["shared"])
+        let pack = try #require(SkillPack.indexed(in: t.ops.store.readLock())["b"])
+        try t.ops.execute(t.ops.planPackSettings(pack, policy: .automatic))
+        try up.write("skills/shared/SKILL.md", "---\nname: shared\ndescription: Test\n---\nChanged\n")
+        try up.commit("managed conflict")
+        let check = try #require(checker.run(inspectPacks: true).packChecks.first)
+        let automatic = t.ops.previewPackSync(check, automatic: true)
+        try #require(automatic.plan.blocker != nil && automatic.plan.steps.isEmpty)
+        let conflict = try #require(automatic.conflicts.first)
+        #expect(conflict.managed == existing)
+        #expect(!Differ.compare(old: try #require(conflict.paths.first), new: conflict.skill.path).isEmpty)
+        let stale = t.ops.planSyncPack(check, choices: [conflict: .separate])
+        try #require(stale.blocker == nil)
+        try t.box.skill(".codex/skills", conflict.alternate)
+        #expect(throws: (any Error).self) { try t.ops.execute(stale) }
+        #expect(t.ops.store.readLock().skills["shared"] == existing)
+        #expect(t.ops.store.readLock().skills[conflict.alternate] == nil)
+        #expect(!FileManager.default.fileExists(atPath: t.ops.store.skillDir(conflict.alternate).path))
+        #expect(t.ops.pendingPlan() == nil)
+    }
+
     @Test func highRiskChangesStayInReview() throws {
         let (t, up, checker) = try installed()
         let pack = try #require(SkillPack.indexed(in: t.ops.store.readLock())["b"])

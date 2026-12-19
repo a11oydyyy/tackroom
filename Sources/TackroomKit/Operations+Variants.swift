@@ -43,20 +43,29 @@ extension Operations {
         variantPlan(name, harness: harness, source: source, reset: false, original: base ?? store.readLock())
     }
 
-    public func planResetVariant(_ name: String, harness: String, base: Lockfile? = nil) -> Plan {
-        variantPlan(name, harness: harness, source: nil, reset: true, original: base ?? store.readLock())
+    public func planResetVariant(_ name: String, harness: String, base: Lockfile? = nil, reviewing: LockEntry? = nil) -> Plan {
+        let original = base ?? store.readLock()
+        if let reviewing, original.skills[name] != reviewing {
+            return Plan(title: L("改回共用版"), op: .setting(name: name), actor: actor,
+                        preview: [], steps: [], blocker: FoundSkill.changed.localizedDescription)
+        }
+        return variantPlan(name, harness: harness, source: nil, reset: true, original: original)
     }
 
     func variantPlan(_ name: String, harness: String, source: String?, reset: Bool, original: Lockfile,
-                     adaptation: VariantAdaptation? = nil) -> Plan {
+                     adaptation: VariantAdaptation? = nil, independent: Bool = false) -> Plan {
         let agent = globalTargets.first { $0.id == harness }
         let label = agent?.shortName ?? harness
-        let title = reset ? L("將 \(label) 的 \(name) 重設為通用版") : L("為 \(label) 建立 \(name) 適配版")
+        let returning = reset && original.skills[name]?.independentBases?[harness] != nil
+        let title = returning ? L("讓 \(label) 恢復使用 \(name) 共用版") : independent ? L("為 \(label) 建立 \(name) 獨立版") : reset ? L("將 \(label) 的 \(name) 重設為通用版") : L("為 \(label) 建立 \(name) 適配版")
         func blocked(_ why: String) -> Plan {
             Plan(title: title, op: .setting(name: name), actor: actor, preview: [], steps: [], blocker: why)
         }
         guard let agent, agent.writeDir != nil || agent.projectWriteDir != nil else { return blocked(L("這個 agent 目前唯讀。")) }
         guard let old = original.skills[name] else { return blocked(L("「\(name)」尚未納入 Tackroom 管理。")) }
+        if independent && (!old.harnesses.contains(harness) || harness == SharedSkills.id || old.variants?[harness] != nil) {
+            return blocked(L("請先啟用共用版。"))
+        }
         let basePath = store.location(of: name, entry: old)
         guard !isRegularFile(basePath) else { return blocked(L("適配版需要含有 SKILL.md 的資料夾。")) }
         let target = store.variantDir(name, harness: harness).path
@@ -79,13 +88,16 @@ extension Operations {
             if reset {
                 guard let base = try Scanner.removalFingerprint(at: basePath) else { throw FoundSkill.changed }
                 checks.append(.verifyUpdateSource(path: basePath, fingerprint: base))
+                entry.independentBases?[harness] = nil
+                if entry.independentBases?.isEmpty == true { entry.independentBases = nil }
                 entry.variants?[harness] = nil
                 if entry.variants?.isEmpty == true { entry.variants = nil }
                 if before != nil {
-                    preview.append(PreviewLine(kind: .remove, text: L("將適配版移到垃圾桶：\(short(target))")))
+                    preview.append(PreviewLine(kind: .remove, text: returning ? L("將獨立版移到垃圾桶：\(short(target))") : L("將適配版移到垃圾桶：\(short(target))")))
                 }
                 try clearAdaptation(name, harness: harness, entry: &entry, steps: &links, preview: &preview)
             } else {
+                guard old.independentBases?[harness] == nil else { throw FoundSkill.changed }
                 let path = source ?? basePath
                 let verified = try checkedVariant(name, at: path)
                 if !exists { checks.append(.verifyEntry(path: target, link: nil)) }
@@ -93,8 +105,15 @@ extension Operations {
                 var variants = entry.variants ?? [:]
                 variants[harness] = verified.hash
                 entry.variants = variants
+                if independent {
+                    try saveAncestor(path, fingerprint: verified.fingerprint, checks: &checks, writes: &writes)
+                    var bases = entry.independentBases ?? [:]
+                    bases[harness] = verified.fingerprint
+                    entry.independentBases = bases
+                    preview.append(.init(kind: .keep, text: L("共用版更新時，獨立版保持不變。")))
+                }
                 writes.append(.publishUpdate(from: path, to: target, previous: before, reviewed: verified.fingerprint))
-                preview.append(PreviewLine(kind: exists ? .change : .add, text: L("適配版：\(short(target))")))
+                preview.append(PreviewLine(kind: exists ? .change : .add, text: independent ? L("獨立版：\(short(target))") : L("適配版：\(short(target))")))
                 if let source {
                     for change in Differ.compare(old: exists ? target : basePath, new: source) {
                         preview.append(PreviewLine(kind: change.risks.isEmpty ? .change : .warning, text: change.path))
@@ -110,14 +129,31 @@ extension Operations {
             try retargetProjectDeployments(name: name, from: old, to: &entry, steps: &links, preview: &preview)
             var lock = original
             lock.skills[name] = entry
-            if reset, let before { links.append(.trashPath(path: target, fingerprint: before)) }
+            if reset, let before {
+                let id = UUID()
+                var builder = PackImportBuilder(ops: self, id: id, receipt: .init(previous: Lockfile(skills: [name: old])))
+                builder.checks = checks
+                builder.writes = links + [.trashPath(path: target, fingerprint: before)]
+                let rules = store.adaptationFile(name, harness: harness).path
+                let instructions = links.compactMap { step -> String? in
+                    if case .trashPath(let path, let fingerprint) = step, path == rules { return fingerprint }
+                    return nil
+                }.first
+                let reset = VariantResetReceipt(harness: harness, version: before, instructions: instructions)
+                builder.receipt.variantReset = reset
+                try builder.stageReset(reset, name: name, restoring: false)
+                var plan = Plan(title: title, op: .versionChange(name: name, receipt: id), actor: actor,
+                                preview: preview, steps: [], blocker: nil)
+                try builder.finish(&plan, original: original, next: lock)
+                return plan
+            }
             var steps = checks + writes + links
             steps += [.patchLock(base: original, new: lock), .commit(title)]
             return Plan(title: title, op: .setting(name: name), actor: actor, preview: preview, steps: steps, blocker: nil)
         } catch { return blocked(error.localizedDescription) }
     }
 
-    private func retargetVariant(_ name: String, agent: HarnessAdapter, old: LockEntry, new: LockEntry, lock: Lockfile,
+    func retargetVariant(_ name: String, agent: HarnessAdapter, old: LockEntry, new: LockEntry, lock: Lockfile,
                                  checks: inout [Step], links: inout [Step], preview: inout [PreviewLine]) throws {
         let source = store.location(of: name, entry: old, harness: agent.id)
         let target = store.location(of: name, entry: new, harness: agent.id)
@@ -132,7 +168,9 @@ extension Operations {
             if let child = nestedDependent(in: path, adapter: agent, lock: lock) {
                 throw TackroomError.conflict(L("這個入口仍由子 skill「\(child)」使用。"))
             }
-            let readers = readers(of: path).filter { $0.id != agent.id && $0.isPresent }.map(\.name)
+            let separate = new.independentBases?[agent.id] != nil
+            let possible = separate ? distributionReaders(of: path) : readers(of: path)
+            let readers = possible.filter { $0.id != agent.id && (separate || $0.isPresent) }.map(\.name)
             if !readers.isEmpty {
                 preview.append(.init(kind: .warning, text: L("\(readers.joined(separator: L("、"))) 也會讀取此份")))
             }
@@ -162,7 +200,7 @@ extension Operations {
                         preview: inout [PreviewLine]) throws -> [Step] {
         guard let variants = entry.variants else { return [] }
         var steps: [Step] = []
-        for agent in variants.keys.sorted() {
+        for agent in variants.keys.sorted() where entry.independentBases?[agent] == nil {
             let target = store.variantDir(name, harness: agent)
             try ProjectInstallationLocation.checkTarget(target.path, under: store.root.path)
             let current = try checkedVariant(name, at: target.path)
@@ -202,7 +240,7 @@ extension Operations {
             let path = store.variantDir(name, harness: agent).path
             try ProjectInstallationLocation.checkTarget(path, under: store.root.path)
             guard !isSymlink(path), let fingerprint = try Scanner.removalFingerprint(at: path) else { throw FoundSkill.changed }
-            preview.append(.init(kind: .remove, text: L("將適配版移到垃圾桶：\(short(path))")))
+            preview.append(.init(kind: .remove, text: entry.independentBases?[agent] != nil ? L("將獨立版移到垃圾桶：\(short(path))") : L("將適配版移到垃圾桶：\(short(path))")))
             return .trashPath(path: path, fingerprint: fingerprint)
         }
     }

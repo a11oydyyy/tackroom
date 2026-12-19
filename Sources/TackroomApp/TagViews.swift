@@ -53,7 +53,7 @@ struct TagChip: View {
             Text(name).font(.system(size: 11.5))
                 .foregroundStyle(state == .none ? Theme.ink2 : Theme.ink)
             if removable && hovering {
-                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.ink3)
+                Image(systemName: "xmark").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.ink3)
                     .transition(.opacity)
             }
         }
@@ -114,7 +114,7 @@ struct SkillTagChip: View {
             .hint(primary ? (single ? tag : L("主要標籤：清單圖示依此顯示")) : L("設為主要標籤"), focused: focused == .tag, wash: false)
             if showsRemove {
                 Button { model.setTag(tag, on: false, for: [skill]) } label: {
-                    Image(systemName: "xmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.ink2)
+                    Image(systemName: "xmark").font(.system(size: 7.5, weight: .semibold)).foregroundStyle(Theme.ink2)
                         .frame(width: remove, height: remove)
                         .background(Circle().fill(Theme.tint))
                         .padding(.trailing, (height - remove) / 2)
@@ -144,8 +144,10 @@ struct SkillTagRow: View {
     var plain = false
     @State private var picking = false
     @State private var expanded = false
-    /// More than this many tags fold into 「+N」, so the row stays one line.
-    private let shownLimit = 4
+    /// At most this many tags show before the rest fold into 「+N」; on a line
+    /// of particulars, the line's own limit, else four.
+    var limit: Int? = nil
+    private var shownLimit: Int { limit ?? 4 }
 
     var body: some View {
         // Plain, the chips join the surrounding row (a layout takes each one
@@ -160,7 +162,7 @@ struct SkillTagRow: View {
     @ViewBuilder
     private var chips: some View {
         let tags = model.tags(of: name)
-        let folded = !expanded && tags.count > shownLimit + 1
+        let folded = !expanded && tags.count > shownLimit + (limit == nil ? 1 : 0)
         let shown = folded ? Array(tags.prefix(shownLimit)) : tags
         ForEach(Array(shown.enumerated()), id: \.element) { i, tag in
             SkillTagChip(skill: name, tag: tag, primary: i == 0, single: tags.count == 1, plain: plain)
@@ -174,7 +176,7 @@ struct SkillTagRow: View {
                     .background(Capsule().fill(Theme.pillBg))
             }
             .buttonStyle(PressScale())
-            .controlHint(tags.dropFirst(shownLimit).joined(separator: L("、")))
+            .controlHint(tags.dropFirst(shownLimit).joined(separator: L("、")), wash: false)
         } else if tags.count > shownLimit + 1 {
             Button(L("收起")) { withAnimation(Theme.spring) { expanded = false } }
                 .buttonStyle(HoverTint(radius: 8, hPad: 6, height: 24))
@@ -284,10 +286,17 @@ struct BatchPanel: View {
                     .hint(L("⌘ 點選可加選或取消，⇧ 點選可連續選取；也可拖到左側標籤。"))
                     .padding(.top, 10)
                 ReviewPages(items: names, limit: 8) { page in
-                    Text(page.joined(separator: L("、")))
-                        .font(.system(size: 13)).foregroundStyle(Theme.ink2).lineSpacing(4)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if page.contains(where: { $0.count >= 28 }) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(page, id: \.self) { SkillNameLabel(name: $0) }
+                        }
+                        .environment(\.skillDifferences, SkillNameDifference.find(in: names))
+                    } else {
+                        Text(page.joined(separator: L("、"))).lineSpacing(4)
+                    }
                 }
+                .font(.system(size: 13)).foregroundStyle(Theme.ink2)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 8)
 
                 sectionLabel(L("標籤"), hint: L("點選以加上或移除"))

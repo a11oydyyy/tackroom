@@ -15,7 +15,18 @@ final class Picks: ObservableObject {
         var doc: String?
     }
 
-    @Changing var now = Now()
+    /// 快速連選時，先讓清單回應。略過的列不啟動文件、健檢與版本比較。
+    private var lastPick: ContinuousClock.Instant?
+    private(set) var detailDelay: Duration = .milliseconds(8)
+    @Changing var now = Now() {
+        didSet {
+            guard now.skill != oldValue.skill else { return }
+            let instant = ContinuousClock.now
+            let rapid = lastPick.map { instant - $0 < .milliseconds(75) } ?? false
+            detailDelay = .milliseconds(rapid ? 36 : 8)
+            lastPick = now.skill == nil ? nil : instant
+        }
+    }
 }
 
 extension AppModel {
@@ -44,6 +55,19 @@ extension AppModel {
 
     /// Only this skill, as a plain click on its row leaves it; announced once.
     func pickOnly(_ name: String?) { picks.now = Picks.Now(skill: name) }
+
+    /// 搜尋、篩選或收起技能包後，批次操作和下一次 ⇧ 點選都只依照仍在清單中的列。
+    func retainVisibleSelection(in order: [String]) {
+        guard isMultiSelecting else { return }
+        let remaining = order.filter(selectedSkills.contains)
+        guard remaining.count > 1 else {
+            pickOnly(remaining.first ?? order.first)
+            return
+        }
+        let names = Set(remaining)
+        let anchor = selectedSkill.flatMap { names.contains($0) ? $0 : nil } ?? remaining.first
+        picks.now = Picks.Now(skill: anchor, skills: names)
+    }
 
     /// Changes several parts and announces them once.
     private func pick(_ change: (inout Picks.Now) -> Void) {

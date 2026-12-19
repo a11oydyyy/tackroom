@@ -2,6 +2,12 @@ import Foundation
 import SwiftUI
 import TackroomKit
 
+private struct ProposalDecision: Sendable, WorkOutcome {
+    let current: [Proposal]
+    let error: String?
+    var workFailed: Bool { error != nil }
+}
+
 extension AppModel {
     // MARK: Agent proposals (M4)
 
@@ -15,7 +21,7 @@ extension AppModel {
         }
         let ops = operations
         let projects = self.projects
-        let plan = await tracked(L("正在準備請求預覽…")) {
+        let plan = await tracked(L("正在準備請求預覽…"), at: WorkPlace.proposalPreview) {
             let groups: [SkillGroup]
             if case .adopt = proposal.kind { groups = Overview.groups(from: Inventory.scan(adapters: ops.adapters)) }
             else { groups = [] }
@@ -66,36 +72,39 @@ extension AppModel {
     }
 
     func approve(_ proposal: Proposal, plan: Plan) {
-        run(plan, approving: proposal) { _ in self.proposals = self.proposalQueue.all() }
+        run(plan, approving: proposal, at: progress.takePressed()) { _ in withAnimation(Theme.settle) { self.proposals = self.proposalQueue.all() } }
     }
 
     func reject(_ proposal: Proposal) {
-        Task { await decide(proposal, .rejected, note: L("使用者拒絕")) }
+        guard !directWriteBlocked else { return }
+        let place = progress.takePressed()
+        Task { await decide(proposal, .rejected, note: L("使用者拒絕"), at: place) }
     }
 
-    private func decide(_ proposal: Proposal, _ status: Proposal.Status, note: String) async {
+    private func decide(_ proposal: Proposal, _ status: Proposal.Status, note: String, at place: String? = nil) async {
         let queue = proposalQueue
-        let (current, error) = await tracked(L("正在儲存請求…"), writing: true) {
+        let decision = await tracked(L("正在儲存請求…"), writing: true, at: place) {
             do {
                 try queue.decide(proposal.id, status, note: note)
-                return (queue.all(), nil as String?)
+                return ProposalDecision(current: queue.all(), error: nil)
             } catch {
                 let all = queue.all()
                 let pending = all.contains { $0.id == proposal.id && $0.status == .pending }
-                return (all, pending ? error.localizedDescription : nil)
+                return ProposalDecision(current: all, error: pending ? error.localizedDescription : nil)
             }
         }.value
-        if let error { errorMessage = error }
-        proposals = current
+        if let error = decision.error { reportFailure(error, on: .page(.proposals), title: L("無法完成")) }
+        else { resolveFailure(on: .page(.proposals)) }
+        withAnimation(Theme.settle) { proposals = decision.current }
     }
 
-    func approveBatch(_ requests: [Proposal], selected: [String: Plan]) async {
-        guard !selected.isEmpty, beginWrite(Array(selected.values)) else { return }
+    func approveBatch(_ requests: [Proposal], selected: [String: Plan], at place: String? = nil) async {
+        guard !selected.isEmpty, !directWriteBlocked, beginWrite(Array(selected.values)) else { return }
         let interaction = interactionStamp
         let queue = proposalQueue
         let ops = operations
-        let batchProgress = progress.begin(L("正在處理請求…"), priority: .write)
-        let (current, error) = await Task.detached {
+        let batchProgress = progress.begin(L("正在處理請求…"), priority: .write, at: place, section: .proposals)
+        let decision = await detachedInHomeAsync {
             do {
                 try await queue.approveBatch(requests, selected: selected, operations: ops) { item in
                     var plan = await self.preparePlan(for: item)
@@ -104,42 +113,44 @@ extension AppModel {
                     }
                     return plan
                 }
-                return (queue.all(), nil as String?)
-            } catch { return (queue.all(), error.localizedDescription) }
+                return ProposalDecision(current: queue.all(), error: nil)
+            } catch { return ProposalDecision(current: queue.all(), error: error.localizedDescription) }
         }.value
-        progress.finish(batchProgress)
-        proposals = current
+        progress.finish(batchProgress, succeeded: !decision.workFailed)
+        withAnimation(Theme.settle) { proposals = decision.current }
         isWriting = false
-        let approved = Set(current.filter { $0.status == .approved }.map(\.id))
+        let approved = Set(decision.current.filter { $0.status == .approved }.map(\.id))
         await refreshAfterInstalling(requests.compactMap { approved.contains($0.id) ? selected[$0.id] : nil }, interaction: interaction)
-        if let error { errorMessage = error }
-        else { showToast(L("已同意所選請求")) }
+        if let error = decision.error { reportFailure(error, on: .page(.proposals), title: L("無法完成")) }
+        else { resolveFailure(on: .page(.proposals)); showToast(L("已同意所選請求"), on: .page(.proposals)) }
     }
 
     func rejectBatch(_ requests: [Proposal]) {
-        guard !isWriting else { return }
+        guard !directWriteBlocked else { return }
         isWriting = true
-        let queue = proposalQueue
+        let queue = proposalQueue, place = progress.takePressed()
         Task {
-            let (current, error) = await tracked(L("正在處理請求…"), writing: true) {
+            let decision = await tracked(L("正在處理請求…"), writing: true, at: place) {
                 do {
                     try queue.rejectBatch(requests)
-                    return (queue.all(), nil as String?)
-                } catch { return (queue.all(), error.localizedDescription) }
+                    return ProposalDecision(current: queue.all(), error: nil)
+                } catch { return ProposalDecision(current: queue.all(), error: error.localizedDescription) }
             }.value
-            proposals = current
+            withAnimation(Theme.settle) { proposals = decision.current }
             isWriting = false
-            if let error { errorMessage = error }
+            if let error = decision.error { reportFailure(error, on: .page(.proposals), title: L("無法完成")) }
+            else { resolveFailure(on: .page(.proposals)) }
         }
     }
 
-    func proposeUndoBatch(_ batch: String) {
-        guard !isWriting else { return }
+    @discardableResult
+    func proposeUndoBatch(_ batch: String) -> Task<Void, Never>? {
+        guard let request = claimPreview() else { return nil }
         let ops = operations
-        let previous = proposal
-        Task {
+        let stamp = skillActionStamp
+        return Task {
             let result = await tracked(L("正在準備變更預覽…")) { Result { try ops.prepareUndoBatch(batch) } }.value
-            guard !isWriting, proposal == previous else { return }
+            guard finishPreview(request), skillActionStamp == stamp else { return }
             switch result {
             case .success(let review):
                 proposal = review.confirmation
@@ -153,17 +164,39 @@ extension AppModel {
     func confirmProposal(_ plan: Plan) {
         guard proposal == plan else { return }
         if let review = deleteReview, review.confirmation == plan { runDelete(review); return }
-        guard let review = undoBatchReview, review.confirmation == plan else { run(plan); return }
+        guard let review = undoBatchReview, review.confirmation == plan else { run(plan, confirmingCard: true); return }
+        let place = progress.takePressed()
+        let page = resultPage
         guard beginWrite([plan]) else { return }
         let ops = operations
         Task {
-            let error = await tracked(plan.title, writing: true) {
-                do { try ops.undoBatch(review); return nil as String? }
-                catch { return error.localizedDescription }
+            let result = await tracked(plan.title, writing: true, at: place) {
+                Result { try ops.undoBatch(review) }
             }.value
             isWriting = false
+            animateNextScan = !result.workFailed
+            switch result {
+            case .failure(let error): reportFailure(error.localizedDescription, on: .page(page), title: plan.title)
+            case .success:
+                resolveFailure(on: .page(page))
+                showToast(L("已復原"), on: .page(page))
+            }
             await refresh()
-            if let error { errorMessage = error } else { showToast(L("已恢復")) }
+        }
+    }
+
+    /// 只接續使用者剛按下的那一筆更新。切頁、換列或重新掃描後不沿用舊計畫。
+    @discardableResult
+    func prepareUpdateWrite(_ candidate: UpdateCandidate, title: String,
+                            make: @escaping @Sendable (Operations) -> Plan) -> Task<Void, Never>? {
+        guard selection == .updates, currentUpdate == candidate, previewID == nil,
+              let request = claimPreview() else { return nil }
+        let ops = operations, place = WorkPlace.updateApply(candidate.id)
+        return Task {
+            guard previewID == request else { return }
+            let plan = await tracked(title, at: place) { make(ops).made(with: ops) }.value
+            guard finishPreview(request), selection == .updates, currentUpdate == candidate else { return }
+            run(plan, at: place)
         }
     }
 
@@ -197,9 +230,9 @@ extension AppModel {
         let request = ProposalUpdateReview(name: name, version: version)
         updateRequest = request
         selection = .updates
-        let checker = UpdateChecker(store: operations.store)
-        let review = progress.begin(L("正在讀取更新內容…"))
-        let state = await request.load(from: updates) { checker.run(fetch: false) }
+        let checker = UpdateChecker(store: operations.store, home: home, adapters: adapters)
+        let review = progress.begin(L("正在讀取更新內容…"), section: .updates)
+        let state = await request.load(from: updates, home: home) { checker.run(fetch: false) }
         progress.finish(review)
         guard updateRequest?.id == request.id else { return }
         if case .found(let candidate) = state, riskCounts[candidate.id] == nil {
@@ -214,6 +247,7 @@ extension AppModel {
     /// `pinned` keeps the choice when it leaves the list (an update opened
     /// from 全部更新). Otherwise the next pending update takes its place.
     func selectUpdate(_ candidate: UpdateCandidate, pinned: Bool = false) {
+        if currentUpdate != candidate { previewID = nil }
         recordInteraction()
         if case .found(let requested)? = updateRequest?.state, requested.id == candidate.id { return }
         updateRequest = nil
@@ -231,29 +265,39 @@ extension AppModel {
         }
     }
 
-    func resumeInterrupted() {
+    @discardableResult
+    func resumeInterrupted() -> Task<Void, Never>? {
+        guard !isWriting, let plan = interrupted else { return nil }
         let interaction = interactionStamp
-        let plan = interrupted
+        isWriting = true
+        proposal = nil
+        updateBatch = nil
+        packPreviewID = nil
+        packConflictReview = nil
         interrupted = nil
         let ops = operations
-        Task {
+        return Task {
             let result: Result<Void, Error> = await tracked(L("正在繼續未完成的操作…"), writing: true) {
                 do { try ops.resumePending(); return .success(()) } catch { return .failure(error) }
             }.value
+            isWriting = false
             switch result {
-            case .success: await refreshAfterInstalling([plan].compactMap { $0 }, interaction: interaction)
-            case .failure(let error): errorMessage = error.localizedDescription; await refresh()
+            case .success: await refreshAfterInstalling([plan], interaction: interaction)
+            case .failure(let error):
+                interrupted = plan
+                errorMessage = error.localizedDescription
+                await refresh()
             }
         }
     }
 
     func discardInterrupted(archiveOnly: Bool = false) {
+        guard !isWriting, interrupted != nil else { return }
         do {
             try operations.discardPending(archiveOnly: archiveOnly).get()
-            progress.saved()
             let wasProjectUpdate = if case .projectUpdate = interrupted?.op { true } else { false }
             let wasMCP = interrupted?.mcpFiles != nil
-            interrupted = nil
+            withAnimation(Theme.ease) { interrupted = nil }
             if wasProjectUpdate { checkUpdates(fetch: false) }
             if wasMCP { Task { await refresh() } }
         } catch {
@@ -267,6 +311,9 @@ extension AppModel {
     /// Look and dragging out use too, so what you read is what you share.
     func shownCopy(of group: SkillGroup) -> SkillCopy? {
         if let installed = spotlightInstallations[group.name], installed.matches(group) { return installed.copy }
+        if let owner = group.projectOwner, let placement = group.placements.first(where: {
+            $0.projectID == owner.project.id && owner.entry.harnesses.contains($0.harnessID) && $0.scope == .project
+        }) { return placement.copy }
         return group.placements.first(where: { $0.scope == .project && $0.state.isActive })?.copy
             ?? group.placements.first(where: { $0.state.isActive })?.copy ?? group.distinctCopies.first
     }
@@ -352,11 +399,13 @@ struct ProposalUpdateReview: Sendable {
     let version: String
     var state: State = .checking
 
-    func load(from updates: [UpdateCandidate], check: @escaping @Sendable () -> UpdateCheckResult) async -> State {
+    func load(from updates: [UpdateCandidate], home: URL = Paths.home, check: @escaping @Sendable () -> UpdateCheckResult) async -> State {
         if let candidate = updates.first(where: { $0.project == nil && $0.name == name && $0.newHash == version }) {
             return .found(candidate)
         }
-        return resolve(await Task.detached(priority: .utility) { check() }.value)
+        return resolve(await Task.detached(priority: .utility) {
+            Paths.$scopedHome.withValue(home, operation: check)
+        }.value)
     }
 
     func resolve(_ result: UpdateCheckResult) -> State {

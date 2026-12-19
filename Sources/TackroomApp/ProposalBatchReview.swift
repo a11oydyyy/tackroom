@@ -32,6 +32,7 @@ struct ProposalBatchReview: View {
                         ProposalReasonCard(reason: first.reason)
                         if pending && plans.count < items.count {
                             ProgressLine(title: L("正在準備請求預覽…"), completed: plans.count, total: items.count)
+                                .hostsWork(model.progress, WorkPlace.proposalPreview)
                         }
                         VStack(alignment: .leading, spacing: 8) {
                             ReviewPages(items: items, limit: 5) { page in
@@ -45,15 +46,17 @@ struct ProposalBatchReview: View {
                 if pending {
                     ActionDock {
                         PillButton(title: L("全部不同意")) { model.rejectBatch(items) }
-                            .disabled(model.isWriting || items.contains { $0.approvalToken != nil })
+                            .disabled(items.contains { $0.approvalToken != nil })
+                            .waitsWhile(model.directWriteBlocked) { model.waitReason }
                         PillButton(title: L("同意所選（\(checked.count)）"), primary: true) {
-                            let selected = selection.selectedPlans(plans)
+                            let selected = selection.selectedPlans(plans), place = model.progress.takePressed()
                             Task {
-                                await model.approveBatch(items, selected: selected)
+                                await model.approveBatch(items, selected: selected, at: place)
                                 previewAttempt += 1
                             }
                         }
-                        .disabled(model.isWriting || preparedFor != reviewAttempt || checked.isEmpty || checked.contains { plans[$0.id] == nil }
+                        .waitsWhile(model.directWriteBlocked) { model.waitReason }
+                        .disabled(preparedFor != reviewAttempt || checked.isEmpty || checked.contains { plans[$0.id] == nil }
                                   || items.contains { $0.approvalToken != nil })
                     }
                 }
@@ -109,9 +112,8 @@ struct ProposalBatchReview: View {
                 }
                 Spacer(minLength: 8)
                 if pending {
-                    if plan == nil {
-                        ProgressView().controlSize(.small)
-                    } else if plan?.blocker == nil || isUpdate {
+                    // A row still being prepared shows nothing: the line above counts it.
+                    if plan != nil && (plan?.blocker == nil || isUpdate) {
                         Button {
                             if isExpanded { expanded.remove(item.id) } else { expanded.insert(item.id) }
                         } label: {
@@ -137,7 +139,7 @@ struct ProposalBatchReview: View {
                     .font(.system(size: 12)).foregroundStyle(Theme.amber)
                 if plan?.retryableBlocker == true {
                     PillButton(title: L("重新檢查")) { previewAttempt += 1 }
-                        .disabled(model.isWriting)
+                        .waitsWhile(model.directWriteBlocked) { model.waitReason }
                 }
             }
             if pending && isExpanded, let plan {

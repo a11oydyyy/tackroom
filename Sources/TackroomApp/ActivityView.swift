@@ -48,7 +48,8 @@ struct ActivityView: View {
         let periods = Dictionary(grouping: groups) { Self.period(of: $0.date) }
         HStack(spacing: 0) {
             ListColumn(strong: L("紀錄"),
-                       rest: all.isEmpty ? L("尚無紀錄。") : query.isEmpty && skill == nil ? L("\(all.count) 筆紀錄。") : L("\(items.count) 筆符合。"),
+                       rest: items.isEmpty ? "" : query.isEmpty && skill == nil ? L("\(all.count) 筆紀錄。") : L("\(items.count) 筆符合。"),
+                       page: .activity,
                        accessory: all.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 10) {
                            SearchField(text: Binding(get: { model.activitySearch }, set: {
                                model.recordInteraction()
@@ -69,7 +70,7 @@ struct ActivityView: View {
                                    .background(Capsule().fill(Theme.soft))
                                }
                                .buttonStyle(.plain)
-                               .controlHint(L("顯示全部紀錄"))
+                               .controlHint(L("顯示全部紀錄"), wash: false)
                            }
                        })) {
                 ForEach(periods.keys.sorted(by: >), id: \.self) { start in
@@ -87,16 +88,20 @@ struct ActivityView: View {
                         }
                     }
                 }
-                if items.isEmpty && !all.isEmpty {
-                    VStack(spacing: 10) {
-                        Text(query.isEmpty ? L("沒有符合的紀錄") : L("找不到符合「\(query)」的紀錄")).font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                        PillButton(title: L("顯示全部")) { model.activitySearch = ""; model.activitySkill = nil }
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 40)
-                }
             } footer: { EmptyView() }
             DetailPane {
-                if let current { ActivityDetail(item: current).id(current.id) } else { EmptyDetail(title: L("尚無紀錄"), hint: L("之後的每次變更都會記錄在此，並可恢復。")) }
+                if let current {
+                    ActivityDetail(item: current).id(current.id)
+                } else if all.isEmpty {
+                    EmptyDetail(title: L("尚無紀錄"))
+                } else {
+                    EmptyDetail(title: query.isEmpty ? L("沒有符合的紀錄") : L("找不到符合「\(query)」的紀錄"),
+                                action: (L("顯示全部"), {
+                                    model.recordInteraction()
+                                    model.activitySearch = ""
+                                    model.activitySkill = nil
+                                }))
+                }
             }
         }
     }
@@ -119,9 +124,9 @@ struct ActivityView: View {
                 .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.ink2)
             Spacer(minLength: 4)
             if canUndo {
-                PillButton(title: L("全部恢復")) { model.proposeUndoBatch(batch) }
-                    .controlHint(L("恢復前會先顯示各項變更和警告。"), wash: false)
-                    .disabled(model.isWriting)
+                PillButton(title: L("全部復原")) { model.proposeUndoBatch(batch) }
+                    .controlHint(L("復原前會先顯示各項變更和警告。"), wash: false)
+                    .waitsWhile(model.directWriteBlocked) { model.waitReason }
             }
         }
         .padding(.horizontal, 10)
@@ -182,13 +187,13 @@ struct ActivityView: View {
                     Text(e.date.formatted(date: .omitted, time: .shortened)).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink3)
                 }
                 .frame(height: 19)
-                Text(who.name + (e.undone ? L(" · 已恢復") : e.canUndo ? L(" · 可以恢復") : ""))
+                SwapText(who.name + (e.undone ? L(" · 已復原") : e.canUndo ? L(" · 可以復原") : ""))
                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(who.color).frame(height: 16).padding(.top, 2)
             }
             .opacity(e.undone ? 0.6 : 1)
             .onTapGesture {
                 model.recordInteraction()
-                withAnimation(Theme.spring) { selected = item.id }
+                withAnimation(Theme.selection) { selected = item.id }
             }
         case .external(let x):
             TileRow(icon: "M8 2 14.5 13.5h-13zM8 6.5v3M8 11.5v.2", color: Theme.amber, isSelected: isSelected, namespace: ns) {
@@ -202,7 +207,7 @@ struct ActivityView: View {
             }
             .onTapGesture {
                 model.recordInteraction()
-                withAnimation(Theme.spring) { selected = item.id }
+                withAnimation(Theme.selection) { selected = item.id }
             }
         }
     }
@@ -221,7 +226,7 @@ struct ActivityView: View {
         if actor == "gui" { return (L("你"), Theme.brand) }
         if actor.hasPrefix("cli:") {
             let id = String(actor.dropFirst(4))
-            if let a = model.adapter(id) { return (a.name, Color(hex: AgentLogo.color(a))) }
+            if let a = model.adapter(id) { return (a.name, AgentLogo.color(a)) }
             return (id, Theme.ink2)
         }
         return (L("來源未知"), Theme.amber)
@@ -245,7 +250,7 @@ struct ActivityDetail: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .hint(e.displayTitle == e.title ? nil : e.title)
                         if e.undone || !e.canUndo {
-                            Text(e.undone ? L("此紀錄已恢復。") : L("此紀錄無法恢復。"))
+                            SwapText(e.undone ? L("此紀錄已復原。") : L("此紀錄無法復原。"))
                                 .font(.system(size: 13.5)).foregroundStyle(Theme.ink2)
                         }
                         Text(L("紀錄編號 ") + String(e.id.prefix(7))).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink3)
@@ -253,7 +258,7 @@ struct ActivityDetail: View {
                     case .external(let x):
                         Text(L("來源未知 · ") + x.date.formatted(date: .long, time: .shortened)).font(.system(size: 12)).foregroundStyle(Theme.amber)
                         Text(L("\(x.name) 在 Tackroom 外部被修改")).font(Typeface.name()).tracking(-0.45)
-                            .hint(L("可在該 skill 頁面恢復，或保留目前內容。"))
+                            .hint(L("可在該 skill 頁面復原，或保留目前內容。"))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -264,18 +269,18 @@ struct ActivityDetail: View {
             switch item {
             case .commit(let e) where e.canUndo:
                 ActionDock {
-                    PillButton(title: L("恢復…"), primary: true) { model.propose { $0.planUndo(e) } }
-                        .controlHint(L("恢復前會先列出受影響的檔案，確認後才執行。"), wash: false)
+                    PillButton(title: L("復原…"), primary: true) { model.propose { $0.planUndo(e) } }
+                        .controlHint(L("復原前會先列出受影響的檔案，確認後才執行。"), wash: false)
                 }
             case .external(let x):
                 ActionDock {
-                    PillButton(title: L("查看 skill")) { model.selection = .overview; model.selectedSkill = x.name }
+                    PillButton(title: L("查看 skill")) { model.open(skill: x.name) }
                 }
             default:
                 EmptyView()
             }
         }
-        .onAppear { withAnimation(Theme.ease) { appeared = true } }
+        .onAppear { withAnimation(Theme.arrival) { appeared = true } }
     }
 
     private func who(_ actor: String) -> String {

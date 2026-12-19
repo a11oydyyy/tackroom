@@ -74,9 +74,9 @@ extension AppModel {
                        managed: group.plugin == nil ? packs[group.name] : nil, plugin: group.plugin)
     }
 
-    func selectedPack(in page: SidebarItem) -> PackRow? {
+    func selectedPack(in page: SidebarItem, from visible: [SkillGroup]? = nil) -> PackRow? {
         guard let id = selectedPackID, listFilter == .all else { return nil }
-        return packRow(id: id, members: visibleGroups(in: page).filter { packID(for: $0) == id })
+        return packRow(id: id, members: (visible ?? visibleGroups(in: page)).filter { packID(for: $0) == id })
     }
 
     func bindUpstream(_ pack: SkillPack) {
@@ -90,9 +90,9 @@ extension AppModel {
             propose { $0.planPackSettings(pack, alias: title) }
         } else if let plugin = row.plugin {
             do {
-                try pluginAliases.set(title, for: plugin.id)
-                progress.saved()
-            } catch { errorMessage = error.localizedDescription }
+                // The title swapping in place confirms it.
+                try withAnimation(Theme.ease) { try pluginAliases.set(title, for: plugin.id) }
+            } catch { fail(error.localizedDescription) }
         } else {
             let groups = row.members
             propose { $0.planLocalPack(groups, alias: title) }
@@ -247,6 +247,7 @@ extension Motion {
 /// A click shows the pack; the arrow (or a click on the pack already shown)
 /// opens and closes it.
 struct PackHeader: View {
+    @Environment(\.compactSkillList) private var compact
     @EnvironmentObject private var model: AppModel
     let row: PackRow
     let page: SidebarItem
@@ -287,7 +288,7 @@ struct PackHeader: View {
                         HStack(spacing: 10) {
                             attention
                             // A narrow list keeps the room for the name.
-                            if model.listColumnWidth >= 350 { agents }
+                            if !compact { agents }
                         }
                         .padding(.trailing, 2)
                         .transition(.opacity)
@@ -458,7 +459,9 @@ struct PackDetail: View {
 
     private var heading: some View {
         HStack(spacing: 13) {
-            Image(systemName: row.icon).font(.system(size: 24))
+            WorkLabel(.place(model.progress, WorkPlace.pack(row.managed?.id ?? row.id))) {
+                Image(systemName: row.icon).font(.system(size: 24))
+            }
                 .foregroundStyle(Theme.ink2).frame(width: 48, height: 48)
                 .background(Theme.soft, in: RoundedRectangle(cornerRadius: 13))
             VStack(alignment: .leading, spacing: 4) {
@@ -469,7 +472,7 @@ struct PackDetail: View {
             if row.plugin != nil || row.managed != nil {
                 Button { editing = true } label: { Image(systemName: "pencil").frame(width: 28, height: 28) }
                     .buttonStyle(.plain).controlHint(row.editLabel).accessibilityLabel(row.editLabel)
-                    .disabled(model.isWriting)
+                    .waitsWhile(model.isWriting) { model.waitReason }
             }
         }
     }
@@ -499,15 +502,22 @@ struct PackDetail: View {
                             model.propose { $0.planPackSettings(pack, policy: policy) }
                         }
                         Spacer()
-                        Button(L("檢查整包更新")) { model.reviewPack(pack) }
+                        PillButton(title: L("檢查整包更新")) { model.reviewPack(pack) }
                             .disabled(pack.settings.policy == .pinned || model.isCheckingUpdates)
                     }.padding(.top, 12)
+                    if let skipped = pack.settings.skippedMembers, !skipped.isEmpty {
+                        Menu(L("重新檢查已略過的成員")) {
+                            ForEach(skipped.keys.sorted(), id: \.self) { name in
+                                Button(name) { model.propose { $0.planPackSettings(pack, reconsider: name) } }
+                            }
+                        }.fixedSize().padding(.top, 8)
+                    }
                     Group {
                         if let name = pack.members.first,
                            let page = model.lock.skills[name]?.gitHubPage(folder: pack.settings.sourceFolder) {
                             Link(destination: page) {
                                 Label(page.absoluteString, systemImage: "arrow.up.right.square")
-                            }.help(page.absoluteString)
+                            }.controlHint(page.absoluteString, wash: false)
                         } else {
                             Text(remote).foregroundStyle(Theme.ink2).textSelection(.enabled)
                         }

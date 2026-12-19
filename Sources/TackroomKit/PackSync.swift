@@ -12,8 +12,7 @@ public struct PackCheck: Sendable, Identifiable {
     let entries: [String: LockEntry]
     let commit: String
 
-    init(pack: SkillPack, lock: Lockfile, commit: String, found: [FoundSkill], result: UpdateCheckResult,
-         memberParent: URL = FileManager.default.temporaryDirectory) throws {
+    init(pack: SkillPack, lock: Lockfile, commit: String, found: [FoundSkill], result: UpdateCheckResult) throws {
         guard let first = pack.members.first, let template = lock.skills[first] else { throw FoundSkill.changed }
         let review = InstallReview(found, source: template.source, ref: template.ref,
                                    sourceFolder: pack.settings.sourceFolder, lock: lock)
@@ -36,7 +35,10 @@ public struct PackCheck: Sendable, Identifiable {
         self.commit = commit
         let members = Set(pack.members)
         entries = lock.skills.filter { members.contains($0.key) }
-        added = try resolved.filter { !$0.reuse }.map { try $0.prepared(in: memberParent) }
+        // 比較原始內容。另名副本只在使用者選定名稱後才產生。
+        added = resolved.filter { row in
+            !row.reuse && pack.settings.skippedMembers?[row.skill.name] != (row.skill.pathInSource ?? "")
+        }.map(\.skill)
         var missing: [String] = [], inactive: [String] = [], restored: [String] = []
         for name in pack.members {
             guard let entry = lock.skills[name], !entry.pinned else { throw FoundSkill.changed }
@@ -74,21 +76,41 @@ public struct PackCheck: Sendable, Identifiable {
     public var needsReview: Bool {
         hasMembershipChanges || !updates.isEmpty
     }
+
+    /// 成員名單相同時，略過設定或任一成員的版本仍可能已改變。
+    public func matches(_ lock: Lockfile, packs: [String: SkillPack]) -> Bool {
+        guard let first = pack.members.first, packs[first] == pack else { return false }
+        return entries.allSatisfy { lock.skills[$0.key] == $0.value }
+    }
+
+    public func wasReviewed(in plan: Plan) -> Bool {
+        plan.packAuthorization == entries
+    }
 }
 
 extension Operations {
-    public func planSyncPack(_ check: PackCheck, automatic: Bool = false, now: Date = Date()) -> Plan {
+    public func planSyncPack(_ check: PackCheck, automatic: Bool = false, now: Date = Date(),
+                             choices: [PackNameConflict: PackMemberChoice] = [:]) -> Plan {
+        previewPackSync(check, automatic: automatic, now: now, choices: choices).plan
+    }
+
+    /// 同一次掃描決定要請使用者選擇，或交付完整的確認預覽。
+    public func previewPackSync(_ check: PackCheck, automatic: Bool = false, now: Date = Date(),
+                                choices: [PackNameConflict: PackMemberChoice] = [:])
+        -> (plan: Plan, conflicts: [PackNameConflict]) {
         let title = L("同步技能包 \(check.pack.title)")
         var plan = Plan(title: title, op: .setting(name: check.pack.title), actor: actor, preview: [], steps: [], blocker: nil)
         plan.batch = UUID().uuidString
         let original = store.readLock()
         let checker = UpdateChecker(store: store, home: home, adapters: adapters)
         do {
-            guard let member = check.pack.members.first, SkillPack.indexed(in: original)[member] == check.pack,
-                  check.entries.allSatisfy({ original.skills[$0.key] == $0.value }) else { throw FoundSkill.changed }
+            guard check.matches(original, packs: SkillPack.indexed(in: original)) else { throw FoundSkill.changed }
             plan.packAuthorization = check.entries
+            guard !automatic || choices.isEmpty else { throw FoundSkill.changed }
+            var skipped: [String: String] = [:]
             let expiryOnly = automatic && check.pack.settings.policy != .automatic
             if !expiryOnly {
+                let additions = try resolveAdditions(check, lock: original, choices: choices, skipped: &skipped, plan: &plan)
                 if automatic && check.updates.contains(where: { $0.authorRisks.contains { $0.severity == .high } }) {
                     throw TackroomError.conflict(L("更新含高風險變更，請手動檢視。"))
                 }
@@ -106,7 +128,7 @@ extension Operations {
                     plan.preview += updatePlan.preview
                     plan.steps += updatePlan.recordedSteps
                 }
-                try appendNewMembers(check, to: &plan)
+                try appendNewMembers(additions, check: check, to: &plan)
                 for name in check.removed {
                     try retireMember(name, check: check, original: original, now: now, plan: &plan)
                 }
@@ -125,6 +147,9 @@ extension Operations {
             for name in check.expired(at: now) {
                 try expireMember(name, lock: original, plan: &plan)
             }
+            if !skipped.isEmpty {
+                try rememberSkipped(skipped, pack: check.pack, original: original, plan: &plan)
+            }
             // Recheck the exact bytes to publish, including generated variants.
             for case .publishUpdate(let source, let target, let before, _) in plan.steps {
                 let files = before == nil ? try Differ.installChanges(at: source) : Differ.compare(old: target, new: source)
@@ -140,46 +165,52 @@ extension Operations {
                 }
             }
             if plan.steps.isEmpty { plan.blocker = L("技能包已是最新版本。") }
+        } catch let pending as PendingPackChoices {
+            plan.blocker = L("已有同名副本，請先檢視 \(pending.name)。")
+            plan.steps = []
+            return (plan, pending.conflicts)
         } catch {
             plan.blocker = error.localizedDescription
             plan.steps = []
         }
-        return plan
+        return (plan, [])
     }
 
-    private func appendNewMembers(_ check: PackCheck, to plan: inout Plan) throws {
-        guard !check.added.isEmpty, let template = check.entries.values.first else { return }
+    private func appendNewMembers(_ additions: [FoundSkill], check: PackCheck, to plan: inout Plan) throws {
+        guard !additions.isEmpty, let template = check.entries.values.first else { return }
         let harnesses = Set(check.entries.values.flatMap(\.harnesses)).sorted()
         let deployments = check.entries.sorted { $0.key < $1.key }.flatMap { name, entry in
             (entry.projectDeployments ?? []).map { (name, $0) }
         }
         let projects = projectList.load()
-        let inputs = Dictionary(uniqueKeysWithValues: check.added.map { ($0.name, $0.path) })
-        let inventory = Inventory.scan(adapters: adapters).flatMap(\.placements)
-        var known = Set<String>()
-        for skill in check.added {
-            try skill.validateReview()
-            let conflicts = inventory.contains { placement in
-                placement.copy.name == skill.name || (placement.plugin != nil && placement.harnessID != DefaultAdapters.claudeCode.id && placement.declaredName == skill.name)
-            }
-            guard !conflicts, known.insert(Self.clashKey(store.skillDir(skill.name).path)).inserted else {
-                throw TackroomError.conflict(L("已有同名副本，請先檢視 \(skill.name)。"))
-            }
-        }
-        let addition = planAdd(check.added, harnesses: harnesses, source: template.source, ref: template.ref,
+        let addition = planAdd(additions, harnesses: harnesses, source: template.source, ref: template.ref,
                                commit: check.commit, pack: check.pack.settings)
         guard let next = addition.resultingLock, addition.blocker == nil else {
             throw TackroomError.conflict(addition.blocker ?? FoundSkill.changed.localizedDescription)
         }
         var projected = next
-        plan.preview += addition.preview
+        let inputs = Dictionary(uniqueKeysWithValues: additions.map { ($0.name, $0.path) })
+        var members = additions.makeIterator()
+        for line in addition.preview {
+            if line.installDetail == .skill, let member = members.next(), let original = member.upstreamName {
+                plan.preview.append(.init(kind: .add, text: L("保留 \(original)，另裝為 \(member.name)")))
+            } else {
+                plan.preview.append(line)
+            }
+        }
+        // 預覽後其他程式可能已佔用新名稱。先核對全部目的地，再開始寫入任何成員。
+        var vacancies: [Step] = []
         for step in addition.recordedSteps {
             if case .copyDir(let from, let to) = step {
                 guard let fingerprint = addition.installFingerprints?[to] else { throw FoundSkill.changed }
-                plan.steps += [.verifyEntry(path: to, link: nil),
-                               .publishUpdate(from: from, to: to, previous: nil, reviewed: fingerprint)]
-            } else { plan.steps.append(step) }
+                vacancies.append(.verifyEntry(path: to, link: nil))
+                plan.steps.append(.publishUpdate(from: from, to: to, previous: nil, reviewed: fingerprint))
+            } else {
+                if case .link(let at, _) = step { vacancies.append(.verifyEntry(path: at, link: nil)) }
+                plan.steps.append(step)
+            }
         }
+        plan.steps.insert(contentsOf: vacancies, at: 0)
         var visited = Set<String>()
         for (name, deployment) in deployments {
             guard let project = projects.first(where: { $0.id == deployment.projectID }),
@@ -200,7 +231,7 @@ extension Operations {
             }
             let key = deployment.projectID.uuidString + "/" + deployment.harness
             guard visited.insert(key).inserted else { continue }
-            let changes = check.added.map { ToggleChange(name: $0.name, harness: deployment.harness, on: true) }
+            let changes = additions.map { ToggleChange(name: $0.name, harness: deployment.harness, on: true) }
             let scope = planProjectToggle(changes, project: project, excludeFromGit: deployment.excludeFromGit,
                                           base: projected, plannedSources: inputs)
             guard let next = scope.resultingLock, scope.blocker == nil else {

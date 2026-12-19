@@ -21,8 +21,6 @@ enum MCPStdio {
             if field == "action" { return (field, ["type": "string", "enum": ProposalAction.allCases.map(\.rawValue)]) }
             if ["agents", "skills"].contains(field) { return (field, ["type": "array", "items": ["type": "string"]]) }
             if field == "limit" { return (field, ["type": "integer", "minimum": 1, "maximum": 200, "default": 30]) }
-            if field == "id" { return (field, ["type": "string", "pattern": "^[0-9a-f]{8}$"]) }
-            if field == "text" { return (field, ["type": "string", "minLength": 1, "maxLength": 4000]) }
             if field == "changes" {
                 return (field, ["type": "array", "minItems": 2, "maxItems": 20,
                                 "items": schema(changeFields, required: ["action", "subject"])])
@@ -39,11 +37,6 @@ enum MCPStdio {
          definition("check_updates", L("比對全域及已登記專案的上游版本及風險。App 每 6 小時下載一次，此工具只使用本機快取。"), []),
          definition("list_activity", L("查詢最近的操作紀錄，可指定 skill 名稱及筆數。"), ["skill", "limit"]),
          definition("list_proposals", L("查詢待處理的提案及審批結果。"), []),
-         definition("list_explain_requests", L("列出等待 agent 說明的 skill 與更新。"), []),
-         definition("get_explain_material", L("依請求 ID 讀取 skill 或更新的差異與 Tackroom 風險檢查。資料只來自本機。"),
-                    ["id"], required: ["id"]),
-         definition("submit_explanation", L("依請求 ID 回覆一段 1 到 4000 字元的淺白說明。每筆請求只能回覆一次。"),
-                    ["id", "text"], required: ["id", "text"]),
          definition("propose_change", L("送出請求供使用者在 Tackroom 審批。subject 是 skill 名稱或安裝來源（絕對目錄、zip 或儲存庫）。agents 指定安裝對象或單一開關對象，skills 選擇來源內的 skill，project 指定安裝或移除的專案。update 可指定 version，且要求本機未修改。tag 和 untag 必須指定 tag。"),
                     changeFields, required: ["action", "subject", "reason"]),
          definition("propose_changes", L("一次送出 2 到 20 項相關請求，供使用者在 Tackroom 逐項選擇。每項可另附理由。"),
@@ -71,14 +64,10 @@ enum MCPStdio {
                       let integer = value as? Int, (1...200).contains(integer) else {
                     throw InputError.invalid(L("--limit 須為 1 到 200 的整數。"))
                 }
-            case "string" where key == "id":
-                guard let id = value as? String, ExplainRequest.validID(id) else { throw invalid }
-            case "string" where key == "text":
-                guard let text = value as? String else { throw invalid }
-                do { _ = try ExplainRequest.validatedText(text) }
-                catch { throw InputError.invalid(error.localizedDescription) }
             default:
-                guard let s = value as? String, valid(s), (property["enum"] as? [String])?.contains(s) != false else { throw invalid }
+                guard let s = value as? String, !s.isEmpty, !s.utf8.contains(0),
+                      key == "reason" || !s.hasPrefix("--"),
+                      (property["enum"] as? [String])?.contains(s) != false else { throw invalid }
             }
         }
     }
@@ -198,36 +187,11 @@ enum MCPStdio {
         return cwd == "/" || cwd == home ? nil : cwd
     }
 
-    private static func explain(_ tool: String, input: Object, agent: String) throws -> Object {
-        guard let spec = definitions.first(where: { $0["name"] as? String == tool }),
-              let schema = spec["inputSchema"] as? Object else {
-            throw InputError.invalid(L("未知的工具或缺少必要參數。"))
-        }
-        try validate(input, schema: schema)
-        let service = ExplainService()
-        do {
-            let data: Data
-            switch tool {
-            case "list_explain_requests":
-                data = try explainJSON(service.list())
-            case "get_explain_material":
-                data = try explainJSON(service.material(input["id"] as! String))
-            default:
-                let answer = try service.answer(input["id"] as! String, text: input["text"] as! String, agent: agent)
-                data = try explainJSON(ExplanationReceipt(answer))
-            }
-            return toolResult(String(decoding: data, as: UTF8.self), failed: false)
-        } catch { return toolResult(error.localizedDescription, failed: true) }
-    }
-
     private static func call(_ params: Object, explicitAgent: String?) throws -> Object {
         guard let tool = params["name"] as? String, let input = (params["arguments"] ?? Object()) as? Object else {
             throw InputError.invalid("Expected tool name and arguments object")
         }
         let agent = explicitAgent ?? ProcessInfo.processInfo.environment["TACKROOM_AGENT"] ?? clientName
-        if ["list_explain_requests", "get_explain_material", "submit_explanation"].contains(tool) {
-            return try explain(tool, input: input, agent: agent ?? "agent")
-        }
         if tool == "propose_changes" {
             let requests = try batch(input, agent: agent ?? "agent")
             do {
@@ -272,7 +236,7 @@ enum MCPStdio {
                         clientName = agentID(fromClient: name)
                     }
                     reply["result"] = ["protocolVersion": supported.contains(version) ? version : supported[0],
-                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.7"]] as Object
+                                       "capabilities": ["tools": Object()], "serverInfo": ["name": "tackroom", "version": "0.2.8"]] as Object
                     initialized = true
                 case "ping": reply["result"] = Object()
                 case "tools/list" where initialized: reply["result"] = ["tools": definitions]

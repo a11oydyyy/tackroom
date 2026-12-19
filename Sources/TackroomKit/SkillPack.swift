@@ -17,6 +17,8 @@ public struct SkillPackSettings: Codable, Sendable, Hashable {
     public var alias: String?
     public var policy: PackPolicy
     public let sourceFolder: String?
+    /// 略過的上游名稱與相對路徑。不同訂閱或上游移動路徑時重新詢問。
+    public internal(set) var skippedMembers: [String: String]?
 
     public init(id: String, alias: String? = nil, policy: PackPolicy = .manual, sourceFolder: String? = nil) {
         self.id = id
@@ -39,8 +41,10 @@ public struct SkillPack: Identifiable, Sendable, Hashable {
     public var members: [String]
     public var remote: String?
     public var title: String {
-        settings.alias ?? settings.sourceFolder?.split(separator: "/").last.map(String.init)
-            ?? id.split(separator: ":").last.map(String.init) ?? id
+        if let alias = settings.alias { return alias }
+        if let folder = settings.sourceFolder?.split(separator: "/").last { return String(folder) }
+        if let remote, let url = URL(string: remote), url.isFileURL { return url.lastPathComponent }
+        return id.split(separator: ":").last.map(String.init) ?? id
     }
 
     public static func indexed(in lock: Lockfile) -> [String: SkillPack] {
@@ -94,7 +98,8 @@ extension Operations {
         return plan
     }
 
-    public func planPackSettings(_ pack: SkillPack, alias: String? = nil, policy: PackPolicy? = nil) -> Plan {
+    public func planPackSettings(_ pack: SkillPack, alias: String? = nil, policy: PackPolicy? = nil,
+                                 reconsider name: String? = nil) -> Plan {
         let original = store.readLock()
         let title = L("設定技能包 \(pack.title)")
         var plan = Plan(title: title, op: .setting(name: pack.title), actor: actor, preview: [], steps: [], blocker: nil)
@@ -105,6 +110,14 @@ extension Operations {
         }
         var next = original
         var settings = pack.settings
+        if let name {
+            guard settings.skippedMembers?.removeValue(forKey: name) != nil else {
+                plan.blocker = FoundSkill.changed.localizedDescription
+                return plan
+            }
+            if settings.skippedMembers?.isEmpty == true { settings.skippedMembers = nil }
+            plan.preview.append(.init(kind: .change, text: L("下次同步時重新檢查 \(name)")))
+        }
         if let alias {
             let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
             settings.alias = trimmed.isEmpty ? nil : trimmed
@@ -121,6 +134,7 @@ extension Operations {
         for name in pack.members {
             var member = original.skills[name]?.pack ?? SkillPackSettings(id: pack.id)
             member.alias = settings.alias
+            member.skippedMembers = settings.skippedMembers
             if let policy {
                 member.policy = policy
                 next.skills[name]?.pinned = policy == .pinned

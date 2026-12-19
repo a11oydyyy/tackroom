@@ -9,15 +9,14 @@ private enum TackroomEntry {
         if let path = AppDelegate.snapshotPath {
             guard AppDelegate.prepareSnapshot(at: path) else { exit(EXIT_FAILURE) }
             _ = NSApplication.shared
-            if NSScreen.screens.isEmpty {
-                let defaults = UserDefaults.standard
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: "snapshotHeadless") || ["versionPlan", "install", "create", "packConflicts", "packSynced"].contains(defaults.string(forKey: "snapshotWindow") ?? "") || NSScreen.screens.isEmpty {
                 if defaults.bool(forKey: "snapshotRequireDisplay")
                     || ["settings", "sheet"].contains(defaults.string(forKey: "snapshotWindow") ?? "") {
                     NSLog("Snapshot requires a display")
                     exit(EXIT_FAILURE)
                 }
-                // Without a display SwiftUI cannot open a WindowGroup. Render
-                // the main content without traffic lights for headless checks.
+                // Never create a WindowGroup or activate the app for headless checks.
                 Task {
                     let written = await AppDelegate.captureOffscreen(to: path)
                     exit(written ? EXIT_SUCCESS : EXIT_FAILURE)
@@ -46,9 +45,6 @@ struct TackroomApp: App {
                     model.applyMenuBarSetting()
                     await model.refresh()
                 }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    model.refreshExplanations()
-                }
         }
         .defaultSize(width: MainWindowContent.size.width, height: MainWindowContent.size.height)
         // No shared title bar: each column draws its own top, so the column
@@ -76,6 +72,7 @@ struct TackroomApp: App {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("快速指令…") { model.paletteShown.toggle() }
                     .keyboardShortcut("k")
+                    .disabled(!model.paletteAvailable)
             }
             CommandMenu("前往") {
                 Button("Skill 總覽") { model.selection = .overview }.keyboardShortcut("1")
@@ -100,6 +97,7 @@ struct TackroomApp: App {
         Settings {
             SettingsView(updates: updates)
                 .environmentObject(model)
+                .environment(\.operationProgress, model.progress)
                 .environment(\.locale, AppLanguage.locale)
         }
     }
@@ -127,14 +125,16 @@ private struct AutoTagCommand: View {
 
 private struct MainWindowContent: View {
     static let size = NSSize(width: 1180, height: 760)
+    static let minimum = NSSize(width: 900, height: 540)
     let model: AppModel
 
     var body: some View {
         ContentView()
             .environmentObject(model)
             .environmentObject(model.picks)
+            .environment(\.operationProgress, model.progress)
             .environment(\.locale, AppLanguage.locale)
-            .frame(minWidth: 900, minHeight: 540)
+            .frame(minWidth: Self.minimum.width, minHeight: Self.minimum.height)
             .background(WindowHook())
     }
 }
@@ -254,18 +254,236 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func captureOffscreen(to path: String) async -> Bool {
         applyLaunchAppearance(snapshot: true)
         let model = AppModel()
-        let bounds = NSRect(origin: .zero, size: MainWindowContent.size)
+        let compact = Paths.isIsolatedStandInHome(model.home) && UserDefaults.standard.bool(forKey: "snapshotCompact")
+        let bounds = NSRect(origin: .zero, size: compact ? MainWindowContent.minimum : MainWindowContent.size)
         let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: true)
         window.identifier = offscreenSnapshotID
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.appearance = NSApp.appearance
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: "snapshotWindow") == "menuBarIcon" {
+            guard Paths.isIsolatedStandInHome(model.home), model.demoConfirmAfter == 0 else { return false }
+            // 選單列在視窗外，直接取用正式圖示驗證一般及拖入狀態，不改動使用者的選單列。
+            let icons = NSHostingView(rootView: HStack(spacing: 12) {
+                Image(nsImage: MenuBarIcon.image(attention: false))
+                Image(nsImage: MenuBarIcon.image(attention: false, hot: true))
+            }.foregroundStyle(Theme.ink).padding(12).background(Theme.side))
+            window.contentView = icons
+            window.setContentSize(icons.fittingSize)
+            return capture(window, to: path, hintID: nil)
+        }
+        if defaults.string(forKey: "snapshotWindow") == "create" {
+            guard Paths.isIsolatedStandInHome(model.home), model.demoConfirmAfter == 0 else { return false }
+            await model.refresh()
+            if let name = defaults.string(forKey: "createName") {
+                let purpose = defaults.string(forKey: "createPurpose") ?? ""
+                let body = defaults.string(forKey: "createBody")
+                model.createDraft = .returned(CreateDraft(
+                    name: name, purpose: purpose,
+                    instructions: body ?? NewSkill.starterBody(name: name, description: purpose),
+                    edited: body != nil, agents: model.installTargets(inProject: false).initial))
+            }
+            let feedback = defaults.string(forKey: "previewFeedback").flatMap(ControlFeedback.init(rawValue:))
+            let sheet = NSHostingView(rootView: CreateSkillSheet()
+                .environment(\.previewFeedback, feedback)
+                .environmentObject(model).environment(\.locale, AppLanguage.locale))
+            window.contentView = sheet
+            window.setContentSize(sheet.fittingSize)
+            try? await Task.sleep(for: .milliseconds(350))
+            window.setContentSize(sheet.fittingSize)
+            return capture(window, to: path, hintID: nil)
+        }
+        if defaults.string(forKey: "snapshotWindow") == "install" {
+            guard Paths.isIsolatedStandInHome(model.home), model.demoConfirmAfter == 0 else { return false }
+            let source = defaults.string(forKey: "showInstall")
+            if let source {
+                guard source.hasPrefix("/"), URL(fileURLWithPath: source).pathExtension != SkillSet.fileExtension else { return false }
+            }
+            await model.refresh()
+            guard model.installSource == source.map({ URL(fileURLWithPath: $0) }) else { return false }
+            let content = InstallSheet(snapshot: defaults.string(forKey: "installView") ?? "skills")
+                .environmentObject(model).environment(\.locale, AppLanguage.locale)
+            let sheet = NSHostingView(rootView: content)
+            window.contentView = sheet
+            window.setContentSize(sheet.fittingSize)
+            try? await Task.sleep(for: .seconds(max(defaults.double(forKey: "snapshotDelay"), 3)))
+            window.setContentSize(sheet.fittingSize)
+            return capture(window, to: path, hintID: nil)
+        }
+        let verifySynced = defaults.string(forKey: "snapshotWindow") == "packSynced"
+        if verifySynced || defaults.string(forKey: "snapshotWindow") == "packConflicts" {
+            guard Paths.isIsolatedStandInHome(model.home),
+                  verifySynced ? model.demoConfirmAfter > 0 : model.demoConfirmAfter == 0,
+                  defaults.bool(forKey: "snapshotHeadless"), model.selection == .updates else { return false }
+            await model.refresh()
+            for _ in 0..<160 where model.isCheckingUpdates { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let check = model.packChecks.first, check.pack.settings.policy == .manual else { return false }
+            model.previewSync(check)
+            for _ in 0..<80 where model.packPreviewID != nil { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let review = model.packConflictReview else { return false }
+            if verifySynced {
+                // 僅在指定的本機測試倉庫，驗證保留三份同名技能後的實際更新頁。
+                guard let root = ProcessInfo.processInfo.environment["TACKROOM_VERIFY_DIR"],
+                      model.home.path == root + "/home",
+                      let first = check.pack.members.first,
+                      let remote = check.pack.remote.flatMap({ URL(string: $0) }), remote.isFileURL,
+                      remote.path == root + "/fixtures/update-upstream",
+                      check.added.count == 33, model.pendingUpdateCount == 1,
+                      Set(review.conflicts.map(\.id)) == ["alpha-skill", "beta-skill", "shared-diff"] else { return false }
+                model.reviewChoices(Dictionary(uniqueKeysWithValues: review.conflicts.map { ($0, .keep) }), for: review)
+                for _ in 0..<80 where model.packPreviewID != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let plan = model.proposal, plan.blocker == nil else { return false }
+                try? await Task.sleep(for: .seconds(model.demoConfirmAfter))
+                model.confirmProposal(plan)
+                for _ in 0..<800 where model.isWriting { try? await Task.sleep(for: .milliseconds(50)) }
+                guard !model.isWriting, model.errorMessage == nil, model.pendingUpdateCount == 0 else { return false }
+                model.previewSync(check)
+                guard model.packPreviewID == nil else { return false }
+                for _ in 0..<1200 where model.isScanning || model.updateCheckInFlight {
+                    guard model.pendingUpdateCount == 0 else { return false }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard !model.isScanning, !model.updateCheckInFlight, model.packChecks.isEmpty,
+                      model.pendingUpdateCount == 0, model.proposal == nil, model.updateFailures.isEmpty,
+                      model.packs[first]?.members.count == check.pack.members.count + 30,
+                      model.packs[first]?.settings.skippedMembers?.count == 3 else { return false }
+                let view = NSHostingView(rootView: MainWindowContent(model: model))
+                view.frame = bounds
+                window.contentView = view
+                try? await Task.sleep(for: .milliseconds(300))
+            } else if defaults.string(forKey: "packChoice") == "compare" {
+                guard let conflict = review.conflicts.first, let old = conflict.paths.first else { return false }
+                let sheet = NSHostingView(rootView: PackConflictSheet.compare(conflict, with: old, source: check.pack.title)
+                    .environmentObject(model).environment(\.locale, AppLanguage.locale))
+                window.contentView = sheet
+                window.setContentSize(sheet.fittingSize)
+                try? await Task.sleep(for: .milliseconds(500))
+            } else if let choice = defaults.string(forKey: "packChoice") {
+                guard ["keep", "separate"].contains(choice), review.conflicts.count == 1,
+                      let conflict = review.conflicts.first else { return false }
+                model.reviewChoices([conflict: choice == "keep" ? .keep : .separate], for: review)
+                for _ in 0..<80 where model.packPreviewID != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let plan = model.proposal, plan.blocker == nil else { return false }
+                let sheet = NSHostingView(rootView: PlanSheet(plan: plan).environmentObject(model)
+                    .environment(\.locale, AppLanguage.locale).padding(28).background(Theme.pane))
+                window.contentView = sheet
+                window.setContentSize(sheet.fittingSize)
+            } else {
+                let sheet = NSHostingView(rootView: PackConflictSheet(review: review).environmentObject(model)
+                    .environment(\.locale, AppLanguage.locale))
+                window.contentView = sheet
+                window.setContentSize(sheet.fittingSize)
+            }
+            return capture(window, to: path, hintID: nil)
+        }
+        if defaults.string(forKey: "snapshotWindow") == "versionPlan" {
+            // 只繪製預覽內容，不建立主視窗或掛上可確認的工作表。
+            guard Paths.isIsolatedStandInHome(model.home), model.demoConfirmAfter == 0,
+                  ["left", "right"].contains(defaults.string(forKey: "proposeVersion") ?? "")
+                    || defaults.string(forKey: "proposeProjectSkill") != nil
+                    || defaults.string(forKey: "proposeDistribution") != nil else { return false }
+            await model.refresh()
+            guard let plan = model.proposal else { return false }
+            let sheet = NSHostingView(rootView: PlanSheet(plan: plan).environmentObject(model)
+                .environment(\.locale, AppLanguage.locale).padding(28).background(Theme.pane))
+            window.contentView = sheet
+            window.setContentSize(sheet.fittingSize)
+            return capture(window, to: path, hintID: nil)
+        }
         let view = NSHostingView(rootView: MainWindowContent(model: model))
         view.frame = bounds
         window.contentView = view
         await model.refresh()
-        let defaults = UserDefaults.standard
+        // 只操作 seed-updates 的本機測試版本。失敗後的重試一律停在新預覽。
+        if defaults.string(forKey: "snapshotWindow") == "reviewedUpdate" {
+            guard Paths.isIsolatedStandInHome(model.home), defaults.bool(forKey: "snapshotHeadless"),
+                  let root = ProcessInfo.processInfo.environment["TACKROOM_VERIFY_DIR"],
+                  model.home.path == root + "/home", model.selection == .updates,
+                  model.demoConfirmAfter > 0, model.demoConfirmAfter <= 10 else { return false }
+            for _ in 0..<300 where model.isCheckingUpdates { try? await Task.sleep(for: .milliseconds(50)) }
+            guard let candidate = model.currentUpdate, candidate.name == "batch-direct", candidate.project == nil,
+                  candidate.local == .none, model.severity(of: candidate) == .none,
+                  let source = model.updateEntry(candidate)?.remoteURL, let remote = URL(string: source),
+                  remote.isFileURL, remote.path == root + "/fixtures/update-upstream" else { return false }
+            model.propose { $0.planApplyUpdate(candidate) }
+            for _ in 0..<100 where model.previewID != nil { try? await Task.sleep(for: .milliseconds(50)) }
+            guard let plan = model.proposal, plan.blocker == nil else { return false }
+            try? await Task.sleep(for: .seconds(model.demoConfirmAfter))
+            model.confirmProposal(plan)
+            for _ in 0..<300 where model.isWriting || model.parting != nil || model.isScanning {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            let subject = ResultSubject.update(candidate.id)
+            guard !model.isWriting, model.interrupted == nil else { return false }
+            if defaults.bool(forKey: "verifyRetry") {
+                guard let failure = model.feedback.failures[subject] else { return false }
+                model.retryUpdate(failure)
+                for _ in 0..<100 where model.previewID != nil { try? await Task.sleep(for: .milliseconds(50)) }
+                guard let retry = model.proposal, retry.blocker == nil, retry.op == plan.op, !model.isWriting else { return false }
+            } else if model.feedback.result?.subject != subject && model.feedback.failures[subject] == nil { return false }
+            try? await Task.sleep(for: .milliseconds(700))
+            return capture(window, to: path, hintID: nil)
+        }
+        // `-mockWork <title> [-mockWorkAt <place>]`: work that never ends, to see
+        // where it shows (on its control, or on the corresponding sidebar icon).
+        if let title = defaults.string(forKey: "mockWork") {
+            model.progress.begin(title, at: defaults.string(forKey: "mockWorkAt"))
+        }
+        // `-mockReason <text> -mockReasonAt <place>`: the reason beside a control;
+        // `-mockParting YES` (with a `-propose…` card): the card confirmed and still writing.
+        if let reason = defaults.string(forKey: "mockReason"), let place = defaults.string(forKey: "mockReasonAt") {
+            model.progress.problem(reason, at: place, for: .seconds(600))
+        }
+        // `-mockResult <words> -mockResultOn skill:<name>|update:<name>|page:<page>`: a
+        // change's result on the thing it changed, with its 復原, held on screen.
+        if let words = defaults.string(forKey: "mockResult"), let on = defaults.string(forKey: "mockResultOn") {
+            let parts = on.split(separator: ":", maxSplits: 1).map(String.init)
+            let pages: [String: ResultPage] = ["skills": .skills, "updates": .updates, "proposals": .proposals,
+                                               "activity": .activity, "mcp": .mcp, "docs": .docs]
+            var subject: ResultSubject? = switch parts.first {
+            case "skill": parts.count == 2 ? .skill(parts[1]) : nil
+            case "update": parts.count == 2 ? .update(parts[1]) : nil
+            case "page": parts.count == 2 ? pages[parts[1]].map { .page($0) } : nil
+            default: nil
+            }
+            if case .update(let name)? = subject {
+                for _ in 0..<300 where !model.updates.contains(where: { $0.name == name }) {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            var retained: AppliedUpdate?
+            if case .update(let name)? = subject, let index = model.updates.firstIndex(where: { $0.name == name }) {
+                retained = AppliedUpdate(candidate: model.updates[index], index: index)
+                subject = .update(model.updates[index].id)
+                model.updates.remove(at: index)
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            model.showToast(words, undo: {}, on: subject, saying: words, retained: retained)
+            model.toastDismissal?.cancel()
+        }
+        if let reason = defaults.string(forKey: "mockFailure") {
+            guard Paths.isIsolatedStandInHome(model.home), model.demoConfirmAfter == 0 else { return false }
+            if let name = defaults.string(forKey: "selectUpdate") {
+                for _ in 0..<300 where model.currentUpdate?.name != name { try? await Task.sleep(for: .milliseconds(50)) }
+                guard let row = model.currentUpdate, row.name == name else { return false }
+                model.reportFailure(reason, on: .update(row.id), title: row.key.label, update: row, canRetry: true)
+            } else { model.reportFailure(reason, on: .page(model.resultPage), title: L("無法完成")) }
+        }
+        if defaults.bool(forKey: "mockParting") {
+            for _ in 0..<60 where model.proposal == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            model.mockParting()
+        }
+        let requested = defaults.string(forKey: "palettePickSkill")
+        if let requested {
+            guard Paths.isIsolatedStandInHome(model.home), defaults.bool(forKey: "snapshotHeadless"),
+                  model.paletteShown, model.paletteAvailable, model.demoConfirmAfter == 0 else { return false }
+            model.palettePreviewSkill = requested
+        }
         try? await Task.sleep(for: .seconds(max(defaults.double(forKey: "snapshotDelay"), 6)))
+        if let requested {
+            guard !model.paletteShown, model.selection == .overview, model.selectedSkill == requested else { return false }
+        }
         return capture(window, to: path, hintID: defaults.string(forKey: "showHint"))
     }
 

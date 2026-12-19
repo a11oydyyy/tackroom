@@ -130,7 +130,7 @@ extension Operations {
     func planUndoScope(_ names: [String], entry: ActivityEntry, lock: Lockfile) throws -> Plan {
         let previous = Lockfile.parse(try store.git.run(["show", "\(entry.id)^:tackroom.lock"]))
         let applied = Lockfile.parse(try store.git.run(["show", "\(entry.id):tackroom.lock"]))
-        let title = L("恢復：\(entry.title)")
+        let title = L("復原：\(entry.title)")
         var plan = Plan(title: title, op: .undo(of: entry.id), actor: actor, preview: [], steps: [], blocker: nil)
         var restored = lock
         for name in names {
@@ -230,7 +230,7 @@ extension Operations {
                         steps += [.verifyEntry(path: backup, link: nil),
                                   .publishUpdate(from: path, to: backup, previous: nil, reviewed: fingerprint)]
                     }
-                    preview.append(.init(kind: .keep, text: L("保留專案副本供恢復：\(short(path))")))
+                    preview.append(.init(kind: .keep, text: L("保留專案副本供復原：\(short(path))")))
                 }
                 if restoring, case .copy(let fingerprint) = to {
                     let backup = try archive(fingerprint)
@@ -244,7 +244,7 @@ extension Operations {
                 steps.append(.projectScope(change))
                 let summary = "\(project.name) · \(agent) · \(short(path))"
                 if after == nil { preview.append(.init(kind: .remove, text: L("移除專案入口：\(summary)"))) }
-                else if change.excludes { preview.append(.init(kind: .add, text: L("建立專案捷徑：\(summary)"))) }
+                else if change.excludes { preview.append(.init(kind: .add, text: L("建立專案捷徑：\(summary)"), installDetail: .shortcut(agent))) }
                 else { preview.append(.init(kind: .add, text: L("建立專案副本：\(summary)"))) }
                 if let exclude, before?.excludeFromGit != after?.excludeFromGit {
                     let file = short(exclude.url.path)
@@ -313,7 +313,7 @@ extension Operations {
         let steps = pending.plan.steps
         // Pack sync wraps installation and retirement in one .setting operation.
         // Its global changes need the same checks even for a global-only pack.
-        guard pending.plan.packAuthorization != nil ||
+        guard pending.plan.packAuthorization != nil || pending.plan.exclusiveTarget != nil ||
               steps.contains(where: { step in
                   switch step {
                   case .projectScope, .commitAs(_, .adopt): return true

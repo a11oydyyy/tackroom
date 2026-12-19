@@ -23,9 +23,8 @@ struct UpdateBatchSheet: View {
                 }
             }
             if review.items == nil {
-                ProgressView().controlSize(.small)
-                    .frame(maxWidth: .infinity, minHeight: 72)
-                    .accessibilityLabel(L("檢查中…"))
+                WorkLine(progress: model.progress, place: WorkPlace.updateBatchPreview, title: L("正在準備更新預覽…"))
+                    .frame(maxWidth: 260).frame(maxWidth: .infinity, minHeight: 72)
             } else if visibleItems.isEmpty {
                 // The pending list changed after this review was prepared.
                 Text(L("待審的更新已改變，請重新開啟「全部更新…」。")).font(.system(size: 12)).foregroundStyle(Theme.ink2)

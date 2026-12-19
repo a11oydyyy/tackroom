@@ -59,13 +59,6 @@ func usage() -> Never {
       --as <agent>    提案者名稱（也可用環境變數 TACKROOM_AGENT），例如 codex、claude-code
     Agent 代號：\(DefaultAdapters.all.map(\.id).joined(separator: "、"))
     """))
-    print(L("""
-
-    解釋請求
-      tackroom explain list [--json]
-      tackroom explain show <id> [--json]
-      tackroom explain answer <id> [--text "<說明>"] [--as <agent>] [--json]  未指定 --text 時從標準輸入讀取
-    """))
     exit(2)
 }
 
@@ -114,7 +107,7 @@ func stateWord(_ s: LoadState) -> String {
 guard !args.isEmpty else { usage() }
 let command = args.removeFirst()
 // Consume the free-form value first, even if it is literally "--json" or "--as".
-let explanationText = command == "explain" && args.first == "answer" ? take("--text") : nil
+let proposalReason = command == "propose" || command == "propose-batch" ? take("--reason") : nil
 let json = takeFlag("--json")
 let projectPath = take("--project").map { path in
     guard !path.isEmpty, !path.hasPrefix("--") else { fail(L("--project 需要一個專案資料夾路徑")) }
@@ -240,6 +233,8 @@ case "status", "show":
             "source": entry?.source ?? "", "agents": group.activeHarnessIDs,
             "managementProject": owner?.project.path ?? (deployed != nil ? projectPath ?? "" : ""),
             "managementScope": projectScope ? "project" : "global",
+            "distribution": try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+                SkillDistribution(group: group, global: global, store: store, adapters: results.map(\.adapter)))),
             "globalManagement": ["managed": global != nil, "source": global?.source ?? "", "storedPath": stored ?? "",
                                  "sharedFolderEnabled": global?.harnesses.contains(SharedSkills.id) == true,
                                  "enabledAgents": global?.harnesses.filter { $0 != SharedSkills.id } ?? []] as [String: Any],
@@ -329,7 +324,7 @@ case "activity":
     } else {
         if entries.isEmpty { print(L("沒有符合的紀錄")) }
         for entry in entries {
-            let note = entry.undone ? L("（已恢復）") : ""
+            let note = entry.undone ? L("（已復原）") : ""
             print("\(dates.string(from: entry.date))  \(entry.id)  [\(entry.actor)]  \(entry.title)\(note)")
         }
     }
@@ -389,7 +384,7 @@ case "roots":
 case "propose":
     guard !args.isEmpty else { usage() }
     let action = args.removeFirst()
-    guard let reason = take("--reason"), !reason.isEmpty else { fail(L("請用 --reason 說明為什麼要這樣做")) }
+    guard let reason = proposalReason, !reason.isEmpty else { fail(L("請用 --reason 說明為什麼要這樣做")) }
     let targets = takeAll("--for")
     let skills = takeAll("--skill")
     let version = take("--version")
@@ -415,7 +410,7 @@ case "propose":
     }
 
 case "propose-batch":
-    guard let reason = take("--reason"), !reason.isEmpty else { fail(L("請用 --reason 說明為什麼要這樣做")) }
+    guard let reason = proposalReason, !reason.isEmpty else { fail(L("請用 --reason 說明為什麼要這樣做")) }
     guard args.isEmpty, projectPath == nil else { usage() }
     let items: [Proposal]
     do {
@@ -449,11 +444,6 @@ case "proposals":
     } else {
         for p in all { print("\(p.id)  [\(p.status.rawValue)]  \(p.agent)：\(p.summary)" + (p.note.map { "（\($0)）" } ?? "")) }
     }
-
-case "explain":
-    guard projectPath == nil else { usage() }
-    do { try runExplain(args, text: explanationText, agent: agentName, json: json) }
-    catch { fail(error.localizedDescription) }
 
 default:
     usage()

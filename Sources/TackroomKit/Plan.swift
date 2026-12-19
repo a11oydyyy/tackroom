@@ -140,7 +140,12 @@ public struct PreviewLine: Codable, Sendable, Hashable, Identifiable {
     public var kind: Kind
     public var text: String
 
-    public init(kind: Kind, text: String) {
+    /// 安裝預覽可摺疊的例行新增。舊紀錄和其他操作保留完整顯示。
+    public enum InstallDetail: Codable, Hashable, Sendable { case skill, shortcut(String) }
+    public var installDetail: InstallDetail?
+
+    public init(kind: Kind, text: String, installDetail: InstallDetail? = nil) {
+        self.installDetail = installDetail
         self.kind = kind
         self.text = text
     }
@@ -152,6 +157,7 @@ public enum JournalOp: Codable, Sendable, Hashable {
     case add(name: String)
     case installMany(names: [String], project: Project?)
     case packImport(names: [String], receipt: UUID)
+    case versionChange(name: String, receipt: UUID)
     case pin(name: String, wasPinned: Bool)
     case proposalTag(ProposalTagEdit)
     case toggle(name: String, harness: String, on: Bool)
@@ -210,8 +216,15 @@ public struct Plan: Codable, Sendable, Hashable {
     var installFingerprints: [String: String]?
     var approvalToken: UUID?
     var batch: String?
+    var exclusiveTarget: ToggleChange?
     /// Membership and authorization reviewed while building a pack-wide plan.
     var packAuthorization: [String: LockEntry]?
+    public enum UpdatePreference: String, Codable, Sendable { case skip, pin, unpin }
+    public internal(set) var updatePreference: UpdatePreference?
+    public var isPackSync: Bool {
+        if case .setting = op { return packAuthorization != nil }
+        return false
+    }
     var recordEmptyCommit: Bool?
     public internal(set) var mcpFiles: [MCPFilePreview]?
     public internal(set) var mcpKeyNames: [String]?
@@ -223,6 +236,9 @@ public struct Plan: Codable, Sendable, Hashable {
         }
     }
     var undoProject: Project?
+    /// 復原的操作名稱會改成 .undo，仍要保留原來核對收據的對象。
+    var undoProjectUpdateName: String?
+    var reviewedSkillNames: [String] { undoProjectUpdateName.map { [$0] } ?? op.skillNames }
     var projectBinding: ProjectBinding?
     var projectUpdateTargets: [String: String]?
     var requiresRegisteredProject: Bool?
@@ -251,7 +267,7 @@ public extension JournalOp {
     /// The skill this operation was about (both names for a rename), if any.
     var skillNames: [String] {
         switch self {
-        case .adopt(let name, _, _), .add(let name), .pin(let name, _), .toggle(let name, _, _), .remove(let name),
+        case .versionChange(let name, _), .adopt(let name, _, _), .add(let name), .pin(let name, _), .toggle(let name, _, _), .remove(let name),
              .projectAdd(let name, _), .projectRemove(let name, _), .projectUpdate(let name, _, _, _, _),
              .projectSetting(let name, _), .setting(let name), .repair(let name, _, _):
             return [name]

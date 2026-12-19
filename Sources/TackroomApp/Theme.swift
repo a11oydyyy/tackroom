@@ -68,6 +68,9 @@ enum Theme {
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Selection and things that glide to a new place.
     static var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .tackroomSpring(duration: 0.34, bounce: 0.08) }
+    /// 連按方向鍵時，前一次選取不應等到下一列出現才停下。
+    static var selection: Animation { reduceMotion ? .easeOut(duration: 0.1) : .tackroomSmooth(duration: 0.18) }
+    static var arrival: Animation { .easeOut(duration: reduceMotion ? 0.1 : 0.17) }
     /// Content arriving: quick start, long soft landing.
     static var ease: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26) }
     /// The list closing a gap or opening room: no bounce, a little longer.
@@ -185,22 +188,34 @@ enum Typeface {
         readingLock.lock()
         defer { readingLock.unlock() }
         if let font = readingCache[key] { return font }
-        let font = makeReading(size, weight: weight, italic: italic)
+        let font = Font(readingFont(size, weight: weight, italic: italic))
         readingCache[key] = font
         return font
     }
 
-    private static let readingLock = NSLock()
-    nonisolated(unsafe) private static var readingCache: [String: Font] = [:]
+    /// The reading serif as an AppKit font, for text set by a text view.
+    static func readingFont(_ size: CGFloat, weight: NSFont.Weight = .regular, italic: Bool = false) -> NSFont {
+        let key = "\(size)|\(weight.rawValue)|\(italic)"
+        readingLock.lock()
+        defer { readingLock.unlock() }
+        if let font = readingNSCache[key] { return font }
+        let font = makeReading(size, weight: weight, italic: italic)
+        readingNSCache[key] = font
+        return font
+    }
 
-    private static func makeReading(_ size: CGFloat, weight: NSFont.Weight, italic: Bool) -> Font {
+    private static let readingLock = NSRecursiveLock()
+    nonisolated(unsafe) private static var readingCache: [String: Font] = [:]
+    nonisolated(unsafe) private static var readingNSCache: [String: NSFont] = [:]
+
+    private static func makeReading(_ size: CGFloat, weight: NSFont.Weight, italic: Bool) -> NSFont {
         let bold = weight >= .semibold
         let songti = (Locale.preferredLanguages.first ?? "").hasPrefix("zh-Hans") ? ["SC", "TC"] : ["TC", "SC"]
         let cascade = songti.map { NSFontDescriptor(name: "STSongti-\($0)-\(bold ? "Bold" : "Regular")", size: size) }
         let base = NSFont.systemFont(ofSize: size, weight: weight).fontDescriptor
         var descriptor = (base.withDesign(.serif) ?? base).addingAttributes([.cascadeList: cascade])
         if italic { descriptor = descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.italic)) }
-        return Font(NSFont(descriptor: descriptor, size: size) ?? .systemFont(ofSize: size, weight: weight))
+        return NSFont(descriptor: descriptor, size: size) ?? .systemFont(ofSize: size, weight: weight)
     }
 }
 
@@ -360,13 +375,32 @@ struct AgentLogo: View {
     }
 
     /// The agent's colour for its name in text.
-    static func color(_ a: HarnessAdapter) -> String {
+    static func color(_ a: HarnessAdapter) -> Color {
         switch a.id {
-        case "codex": return "#2A2A2A"
-        case "antigravity": return "#4A78D8"
-        case "deepseek": return "#5163D6"
-        default: return a.accentHex
+        case "codex": Theme.dynamic(0x2A2A2A, 0xDDDCD7)
+        case "cursor": Theme.dynamic(0x3C3C3C, 0xCECDC8)
+        case "antigravity": Theme.dynamic(0x365FB1, 0x92B8FF)
+        case "deepseek": Theme.dynamic(0x4759BE, 0xA1B0FF)
+        default: Color(hex: a.accentHex)
         }
+    }
+}
+
+/// 正式版與直接執行 SwiftPM 的畫面驗證共用同一套圖示。
+@MainActor
+enum AppArtwork {
+    static let icon = resource("AppIcon.icns").flatMap { NSImage(contentsOf: $0) }
+
+    static func resource(_ name: String) -> URL? {
+        if let bundled = Bundle.main.url(forResource: name, withExtension: nil) { return bundled }
+        // Swift Testing 的主程式是測試執行器。從包含 AppDelegate 的套件找專案資源。
+        var directory = Bundle(for: AppDelegate.self).bundleURL
+        for _ in 0..<6 {
+            let candidate = directory.appendingPathComponent("Resources").appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            directory.deleteLastPathComponent()
+        }
+        return nil
     }
 }
 
@@ -399,19 +433,7 @@ enum AgentIcons {
         folder.flatMap { NSImage(contentsOf: $0.appendingPathComponent("\(id).png")) }
     }
 
-    /// The app's AgentIcons folder; for a build run straight from `.build`
-    /// (screen checks), the one in the source folder it was built from.
-    private static let folder: URL? = {
-        if let inApp = Bundle.main.url(forResource: "AgentIcons", withExtension: nil) { return inApp }
-        var dir = Bundle.main.executableURL?.deletingLastPathComponent()
-        for _ in 0..<6 {
-            guard let here = dir else { break }
-            let candidate = here.appendingPathComponent("Resources/AgentIcons")
-            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
-            dir = here.deletingLastPathComponent()
-        }
-        return nil
-    }()
+    private static let folder = AppArtwork.resource("AgentIcons")
 
     /// Apps leave different margins around their icon; cut each down to the
     /// visible shape so they all line up at the same size.
@@ -497,17 +519,19 @@ struct TwoTone: View {
     var hint: String?
 
     init(strong: String, rest: String, size: CGFloat = 22, hint: String? = nil) {
-        func bare(_ s: String) -> String { s.hasSuffix("。") || s.hasSuffix(".") ? String(s.dropLast()) : s }
-        self.strong = bare(strong)
-        self.rest = bare(rest)
+        self.strong = Self.bare(strong)
+        self.rest = Self.bare(rest)
         self.size = size
         self.hint = hint
     }
 
+    static func bare(_ s: String) -> String { s.hasSuffix("。") || s.hasSuffix(".") ? String(s.dropLast()) : s }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(strong).foregroundStyle(Theme.ink).hint(hint)
-            if !rest.isEmpty { Text(rest).foregroundStyle(Theme.ink3) }
+            Swaps(on: strong) { Text(strong) }.foregroundStyle(Theme.ink).hint(hint)
+            // A count that changes swaps in place rather than jumping.
+            if !rest.isEmpty { Swaps(on: rest) { Text(rest) }.foregroundStyle(Theme.ink3) }
         }
             .font(.system(size: size, weight: .semibold))
             .tracking(-0.012 * size)
@@ -610,12 +634,8 @@ struct TakesProposedWidth: Layout {
     var name: String
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        // With both sides offered the answer is the offer; asking the child
-        // would lay out a whole scrolling column just to throw the result away.
-        if let width = proposal.width, let height = proposal.height { return CGSize(width: width, height: height) }
-        let size = child.sizeThatFits(proposal)
-        return CGSize(width: proposal.width ?? size.width, height: proposal.height ?? size.height)
+        // 主視窗已限制最小尺寸。AppKit 詢問理想大小時，欄位不必排版整份捲動內容。
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 380, height: 540))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -723,20 +743,31 @@ extension View {
 
 /// The list column's width, with its resize edge on the right.
 struct ListColumnFrame: ViewModifier {
-    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var columns: ColumnLayout
 
     func body(content: Content) -> some View {
         // Never wider than leaves the detail pane its minimum.
-        let room = model.windowWidth - (model.sidebarShown ? model.sidebarWidth + 8 : 0) - AppModel.detailMin
+        let room = columns.windowWidth - (columns.sidebarShown ? columns.sidebarWidth + 8 : 0) - AppModel.detailMin
         let upper = max(AppModel.listRange.lowerBound, min(AppModel.listRange.upperBound, room))
-        TakesProposedWidth(name: "list") { content }
-            .frame(width: model.listColumnWidth)
+        TakesProposedWidth(name: "list") { content.environment(\.compactSkillList, columns.listColumnWidth < 350) }
+            .frame(width: columns.listColumnWidth)
             .overlay(alignment: .trailing) {
                 // Inside the list's own edge, clear of the detail pane's text.
-                ColumnResizer(width: $model.listWidth, range: AppModel.listRange.lowerBound...upper, reset: 392, lineOffset: 3.5)
+                ColumnResizer(width: $columns.listWidth, range: AppModel.listRange.lowerBound...upper, reset: 392, lineOffset: 3.5)
                     .offset(x: 1)
             }
             .zIndex(1)
+    }
+}
+
+private struct CompactSkillListKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var compactSkillList: Bool {
+        get { self[CompactSkillListKey.self] }
+        set { self[CompactSkillListKey.self] = newValue }
     }
 }
 
@@ -769,6 +800,7 @@ private struct HoverTintBody: View {
     let height: CGFloat?
     @State private var hovering = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.workingHere) private var working
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -778,8 +810,8 @@ private struct HoverTintBody: View {
             .background(shape.fill(base))
             .overlay(shape.fill(hovering && enabled ? Theme.tint : .clear).allowsHitTesting(false))
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed && !Theme.reduceMotion ? 0.97 : 1)
-            .opacity(enabled ? 1 : 0.5)
+            .scaleEffect(enabled && configuration.isPressed && !Theme.reduceMotion ? 0.97 : 1)
+            .opacity(enabled || working ? 1 : 0.5)
             .onHover { hovering = $0 }
             .animation(Theme.hoverFade, value: hovering)
             .animation(Theme.press, value: configuration.isPressed)
@@ -797,11 +829,12 @@ struct MenuButton: ButtonStyle {
 struct HoverWash<S: Shape>: ViewModifier {
     let shape: S
     var color: Color = Theme.tint
+    @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
 
     func body(content: Content) -> some View {
         content
-            .overlay(shape.fill(hovering ? color : .clear).allowsHitTesting(false))
+            .overlay(shape.fill(hovering && enabled ? color : .clear).allowsHitTesting(false))
             .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
     }
 }
@@ -824,8 +857,8 @@ enum Motion {
     static func float(from anchor: UnitPoint, lift: CGFloat = 10) -> AnyTransition {
         guard !Theme.reduceMotion else { return .opacity }
         return .asymmetric(
-            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: anchor)).combined(with: .offset(y: lift)),
-            removal: .opacity.combined(with: .scale(scale: 0.98, anchor: anchor)).animation(Theme.exit))
+            insertion: .opacity.combined(with: .scale(scale: 0.985, anchor: anchor)).combined(with: .offset(y: lift)),
+            removal: .opacity.combined(with: .scale(scale: 0.99, anchor: anchor)).animation(Theme.exit))
     }
 
     /// Rows of a section folding away or opening: leaving rows are gone before
@@ -851,7 +884,7 @@ extension View {
     /// A pane's content arriving: it fades in and lifts the last few points
     /// (fades only, with reduced motion).
     func arrives(_ shown: Bool) -> some View {
-        opacity(shown ? 1 : 0).offset(y: shown || Theme.reduceMotion ? 0 : 6)
+        opacity(shown ? 1 : 0).offset(y: shown || Theme.reduceMotion ? 0 : 3)
     }
 }
 
@@ -875,9 +908,12 @@ struct RowSurface: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         if selected {
-            shape.fill(Theme.rowSel)
-                .overlay(shape.strokeBorder(Theme.selStroke, lineWidth: 1))
-                .matchedGeometryEffect(id: id, in: namespace)
+            let fill = shape.fill(Theme.rowSel).overlay(shape.strokeBorder(Theme.selStroke, lineWidth: 1))
+            if Theme.reduceMotion {
+                fill.transition(.opacity)
+            } else {
+                fill.matchedGeometryEffect(id: id, in: namespace)
+            }
         } else if hovering {
             shape.fill(Theme.rowHover)
         }

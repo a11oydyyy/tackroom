@@ -359,7 +359,7 @@ private final class MCPTestBundleMarker: NSObject {}
         let definitions = try #require((replies[0]["result"] as? RPC)?["tools"] as? [RPC])
         #expect(Set(definitions.compactMap { $0["name"] as? String }) ==
                 ["list_skills", "skill_status", "read_skill", "check_updates", "list_activity", "list_proposals",
-                 "propose_change", "propose_changes", "list_explain_requests", "get_explain_material", "submit_explanation"])
+                 "propose_change", "propose_changes"])
         #expect(definitions.allSatisfy { ($0["inputSchema"] as? RPC)?["additionalProperties"] as? Bool == false })
         let skill = try #require(toolJSON(replies[1]) as? RPC)
         #expect(skill["scope"] as? String == "global" && skill["managed"] as? Bool == true)
@@ -499,76 +499,6 @@ private final class MCPTestBundleMarker: NSObject {}
         #expect(valid.allSatisfy { $0["error"] == nil && $0["result"] != nil })
     }
 
-    @Test func stdioValidatesAllExplanationArguments() throws {
-        let box = try Sandbox()
-        defer { try? FileManager.default.removeItem(at: box.root) }
-        let id = "0123abcd"
-        let requests = [
-            call("list_explain_requests", ["id": id]),
-            call("get_explain_material", [:]),
-            call("get_explain_material", ["id": "../escape"]),
-            call("get_explain_material", ["id": 123]),
-            call("get_explain_material", ["id": id, "file": ".env"]),
-            call("submit_explanation", ["id": id]),
-            call("submit_explanation", ["id": id, "text": true]),
-            call("submit_explanation", ["id": id, "text": " \t\n"]),
-            call("submit_explanation", ["id": id, "text": String(repeating: "x", count: 4001)]),
-            call("submit_explanation", ["id": id, "text": "hello", "agent": "spoof"]),
-        ]
-        let invalid = try stdio(requests, in: box)
-        #expect(invalid.count == requests.count)
-        #expect(invalid.allSatisfy { ($0["error"] as? RPC)?["code"] as? Int == -32602 })
-        let valid = try stdio([call("list_explain_requests", [:]), call("get_explain_material", ["id": id]),
-                               call("submit_explanation", ["id": id, "text": "--json"])], in: box)
-        #expect((try toolJSON(valid[0]) as? [RPC])?.isEmpty == true)
-        #expect(valid.dropFirst().allSatisfy { ($0["result"] as? RPC)?["isError"] as? Bool == true })
-    }
-
-    @Test func stdioAndCLIShareExplanationRequestsAndAgentNames() throws {
-        let box = try Sandbox()
-        defer { try? FileManager.default.removeItem(at: box.root) }
-        let path = try box.skill(".claude/skills", "one")
-        try "synthetic credential".write(toFile: path + "/.env", atomically: true, encoding: .utf8)
-        let store = Store(root: box.root.appendingPathComponent(".tackroom/store"))
-        let queue = ExplainQueue(store: store)
-        let source = SkillReader.Source(path: path, scope: .global, managed: false)
-        let subject = ExplainRequest.Subject.skill(name: "one", source: source, hash: try source.contentHash(for: "one", store: store))
-        let request = try queue.create(subject)
-        let replies = try stdio([
-            call("list_explain_requests", [:]),
-            call("read_skill", ["name": "one"]),
-            call("get_explain_material", ["id": request.id]),
-            call("submit_explanation", ["id": request.id, "text": "\u{0000}First\r\nSecond"]),
-            call("submit_explanation", ["id": request.id, "text": "Again"]),
-            call("list_explain_requests", [:]),
-        ], in: box, clientName: "Claude Code", useAgentEnv: false)
-        let listed = try #require(toolJSON(replies[0]) as? [RPC])
-        #expect(listed.first?["id"] as? String == request.id && listed.first?["kind"] as? String == "skill")
-        let read = try #require(toolJSON(replies[1]) as? RPC)
-        let material = try #require(toolJSON(replies[2]) as? RPC)
-        #expect(NSDictionary(dictionary: read).isEqual(to: material))
-        #expect((material["files"] as? [RPC])?.contains { $0["path"] as? String == ".env" && $0["withheld"] as? Bool == true } == true)
-        #expect((try toolJSON(replies[3]) as? RPC)?["status"] as? String == "answered")
-        #expect((replies[4]["result"] as? RPC)?["isError"] as? Bool == true)
-        #expect((try toolJSON(replies[5]) as? [RPC])?.isEmpty == true)
-        #expect(try queue.all().first?.answeredBy == "claude-code")
-        #expect(try queue.all().first?.answer == "First\nSecond")
-
-        let forCLI = try queue.create(subject)
-        let listing = try runExplainCLI(["list", "--json"], in: box)
-        #expect((listing as? [RPC])?.first?["id"] as? String == forCLI.id)
-        let shown = try #require(runExplainCLI(["show", forCLI.id, "--json"], in: box) as? RPC)
-        #expect(NSDictionary(dictionary: material).isEqual(to: shown))
-        _ = try runExplainCLI(["answer", forCLI.id, "--as", "cli-qa", "--json"], in: box, stdin: "via stdin")
-        let withText = try queue.create(subject)
-        _ = try runExplainCLI(["answer", withText.id, "--text", "--as", "--json"], in: box)
-        let saved = try queue.all()
-        #expect(saved.first { $0.id == forCLI.id }?.answeredBy == "cli-qa")
-        #expect(saved.first { $0.id == forCLI.id }?.answer == "via stdin")
-        #expect(saved.first { $0.id == withText.id }?.answeredBy == "qa")
-        #expect(saved.first { $0.id == withText.id }?.answer == "--as")
-    }
-
     @Test func stdioWithholdsPrivateKeysInSkillHeadersAndAttachments() throws {
         let box = try Sandbox()
         defer { try? FileManager.default.removeItem(at: box.root) }
@@ -593,12 +523,8 @@ private final class MCPTestBundleMarker: NSObject {}
         """
         try header.write(toFile: path + "/SKILL.md", atomically: true, encoding: .utf8)
         try attachment.write(toFile: attachmentPath + "/notes.txt", atomically: true, encoding: .utf8)
-        let store = Store(root: box.root.appendingPathComponent(".tackroom/store"))
-        let source = SkillReader.Source(path: path, scope: .global, managed: false)
-        let request = try ExplainQueue(store: store).create(
-            .skill(name: "one", source: source, hash: source.contentHash(for: "one", store: store)))
         let replies = try stdio([
-            call("get_explain_material", ["id": request.id]),
+            call("read_skill", ["name": "one"]),
             call("read_skill", ["name": "two", "file": "notes.txt"]),
         ], in: box)
         for (reply, secret) in zip(replies, [headerSecret, attachmentSecret]) {
@@ -608,45 +534,6 @@ private final class MCPTestBundleMarker: NSObject {}
             #expect(material["text"] as? String == "")
             #expect(material["note"] as? String == "這個檔案可能含有憑據或私人資料，已隱藏。")
         }
-    }
-
-    @Test func explainCLIRejectsOversizedStdinWithoutWaitingForEOF() throws {
-        let box = try Sandbox()
-        defer { try? FileManager.default.removeItem(at: box.root) }
-        let store = Store(root: box.root.appendingPathComponent(".tackroom/store"))
-        let queue = ExplainQueue(store: store)
-        let path = try box.skill(".codex/skills", "one")
-        let source = SkillReader.Source(path: path, scope: .global, managed: false)
-        let request = try queue.create(.skill(name: "one", source: source, hash: source.contentHash(for: "one", store: store)))
-        let process = command(["explain", "answer", request.id, "--json"], in: box)
-        let input = Pipe()
-        process.standardInput = input
-        let exit = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exit.signal() }
-        try process.run()
-        let oversized = "a" + String(repeating: "\u{0301}", count: ExplainRequest.answerByteLimit / 2)
-        try input.fileHandleForWriting.write(contentsOf: Data(oversized.utf8))
-        #expect(exit.wait(timeout: .now() + .seconds(5)) == .success)
-        try input.fileHandleForWriting.close()
-        process.waitUntilExit()
-        #expect(process.terminationStatus != 0)
-        #expect(try queue.all().first?.status == .waiting)
-    }
-
-    private func runExplainCLI(_ args: [String], in box: Sandbox, stdin: String? = nil) throws -> Any {
-        let process = command(["explain"] + args, in: box)
-        let input = Pipe(), output = Pipe()
-        process.standardInput = stdin == nil ? FileHandle.nullDevice : input
-        process.standardOutput = output
-        try process.run()
-        if let stdin {
-            try input.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
-            try input.fileHandleForWriting.close()
-        }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
-        return try JSONSerialization.jsonObject(with: data)
     }
 
     @Test func stdioBatchUsesTheSameValidationAsSingleRequests() throws {
@@ -681,6 +568,24 @@ private final class MCPTestBundleMarker: NSObject {}
         #expect(ProposalQueue(dir: box.root.appendingPathComponent(".tackroom/proposals")).all().isEmpty)
     }
 
+    @Test(arguments: ["--json", "--project", "--as"])
+    func cliReasonCanBeAFlag(_ reason: String) throws {
+        let t = try OpsBox()
+        try t.box.skill("src", "one")
+        try t.ops.execute(t.ops.planAdd(SkillFinder.find(in: t.box.path("src")), harnesses: ["codex"], source: "local"))
+        let cli = command(["propose", "pin", "one", "--reason", reason, "--as", "tester"], in: t.box)
+        let output = Pipe()
+        cli.standardOutput = output
+        try cli.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        cli.waitUntilExit()
+        #expect(cli.terminationStatus == 0)
+        #expect(!String(decoding: data, as: UTF8.self).hasPrefix("{"))
+        let queue = ProposalQueue(dir: t.box.root.appendingPathComponent(".tackroom/proposals"))
+        let item = try #require(queue.pending.first)
+        #expect(item.reason == reason && item.agent == "tester")
+    }
+
     @Test func mcpAndCLIQueueOneBatchWithoutApplyingChanges() throws {
         let t = try OpsBox()
         for name in ["one", "two"] { try t.box.skill("src", name) }
@@ -709,7 +614,7 @@ private final class MCPTestBundleMarker: NSObject {}
         let listed = try #require(toolJSON(replies[2]) as? [RPC])
         #expect(listed.map { $0["batch"] as? String } == [batch, batch])
 
-        let cli = command(["propose-batch", "--reason", "other", "--as", "cli", "--json"], in: t.box)
+        let cli = command(["propose-batch", "--reason", "--json", "--as", "cli", "--json"], in: t.box)
         let input = Pipe(), output = Pipe()
         cli.standardInput = input
         cli.standardOutput = output
@@ -722,6 +627,7 @@ private final class MCPTestBundleMarker: NSObject {}
         #expect(cli.terminationStatus == 0)
         let submitted = try #require(JSONSerialization.jsonObject(with: data) as? RPC)
         let cliBatch = try #require(submitted["batch"] as? String)
+        #expect(queue.pending.filter { $0.batch == cliBatch }.allSatisfy { $0.reason == "--json" })
         #expect(queue.pending.filter { $0.batch == cliBatch }.map(\.agent) == ["cli", "cli"])
         #expect(t.ops.store.readLock().skills["one"]?.pinned == false)
         #expect(t.ops.store.readLock().skills["two"]?.harnesses == ["codex"])

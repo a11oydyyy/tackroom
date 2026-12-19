@@ -6,6 +6,16 @@ import TackroomKit
 /// the detail pane. Each column draws its own top, so dividers run to the top.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    var body: some View {
+        WindowContent(columns: model.columns)
+            .environmentObject(model.columns)
+            .environmentObject(model.skillQuery)
+    }
+}
+
+private struct WindowContent: View {
+    @ObservedObject var columns: ColumnLayout
+    @EnvironmentObject private var model: AppModel
     @State private var dropTargeted = false
     private var longError: Bool {
         guard let message = model.errorMessage else { return false }
@@ -16,22 +26,25 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if model.sidebarShown {
-                SidebarView()
-                    .frame(width: model.sidebarWidth)
-                    .overlay(alignment: .trailing) {
-                        ColumnResizer(width: $model.sidebarWidth,
-                                      range: AppModel.sidebarRange.lowerBound...max(AppModel.sidebarRange.lowerBound,
-                                             min(AppModel.sidebarRange.upperBound, model.windowWidth - 8 - AppModel.listRange.lowerBound - AppModel.detailMin)),
-                                      reset: 216, showsLine: false)
-                            .offset(x: 4.5)
-                    }
-                    .padding([.leading, .vertical], 8)
-                    .zIndex(2)
-                    .transition(Theme.reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
-            }
+            // 保留側欄的捲動位置，連點開關時只需反轉動畫。
+            SidebarView()
+                .frame(width: columns.sidebarWidth)
+                .overlay(alignment: .trailing) {
+                    ColumnResizer(width: $columns.sidebarWidth,
+                                  range: AppModel.sidebarRange.lowerBound...max(AppModel.sidebarRange.lowerBound,
+                                         min(AppModel.sidebarRange.upperBound, columns.windowWidth - 8 - AppModel.listRange.lowerBound - AppModel.detailMin)),
+                                  reset: 216, showsLine: false)
+                        .offset(x: 4.5)
+                }
+                .padding([.leading, .vertical], 8)
+                .zIndex(2)
+                .frame(width: columns.sidebarShown ? columns.sidebarWidth + 8 : 0,
+                       alignment: Theme.reduceMotion ? .leading : .trailing)
+                .opacity(columns.sidebarShown ? 1 : 0)
+                .allowsHitTesting(columns.sidebarShown)
+                .accessibilityHidden(!columns.sidebarShown)
             // The sidebar answers the click before the page is built.
-            NextFrame {
+            NextFrame(fade: true) {
                 switch model.selection ?? .overview {
                 case .updates: UpdatesView()
                 case .proposals: ProposalsView()
@@ -41,47 +54,47 @@ struct ContentView: View {
                 default: SkillsPage(item: model.selection ?? .overview)
                 }
             }
-            // Pages cross-fade instead of snapping.
+            // 舊頁立即讓出焦點與快捷鍵，新頁準備好後才淡入。
             .id(model.selection ?? .overview)
-            .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2)),
-                                    removal: .opacity.animation(.easeOut(duration: 0.1))))
+            .transition(.identity)
             // With the sidebar hidden, leave room for the traffic lights.
-            .padding(.top, model.sidebarShown ? 0 : 34)
+            .padding(.top, columns.sidebarShown ? 0 : 34)
         }
         .overlay(alignment: .topLeading) {
-            if !model.sidebarShown {
-                SidebarToggleButton(help: L("顯示側欄")) { withAnimation(Theme.spring) { model.sidebarShown = true } }
-                    .padding(.leading, 96).padding(.top, 15)
+            // 讓同一個標題列按鈕留在原位，連點時可以直接反轉進行中的動畫。
+            SidebarToggleButton(progress: columns.sidebarShown ? nil : model.progress, help: columns.sidebarShown ? L("收起側欄") : L("顯示側欄")) {
+                withAnimation(Theme.spring) { columns.sidebarShown.toggle() }
             }
+            .frame(width: columns.sidebarWidth, alignment: .trailing)
+            .padding(.top, 15)
         }
         .background(Theme.win)
         .background(GeometryReader { g in
             Color.clear
-                .onAppear { model.windowWidth = g.size.width }
-                .whenChanged(of: g.size.width) { model.windowWidth = g.size.width }
+                .onAppear { columns.windowWidth = g.size.width }
+                .whenChanged(of: g.size.width) { columns.windowWidth = g.size.width }
         })
         .ignoresSafeArea()
         .overlay { if dropTargeted { DropOverlay() } }
-        // On skill pages the toast centres under the detail pane, clear of the list's filter capsule.
-        .overlay(alignment: .bottom) {
-            VStack(spacing: 0) {
-                if !model.showingInstall && !model.showingCreate && model.adaptation == nil { OperationIndicator() }
-                ToastView()
-            }.padding(.leading, toastInset)
-        }
-        // ⌘K, over everything; a click outside closes it.
+        .disabled(model.paletteShown && model.paletteAvailable)
+        .accessibilityHidden(model.paletteShown && model.paletteAvailable)
         .overlay(alignment: .top) {
-            if model.paletteShown {
-                ZStack(alignment: .top) {
+            ZStack(alignment: .top) {
+                if model.paletteShown && model.paletteAvailable {
                     Color.black.opacity(0.12).ignoresSafeArea()
                         .onTapGesture { model.paletteShown = false }
                         .transition(.opacity)
-                    CommandPalette().padding(.top, 90)
-                        .transition(Motion.float(from: .top, lift: -6))
+                    CommandPalette()
+                        .transition(Motion.float(from: .top, lift: -5))
+                        .padding(.top, 72)
+                        .zIndex(1)
                 }
             }
+            .animation(model.paletteShown ? Theme.selection : Theme.exit, value: model.paletteShown)
         }
-        .animation(model.paletteShown ? Theme.ease : Theme.exit, value: model.paletteShown)
+        .whenChanged(of: model.paletteAvailable, initial: true) {
+            if !model.paletteAvailable { model.paletteShown = false }
+        }
         .onDrop(of: [.fileURL, .url], isTargeted: $dropTargeted.animation(Theme.ease)) { providers in
             guard let provider = providers.first,
                   !provider.hasItemConformingToTypeIdentifier(SkillRowDrag.type) else { return false }
@@ -104,42 +117,28 @@ struct ContentView: View {
             }
         }
         .whenChanged(of: model.selection) {
-            model.pickOnly(model.revealName); model.listFilter = .all
             if model.selection != .activity { model.activitySearch = ""; model.activitySkill = nil }
-            if let name = model.pendingOpen { model.pendingOpen = nil; model.showSkill(name) }
+        }
+        .sheet(item: $model.packConflictReview) { review in
+            PackConflictSheet(review: review).environmentObject(model).environment(\.operationProgress, model.progress)
         }
         .sheet(item: Binding(get: { model.tagPrompt }, set: { model.tagPrompt = $0 })) { prompt in
-            TagPromptSheet(action: prompt.action).environmentObject(model)
+            TagPromptSheet(action: prompt.action).environmentObject(model).environment(\.operationProgress, model.progress)
         }
         // Space (or 快速查看) shows the SKILL.md in Quick Look.
         .quickLookPreview(Binding(get: { model.previewURL }, set: { if $0 == nil { model.previewedSkill = nil } }))
         // Confirmations rise from the bottom right, inside the window: no pop-up.
         .overlay(alignment: .bottomTrailing) {
-            Group {
-                if let plan = model.proposal {
-                    Group {
-                        if plan.mcpFiles != nil { MCPPreviewSheet(plan: plan) }
-                        else if let review = model.deleteReview, review.confirmation == plan { DeleteSheet(review: review) }
-                        else { PlanSheet(plan: plan) }
-                    }
-                    .id(IdentifiedPlan(plan: plan).id)
-                } else if let review = model.updateBatch {
-                    UpdateBatchSheet(review: review).id(review.id)
-                }
-            }
-            .padding(20)
-            .transition(Motion.float(from: .bottomTrailing))
+            ConfirmationCards(feedback: model.feedback)
         }
-        .animation(Theme.spring, value: model.proposal.map { IdentifiedPlan(plan: $0).id })
-        .animation(Theme.spring, value: model.updateBatch?.id)
         .sheet(item: Binding(get: { model.adaptation }, set: { model.adaptation = $0 })) { request in
             AdaptationSheet(request: request)
         }
         .sheet(isPresented: Binding(get: { model.showingInstall }, set: { model.showingInstall = $0 }), onDismiss: { model.bindingPack = nil }) {
-            InstallSheet().environmentObject(model)
+            InstallSheet().environmentObject(model).environment(\.operationProgress, model.progress)
         }
         .sheet(isPresented: Binding(get: { model.showingCreate }, set: { model.showingCreate = $0 })) {
-            CreateSkillSheet().environmentObject(model).overlay(alignment: .top) { OperationIndicator() }
+            CreateSkillSheet().environmentObject(model).environment(\.operationProgress, model.progress)
         }
         .alert("上次的操作未完成", isPresented: Binding(get: { model.recoveryToShow != nil }, set: { _ in })) {
             if model.recoveryToShow?.blocker != nil {
@@ -156,19 +155,19 @@ struct ContentView: View {
         }
         .sheet(isPresented: Binding(get: { longError }, set: { if !$0 { model.errorMessage = nil } })) {
             VStack(alignment: .leading, spacing: 16) {
-                Text(L("無法完成")).font(.headline)
+                Text(L("無法完成")).font(Typeface.heading)
                 ScrollView {
                     let messages = (model.errorMessage ?? "").components(separatedBy: .newlines).filter { !$0.isEmpty }
                     ReviewPages(items: messages, limit: 6) { page in
                         ForEach(Array(page.enumerated()), id: \.offset) { _, line in
-                            Text(line).font(.callout).textSelection(.enabled)
+                            Text(line).font(Typeface.body).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }.frame(maxHeight: 280).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button(L("確定")) { model.errorMessage = nil }.keyboardShortcut(.defaultAction)
+                    PillButton(title: L("確定"), primary: true) { model.errorMessage = nil }.keyboardShortcut(.defaultAction)
                 }
             }.padding(22).frame(width: 510)
         }
@@ -176,15 +175,6 @@ struct ContentView: View {
             Button("確定") { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
-        }
-    }
-}
-
-extension ContentView {
-    private var toastInset: CGFloat {
-        switch model.selection ?? .overview {
-        case .updates, .proposals, .activity, .mcp, .docs: return 0
-        default: return (model.sidebarShown ? model.sidebarWidth + 8 : 0) + model.listColumnWidth
         }
     }
 }
@@ -213,40 +203,6 @@ struct DropOverlay: View {
     }
 }
 
-/// "已套用 X · 可以在 Activity 恢復": slides up, stays 2.5 s.
-struct ToastView: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        if let toast = model.toast {
-            HStack(spacing: 10) {
-                Text(toast)
-                if model.toastUndo != nil {
-                    Button { model.undoToast() } label: {
-                        Text(model.toastUndoReviews ? "復原…" : "復原").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
-                    }
-                    .buttonStyle(.plain)
-                } else if model.toastEntry != nil {
-                    Button { model.undoToast() } label: {
-                        Text("復原…").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
-                    }
-                    .buttonStyle(.plain)
-                    .controlHint(L("先顯示恢復內容，確認後才執行"))
-                } else if !model.toastPlain {
-                    Text("可在「紀錄」中恢復").foregroundStyle(Color(hex: "#F0B38F")).fontWeight(.semibold)
-                }
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(Color(hex: "#F4F3EF"))
-            .padding(.horizontal, 14).padding(.vertical, 7)
-            .background(Capsule().fill(Color(hex: "#1C1B19")).shadow(color: .black.opacity(0.2), radius: 11, y: 8))
-            .padding(.bottom, 22)
-            .transition(Motion.float(from: .bottom, lift: 8))
-            .id(toast)
-        }
-    }
-}
-
 struct TagPromptSheet: View {
     @EnvironmentObject private var model: AppModel
     let action: TagPrompt.Action
@@ -255,15 +211,15 @@ struct TagPromptSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             switch action {
             case .create(let names):
-                Text(L("新增標籤")).font(.headline)
+                Text(L("新增標籤")).font(Typeface.heading)
                 nameField(L("標籤名稱"))
                 if names.count == 1 { Text(L("新增後會套用到此 skill。")) }
                 else if !names.isEmpty { Text(L("新增後會套用到選取的 \(names.count) 個 skill。")) }
             case .rename:
-                Text(L("重新命名標籤")).font(.headline)
+                Text(L("重新命名標籤")).font(Typeface.heading)
                 nameField(L("新名稱"))
             case .delete(let name):
-                Text(L("刪除標籤「\(name)」？")).font(.headline)
+                Text(L("刪除標籤「\(name)」？")).font(Typeface.heading)
                 let n = model.tagBook.count(of: name)
                 Text(n == 0 ? L("僅刪除標籤，skill 本身不受影響。") : L("將從 \(n) 個 skill 移除此標籤，skill 本身不受影響。"))
             }
@@ -272,15 +228,15 @@ struct TagPromptSheet: View {
             }
             HStack {
                 Spacer()
-                Button(L("取消"), role: .cancel) { model.tagPrompt = nil }
+                PillButton(title: L("取消")) { model.tagPrompt = nil }
                     .keyboardShortcut(.cancelAction)
                 switch action {
                 case .create:
-                    Button(L("新增")) { model.saveTagPrompt() }.keyboardShortcut(.defaultAction)
+                    PillButton(title: L("新增"), primary: true) { model.saveTagPrompt() }.keyboardShortcut(.defaultAction)
                 case .rename:
-                    Button(L("改名")) { model.saveTagPrompt() }.keyboardShortcut(.defaultAction)
+                    PillButton(title: L("改名"), primary: true) { model.saveTagPrompt() }.keyboardShortcut(.defaultAction)
                 case .delete:
-                    Button(L("刪除"), role: .destructive) { model.saveTagPrompt() }
+                    PillButton(title: L("刪除"), primary: true, destructive: true) { model.saveTagPrompt() }
                 }
             }
         }
@@ -293,5 +249,100 @@ struct TagPromptSheet: View {
             model.tagPrompt?.text = $0
             model.tagPrompt?.error = nil
         }))
+    }
+}
+
+private struct ConfirmationCards: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var feedback: AppModel.ChangeFeedback
+
+    var body: some View {
+        // A confirmed card stays while its change is written (`AppModel.parting`).
+        let parting = feedback.parting
+        let shownPlan = model.proposal ?? parting?.plan
+        let shownBatch = model.updateBatch ?? parting?.batch
+        ZStack(alignment: .bottomTrailing) {
+            if let plan = shownPlan {
+                Group {
+                    if plan.mcpFiles != nil { MCPPreviewSheet(plan: plan) }
+                    else if let review = feedback.deleteReview, review.confirmation == plan { DeleteSheet(review: review) }
+                    else { PlanSheet(plan: plan) }
+                }
+                .modifier(PartingCard(id: model.proposal == nil ? parting?.id : nil))
+                .id(IdentifiedPlan(plan: plan).id)
+                .transition(parting == nil ? Motion.float(from: .bottomTrailing, lift: 6) : .identity)
+            } else if let review = shownBatch {
+                UpdateBatchSheet(review: review)
+                    .modifier(PartingCard(id: model.updateBatch == nil ? parting?.id : nil))
+                    .id(review.id)
+                    .transition(parting == nil ? Motion.float(from: .bottomTrailing, lift: 6) : .identity)
+            }
+        }
+        .padding(20)
+        .animation(shownPlan == nil ? Theme.exit : Theme.ease, value: shownPlan.map { IdentifiedPlan(plan: $0).id })
+        .animation(shownBatch == nil ? Theme.exit : Theme.ease, value: shownBatch?.id)
+    }
+}
+
+/// A card whose change is being written: it takes no more clicks, its confirm
+/// button turns and checks, and the card leaves when the button settles, at
+/// once if the write failed or ended before anything showed.
+private struct PartingCard: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    let id: UUID?
+    @State private var showed: UUID?
+    @State private var fading: UUID?
+
+    // 讓勾號跟著卡片一起消失。淡出完成後才釋出同一張卡片的提示與復原動作。
+    private func leave(_ id: UUID) {
+        guard model.parting?.id == id, fading != id else { return }
+        if #available(macOS 14, *) {
+            withAnimation(Theme.exit, completionCriteria: .removed) {
+                fading = id
+            } completion: {
+                model.endParting(id)
+            }
+        } else {
+            withAnimation(Theme.exit) { fading = id }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(170))
+                model.endParting(id)
+            }
+        }
+    }
+
+    private var settling: (@MainActor (WorkPhase) -> Void)? {
+        guard let id else { return nil }
+        return { phase in
+            if case .working = phase { showed = id }
+            else if phase == .idle, showed == id { leave(id) }
+        }
+    }
+
+    private struct Key: Equatable {
+        let id: UUID?
+        let writing: Bool
+    }
+
+    // One structure whether parting or not, so the button keeps its state at confirm.
+    func body(content: Content) -> some View {
+        content
+            .disabled(id != nil)
+            .environment(\.workSettling, settling)
+            .opacity(id != nil && fading == id ? 0 : 1)
+            .onAppear { model.cardsOnScreen += 1 }
+            .onDisappear {
+                model.cardsOnScreen -= 1
+                if model.cardsOnScreen == 0, let id { model.endParting(id) }
+            }
+            .task(id: Key(id: id, writing: model.isWriting)) {
+                guard let id, !model.isWriting else { return }
+                if showed == id {
+                    // 按鈕被移除而沒有回報結束時，卡片仍會退場。
+                    do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                leave(id)
+            }
     }
 }

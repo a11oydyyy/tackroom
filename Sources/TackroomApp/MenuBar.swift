@@ -106,33 +106,26 @@ final class StatusDropView: NSView {
 }
 
 enum MenuBarIcon {
-    /// The mark: the app icon's “t” hook, drawn as a template.
+    /// 選單列只保留紙張和收納盒的輪廓，讓系統依背景決定明暗。
     static func image(attention: Bool, hot: Bool = false) -> NSImage {
         let size = NSSize(width: 22, height: 18)
         let image = NSImage(size: size, flipped: true) { rect in
-            let s: CGFloat = 1.0
-            let ox: CGFloat = 3, oy: CGFloat = 1
             if hot {
                 Theme.nsColor(0xA4502A).setFill()
-                NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: 22, height: 18), xRadius: 5, yRadius: 5).fill()
+                NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
             }
-            // The app icon's “t”: stem, crossbar, and a foot that turns up into a hook.
-            let p = NSBezierPath()
-            let x = ox + 6.5 * s, r = 2.6 * s, foot = oy + 10.6 * s
-            p.move(to: NSPoint(x: x, y: oy + 1.2 * s))
-            p.line(to: NSPoint(x: x, y: foot))
-            p.curve(to: NSPoint(x: x + r, y: foot + r), controlPoint1: NSPoint(x: x, y: foot + r * 0.55),
-                    controlPoint2: NSPoint(x: x + r * 0.45, y: foot + r))
-            p.curve(to: NSPoint(x: x + 2 * r, y: foot), controlPoint1: NSPoint(x: x + r * 1.55, y: foot + r),
-                    controlPoint2: NSPoint(x: x + 2 * r, y: foot + r * 0.55))
-            p.line(to: NSPoint(x: x + 2 * r, y: oy + 8.6 * s))
-            p.move(to: NSPoint(x: x - 3 * s, y: oy + 4.6 * s))
-            p.line(to: NSPoint(x: x + 3.4 * s, y: oy + 4.6 * s))
-            p.lineWidth = 1.6
-            p.lineCapStyle = .round
-            p.lineJoinStyle = .round
-            (hot ? NSColor.white : NSColor.labelColor).setStroke()
-            p.stroke()
+            let ink: NSColor = hot ? .white : (attention ? .labelColor : .black)
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let papers = SVGPath(d: "M7.5 2H14.5M5.5 11V5.5Q5.5 4.5 6.5 4.5H15.5Q16.5 4.5 16.5 5.5V11M8.5 7.25H13.5", box: 18)
+            let tray = SVGPath(d: "M3 9.5H8C8 12.5 14 12.5 14 9.5H19V13.5Q19 16 16.5 16H5.5Q3 16 3 13.5Z", box: 18)
+            context.setStrokeColor(ink.cgColor)
+            context.setLineWidth(1.5)
+            context.setLineCap(.round)
+            context.addPath(papers.path(in: rect).cgPath)
+            context.strokePath()
+            context.setFillColor(ink.cgColor)
+            context.addPath(tray.path(in: rect).cgPath)
+            context.fillPath()
             if attention && !hot {
                 NSColor.systemRed.setFill()
                 NSBezierPath(ovalIn: NSRect(x: rect.maxX - 8, y: 1, width: 7, height: 7)).fill()
@@ -168,8 +161,8 @@ struct MenuPanel: View {
             if !model.openDrifted.isEmpty {
                 row(icon: "M8 2 14.5 13.5h-13zM8 6.5v3M8 11.5v.2", tint: Theme.amber,
                     title: L("\(model.openDrifted.count) 個在外部被修改"), sub: model.openDrifted.joined(separator: L("、"))) {
-                    model.listFilter = .attention
-                    open(.overview)
+                    model.openAttention()
+                    open(nil)
                 }
             }
             if !model.pendingProposals.isEmpty {
@@ -193,7 +186,10 @@ struct MenuPanel: View {
 
             Theme.line.frame(height: 1).padding(.vertical, 6).padding(.horizontal, 4)
             menuItem(L("打開 Tackroom"), key: "⌘O") { open(nil) }.keyboardShortcut("o")
-            menuItem(model.isCheckingUpdates ? L("檢查中…") : L("檢查 Skill 更新"), key: "") { model.checkUpdates() }
+            menuItem(model.isCheckingUpdates ? L("檢查中…") : L("檢查 Skill 更新"), key: "") {
+                if !model.isCheckingUpdates { model.checkUpdates() }
+            }
+            .disabled(model.isCheckingUpdates)
             Text(model.lastCheckProblem.map { L("無法檢查：") + $0 }
                  ?? model.lastUpdateCheck.map { L("上次檢查：") + When.text($0) + " " + $0.formatted(date: .omitted, time: .shortened) } ?? L("尚未檢查更新"))
                 .font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.ink3)

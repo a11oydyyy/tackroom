@@ -26,7 +26,7 @@ public enum NewSkill {
 
     /// Instructions to start from.
     public static func starterBody(name: String, description: String) -> String {
-        let title = name.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        let title = name.isEmpty ? L("新 skill") : name.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
         let when = description.trimmingCharacters(in: .whitespacesAndNewlines)
         return "# \(title)\n\n## " + L("什麼時候使用") + "\n" + when + "\n\n## " + L("步驟") + "\n1. \n2. \n3. \n\n## "
             + L("注意事項") + "\n- \n"
@@ -329,7 +329,7 @@ extension Operations {
                       .commitAs(title: L("讓 \(short(full)) 跟上 \(short(mainPath))"), op: .editDoc(path: full, project: nil))]
             let lines = old.map { $0.components(separatedBy: "\n").count } ?? 0
             preview.append(PreviewLine(kind: old == nil ? .add : .change,
-                                       text: old == nil ? L("建立 \(short(full))") : L("以主要文件取代 \(name) 目前的 \(lines) 行（可在紀錄裡恢復）")))
+                                       text: old == nil ? L("建立 \(short(full))") : L("以主要文件取代 \(name) 目前的 \(lines) 行（可在紀錄裡復原）")))
         }
         return Plan(title: title, op: .setting(name: ""), actor: actor, preview: preview, steps: checks + steps,
                     blocker: steps.isEmpty ? L("其他文件已與主要文件一致。") : nil)

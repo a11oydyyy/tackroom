@@ -33,6 +33,27 @@ import Testing
         #expect(rest.count == 0)
     }
 
+    @Test func narrowingTheListDropsHiddenTargetsAndKeepsAVisibleAnchor() throws {
+        let box = try AppTestSandbox()
+        defer { box.remove() }
+        let model = AppModel(home: box.root, adapters: [], defaults: nil)
+        model.selectedSkill = "hidden"
+        model.selectedSkills = ["first", "second", "hidden"]
+        let picks = Counter(model.picks)
+        model.retainVisibleSelection(in: ["other", "second", "first"])
+        #expect(model.selectedSkills == ["first", "second"])
+        #expect(model.selectedSkill == "second")
+        #expect(picks.count == 1)
+        model.retainVisibleSelection(in: ["first", "second"])
+        #expect(model.selectedSkill == "second")
+        #expect(picks.count == 1)
+        model.retainVisibleSelection(in: ["other", "first"])
+        #expect(model.picks.now == Picks.Now(skill: "first"))
+        model.selectedSkills = ["first", "second"]
+        model.retainVisibleSelection(in: [])
+        #expect(model.picks.now == Picks.Now())
+    }
+
     @Test func pickingAnythingLetsGoOfThePack() throws {
         let box = try AppTestSandbox()
         defer { box.remove() }

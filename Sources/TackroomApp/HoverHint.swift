@@ -2,6 +2,11 @@ import AppKit
 import SwiftUI
 
 extension View {
+    func noteHint(_ text: String, date: Date, id: String) -> some View {
+        modifier(HintModifier(text: text, edge: .bottom, id: id, focused: false,
+                              suppressed: false, wash: false, noteDate: date))
+    }
+
     @ViewBuilder
     /// `wash: false` for areas that are not buttons (a column edge), so hovering
     /// them doesn't paint a gray band.
@@ -28,7 +33,7 @@ extension View {
     /// the view itself is never rebuilt as the text comes and goes.
     func momentHint(_ text: String?, edge: VerticalEdge = .bottom) -> some View {
         background {
-            if let text { HintAnchor(text: text, edge: edge, id: nil, focused: false, suppressed: false) }
+            if let text { HintAnchor(text: text, edge: edge, id: nil, focused: false, suppressed: false, noteDate: nil) }
         }
     }
 }
@@ -43,6 +48,7 @@ private struct HintModifier: ViewModifier {
     let focused: Bool
     let suppressed: Bool
     let wash: Bool
+    var noteDate: Date? = nil
     @State private var hovering = false
 
     func body(content: Content) -> some View {
@@ -64,7 +70,7 @@ private struct HintModifier: ViewModifier {
             }
             .background {
                 if hovering || focused || HoverHints.keepsAnchors && id != nil {
-                    HintAnchor(text: text, edge: edge, id: id, focused: focused, suppressed: suppressed)
+                    HintAnchor(text: text, edge: edge, id: id, focused: focused, suppressed: suppressed, noteDate: noteDate)
                 }
             }
             .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
@@ -91,6 +97,7 @@ private struct HintAnchor: NSViewRepresentable {
     let id: String?
     let focused: Bool
     let suppressed: Bool
+    let noteDate: Date?
 
     func makeNSView(context: Context) -> HintAnchorView {
         let view = HintAnchorView()
@@ -99,10 +106,11 @@ private struct HintAnchor: NSViewRepresentable {
     }
 
     func updateNSView(_ view: HintAnchorView, context: Context) {
-        guard view.text != text || view.edge != edge || view.hintID != id
+        guard view.text != text || view.edge != edge || view.hintID != id || view.noteDate != noteDate
             || view.isFocused != focused || view.isSuppressed != suppressed else { return }
         HoverHints.shared.leave(view)
         view.text = text
+        view.noteDate = noteDate
         view.edge = edge
         view.hintID = id
         view.isFocused = focused
@@ -116,8 +124,9 @@ private struct HintAnchor: NSViewRepresentable {
     }
 }
 
-private final class HintAnchorView: NSView {
+final class HintAnchorView: NSView {
     var text = ""
+    var noteDate: Date?
     var edge: VerticalEdge = .bottom
     var hintID: String?
     var isFocused = false
@@ -155,6 +164,25 @@ private final class HintAnchorView: NSView {
             let point = window.mouseLocationOutsideOfEventStream
             if self.hoverRect.contains(self.convert(point, from: nil)) { HoverHints.shared.hover(self, at: point) }
         }
+    }
+}
+
+extension HintAnchorView {
+    /// Laid over part of an AppKit view (a link in a text) and shown as if the
+    /// pointer had just come over it: the same wait and the same panel as `.hint`.
+    func cover(_ rect: NSRect, text: String) {
+        if text != self.text || frame != rect {
+            HoverHints.shared.leave(self)
+            self.text = text
+            frame = rect
+        }
+        guard let window else { return }
+        HoverHints.shared.hover(self, at: window.mouseLocationOutsideOfEventStream)
+    }
+
+    func uncover() {
+        HoverHints.shared.leave(self)
+        frame = .zero
     }
 }
 
@@ -310,7 +338,8 @@ final class HoverHints {
         panel.ignoresMouseEvents = true
         panel.isReleasedWhenClosed = false
         panel.hasShadow = false  // Drawn in the content so snapshots include it, too.
-        let content = NSHostingView(rootView: HintBubble(text: view.text, availableSize: visibleFrame.size))
+        let content = NSHostingView(rootView: HintBubble(text: view.text, availableSize: visibleFrame.size,
+                                                        noteDate: view.noteDate))
         panel.contentView = content
         let size = content.fittingSize
         let anchor = window.convertToScreen(view.convert(view.hoverRect, to: nil))
@@ -367,16 +396,39 @@ private final class HintPanel: NSPanel {
 private struct HintBubble: View {
     let text: String
     let availableSize: NSSize
+    let noteDate: Date?
     static let shadowInset: CGFloat = 10
 
+    @ViewBuilder
     var body: some View {
+        if let noteDate {
+            HStack(alignment: .top, spacing: 10) {
+                Capsule().fill(Theme.brand.opacity(0.5)).frame(width: 1.5)
+                NoteInscription(text: text, date: noteDate, preview: true)
+            }
+            .frame(maxWidth: min(256, max(1, availableSize.width - 48)), alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(14)
+            .background {
+                let paper = RoundedRectangle(cornerRadius: 4, style: .continuous)
+                paper.fill(Theme.paper)
+                    .overlay(paper.strokeBorder(Theme.increaseContrast ? Theme.line : Theme.hair, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.16), radius: 5, y: 3)
+            }
+            .padding(Self.shadowInset)
+        } else {
+            standard
+        }
+    }
+
+    private var standard: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let font = NSFont.systemFont(ofSize: 12)
         let longestLine = text.components(separatedBy: .newlines)
             .map { ($0 as NSString).size(withAttributes: [.font: font]).width }
             .max() ?? 0
         let textWidth = max(1, min(ceil(longestLine), 256, availableSize.width - 44))
-        Text(verbatim: text)
+        return Text(verbatim: text)
             .font(.system(size: 12))
             .foregroundStyle(Theme.ink)
             .lineSpacing(3)

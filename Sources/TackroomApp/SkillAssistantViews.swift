@@ -26,7 +26,7 @@ struct MergeAssistantControl: View {
         }
         .popover(isPresented: $shown) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(L("僅套用於這次合併")).font(.headline)
+                Text(L("僅套用於這次合併")).font(Typeface.heading)
                 SkillAssistantPicker(selection: $selection)
                 Text(L("所選工具會收到有衝突的 SKILL.md 基準、本機與上游版本，包含適配版。"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -73,10 +73,10 @@ struct AdaptationSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(request.name + " · " + request.agent.name).font(.headline)
+            Text(request.name + " · " + request.agent.name).font(Typeface.heading)
             SkillAssistantPicker(selection: $selection).disabled(working)
             Text(L("將 SKILL.md 與適配說明交給 \(selection.label)，檢視差異後再套用。"))
-                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                .font(Typeface.body).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("適配說明")).font(.subheadline.weight(.semibold))
                 TextEditor(text: $instructions)
@@ -89,7 +89,6 @@ struct AdaptationSheet: View {
                 .disabled(working)
             if let problem { Text(problem).foregroundStyle(Theme.red) }
             HStack {
-                if working { ProgressLine(title: L("正在產生適配版…")).frame(maxWidth: 210) }
                 if canClear && !working {
                     Button(L("停用並清除說明")) {
                         let name = request.name, id = request.agent.id
@@ -99,8 +98,9 @@ struct AdaptationSheet: View {
                 }
                 Spacer()
                 Button(L("取消")) { model.adaptation = nil }.keyboardShortcut(.cancelAction)
-                Button(L("產生適配版")) { generate() }
-                    .disabled(working || !model.canUse(selection) || instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button { generate() } label: { WorkLabel(.place(model.progress, WorkPlace.adaptation)) { Text(L("產生適配版")) } }
+                    .disabled(!model.canUse(selection) || instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .marksWork(.place(model.progress, WorkPlace.adaptation))
             }
         }
         .padding(24).frame(width: 460)
@@ -123,16 +123,18 @@ struct AdaptationSheet: View {
     private func generate() {
         let ops = model.operations, agent = selection, name = request.name
         let id = request.agent.id, prompt = instructions, repeatOnUpdate = automatically
+        guard !working else { return }
         problem = nil
         working = true
         Task {
-            let result = await model.tracked(L("正在產生適配版…")) {
+            let result = await model.tracked(L("正在產生適配版…"), at: WorkPlace.adaptation) {
                 Result {
                     try ops.planAdapt(name, harness: id, instructions: prompt, assistant: agent,
                                       automatically: repeatOnUpdate).made(with: ops)
                 }
             }.value
             working = false
+            model.progress.endWithoutCheck(at: WorkPlace.adaptation)
             model.refreshAssistants()
             guard model.adaptation?.id == request.id else { return }
             do {

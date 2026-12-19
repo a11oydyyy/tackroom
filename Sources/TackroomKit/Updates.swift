@@ -90,7 +90,7 @@ public struct UpdateCandidate: Sendable, Hashable, Identifiable {
     public var authorChangesFrom: String { basePath ?? oldPath }
     public var hasLocalEdits: Bool { if case .edited = local { return true } else { return false } }
 
-    public func hasCurrentExplanationBaseline() -> Bool {
+    public func hasCurrentReviewBaseline() -> Bool {
         guard let expected = basePath == nil ? reviewedLocal : baseFingerprint else { return false }
         var info = stat()
         return lstat(authorChangesFrom, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
@@ -185,8 +185,6 @@ public struct UpdateChecker: Sendable {
     public var projectList: ProjectList
     public var adapters: [HarnessAdapter]
     var offlineLockWait: Duration = .seconds(10)
-    /// Where renamed pack members wait for review. Tests keep them in their own folder.
-    var memberParent = FileManager.default.temporaryDirectory
     /// Where skills.sh records what it installed (its folder hashes help find
     /// the upstream version of a skill taken over from it).
     public var skillsShLock: URL
@@ -317,7 +315,7 @@ public struct UpdateChecker: Sendable {
         runChecks(fetch: fetch, includeProjects: includeProjects, globalLock: store.readLock(), inspectPacks: inspectPacks)
     }
 
-    /// Keep this source's exports stable through a local explanation lookup.
+    /// Keep this source's exports stable during a cached update check.
     func withCachedCheck<T>(for name: String, _ use: (UpdateCheckResult) throws -> T) throws -> T {
         let lock = store.readLock()
         guard let entry = lock.skills[name], !entry.pinned, entry.linkedPath == nil, let remote = entry.remoteURL else {
@@ -449,8 +447,7 @@ public struct UpdateChecker: Sendable {
                         _ = try export(tree: tree, with: git, to: destination)
                         return try GitHubSource.discover(in: destination, sourceFolder: pack.settings.sourceFolder)
                     }
-                    let check = try PackCheck(pack: pack, lock: globalLock, commit: commit, found: found, result: result,
-                                              memberParent: memberParent)
+                    let check = try PackCheck(pack: pack, lock: globalLock, commit: commit, found: found, result: result)
                     result.packChecks.append(check)
                     for name in check.removed + check.retired {
                         result.scopedStatus[UpdateScopeKey(name: name)] = .current

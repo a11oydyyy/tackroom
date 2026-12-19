@@ -30,19 +30,22 @@ struct MCPView: View {
 
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                TwoTone(strong: L("MCP"), rest: mine.isEmpty ? L("尚未設定任何 MCP。") :
+                PageTitle(strong: L("MCP"), rest: mine.isEmpty ? L("尚未設定任何 MCP。") :
                         attention.isEmpty ? L("\(mine.count) 個，皆正常。") : L("\(mine.count) 個，\(attention.count) 個需要留意。"),
-                        hint: L("Claude Code 與 Codex 可在此開關或加入；其他 agent 僅顯示。每次修改前都會先列出變更內容，並可在「紀錄」中恢復。"))
+                        hint: L("Claude Code 與 Codex 可在此開關或加入；其他 agent 僅顯示。每次修改前都會先列出變更內容，並可在「紀錄」中復原。"),
+                        page: .mcp)
                     .padding(EdgeInsets(top: 24, leading: 22, bottom: 12, trailing: 22))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle()).dragsWindow()
+                PlaceLine(progress: model.progress, place: WorkPlace.mcpRead, title: L("正在讀取 MCP 設定…"))
+                    .padding(.horizontal, 22)
 
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if filter == .all {
                             section(L("需要留意"), shown.filter(needsAttention), current: current)
                             section(L("正常"), shown.filter { !needsAttention($0) }, current: current)
-                            section(L("隨 plugin 附帶"), plugins, current: current)
+                            section(L("隨外掛附帶"), plugins, current: current)
                         } else {
                             section(filter == .off ? L("關著") : L("需要留意"), shown, current: current)
                         }
@@ -73,11 +76,12 @@ struct MCPView: View {
     private func section(_ title: String, _ groups: [MCPGroup], current: MCPGroup?) -> some View {
         if !groups.isEmpty {
             GroupHeader(title: title, n: groups.count)
-            ForEach(groups) { g in
+            // Named with its section: under the same id in two, a server that moved kept its old row.
+            ForEach(groups.map { (id: title + "/" + $0.id, group: $0) }, id: \.id) { _, g in
                 MCPRow(group: g, isSelected: g.name == current?.name, namespace: ns)
                     .onTapGesture {
                         model.recordInteraction()
-                        withAnimation(Theme.spring) { selected = g.name }
+                        withAnimation(Theme.selection) { selected = g.name }
                     }
             }
         }
@@ -86,7 +90,7 @@ struct MCPView: View {
     private func filterDock(attention: Int) -> some View {
         HStack(spacing: 0) {
             seg(.all, L("全部"))
-            seg(.attention, attention > 0 ? L("需留意 \(attention)") : L("需留意"))
+            seg(.attention, L("需留意"), count: attention)
             seg(.off, L("關著"))
             Rectangle().fill(Theme.hair).frame(width: 0.5, height: 16).padding(.horizontal, 3)
                 .accessibilityHidden(true)
@@ -94,8 +98,9 @@ struct MCPView: View {
                 Image(systemName: "plus")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Theme.brandFill))
+                    .shadow(color: .black.opacity(0.18), radius: 0, y: -0.5)
+                    .frame(width: 30, height: 30)
+                    .background(BrandKey())
                     .hoverWash(Circle(), color: .white.opacity(0.14))
                     .contentShape(Circle())
             }
@@ -108,16 +113,23 @@ struct MCPView: View {
             .overlay(Capsule().strokeBorder(Theme.hair, lineWidth: 0.5)))
     }
 
-    private func seg(_ f: MCPFilter, _ label: String) -> some View {
+    private func seg(_ f: MCPFilter, _ label: String, count: Int = 0) -> some View {
         Button {
             model.recordInteraction()
-            withAnimation(Theme.spring) { filter = f; selected = nil }
+            withAnimation(Theme.selection) { filter = f; selected = nil }
         } label: {
-            Text(label)
+            Swaps(on: count > 0) {
+                if count > 0 { Odometer.inline(L("需留意 \(count)"), count) } else { Text(label) }
+            }
                 .font(.system(size: 12))
                 .foregroundStyle(filter == f ? Theme.ink : Theme.ink2)
                 .frame(width: 82, height: 28)
-                .background { if filter == f { Capsule().fill(Theme.soft).matchedGeometryEffect(id: "thumb", in: thumb) } }
+                .background {
+                    if filter == f {
+                        if Theme.reduceMotion { Capsule().fill(Theme.soft).transition(.opacity) }
+                        else { Capsule().fill(Theme.soft).matchedGeometryEffect(id: "thumb", in: thumb) }
+                    }
+                }
                 .hoverWash(Capsule(), color: filter == f ? .clear : Theme.hover)
                 .contentShape(Capsule())
         }
@@ -175,7 +187,7 @@ struct MCPRow: View {
         if group.floating != nil { return (L("未固定版本"), Theme.amber) }
         if !group.duplicateHarnessIDs.isEmpty { return (L("重複設定"), Theme.amber) }
         if group.allOff { return (L("關著"), Theme.ink3) }
-        if group.isPluginOnly { return (L("隨 plugin 附帶"), Theme.ink3) }
+        if group.isPluginOnly { return (L("隨外掛附帶"), Theme.ink3) }
         return nil
     }
 }
@@ -232,7 +244,7 @@ struct MCPDetail: View {
                 .padding(.top, 14).padding(.trailing, 16)
             }
         }
-        .onAppear { withAnimation(Theme.ease) { appeared = true } }
+        .onAppear { withAnimation(Theme.arrival) { appeared = true } }
         .whenChanged(of: group.servers) { wishes = [:] }
     }
 

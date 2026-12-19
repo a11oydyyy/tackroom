@@ -81,12 +81,12 @@ extension Operations {
         }
     }
 
-    func publishProjectUpdate(_ update: UpdateCandidate, project: Project, review: ProjectUpdateReview,
+    func publishProjectUpdate(_ name: String, project: Project, review: ProjectUpdateReview,
                               title: String, preview: [PreviewLine], original: Lockfile,
                               entry: LockEntry, files: String, fingerprint: String, checks: [Step]) -> Plan {
         let title = L("\(title)（專案 \(project.name)）")
         let backupID = UUID()
-        let backup = store.projectUpdateBackup(project, name: update.name, id: backupID)
+        let backup = store.projectUpdateBackup(project, name: name, id: backupID)
         var fingerprints = ["snapshot": review.snapshotHash, "applied": fingerprint]
         var backups: [Step] = [.publishUpdate(from: review.snapshot, to: backup.appendingPathComponent("snapshot").path,
                                              previous: nil, reviewed: review.snapshotHash)]
@@ -105,8 +105,8 @@ extension Operations {
         var lock = original
         var written = entry
         review.location.record(in: &written, project: project, paths: review.copyPaths)
-        lock.skills[update.name] = written
-        var plan = Plan(title: title, op: .projectUpdate(name: update.name, project: project, backup: backupID,
+        lock.skills[name] = written
+        var plan = Plan(title: title, op: .projectUpdate(name: name, project: project, backup: backupID,
                                                         fingerprints: fingerprints, identity: review.binding.identity),
                     actor: actor, preview: preview, steps: [review.rootCheck] + checks + backups
                     + [.publishUpdate(from: files, to: review.snapshot, previous: review.snapshotHash, reviewed: fingerprint)]
@@ -134,6 +134,7 @@ extension Operations {
               let snapshotBefore = fingerprints["snapshot"] else { return blocked(L("找不到更新時的紀錄。")) }
         guard var current = original.skills[name], current.source == applied.source, current.path == applied.path,
               current.ref == applied.ref, current.installedAt == applied.installedAt, current.installationID == applied.installationID,
+              current.projectSnapshotFingerprint == applied.projectSnapshotFingerprint,
               current.commit == applied.commit, current.contentHash == applied.contentHash, current.upstreamHash == applied.upstreamHash,
               current.harnesses == applied.harnesses, current.projectGitRoot == applied.projectGitRoot,
               current.projectIdentity == applied.projectIdentity, current.projectGitIdentity == applied.projectGitIdentity,

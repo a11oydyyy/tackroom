@@ -31,26 +31,35 @@ struct ReviewPages<Element, Content: View>: View {
             content(items[...])
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Text("\(window.range.lowerBound + 1)–\(window.range.upperBound) / \(window.count)")
-                        .monospacedDigit().foregroundStyle(Theme.ink2)
-                    Spacer(minLength: 0)
-                    Button { page = window.page - 1 } label: {
-                        Label(L("上一頁"), systemImage: "chevron.left").labelStyle(.iconOnly).frame(width: 18)
-                    }
-                    .disabled(window.page == 0)
-                    .help(L("上一頁"))
-                    Button { page = window.page + 1 } label: {
-                        Label(L("下一頁"), systemImage: "chevron.right").labelStyle(.iconOnly).frame(width: 18)
-                    }
-                    .disabled(window.page == window.last)
-                    .help(L("下一頁"))
-                }
-                .font(.system(size: 12)).controlSize(.small)
+                ReviewPager(window: window, page: $page)
                 content(items[window.range])
             }
             .whenChanged(of: items.count) { page = 0 }
         }
+    }
+}
+
+struct ReviewPager: View {
+    let window: ReviewWindow
+    @Binding var page: Int
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("\(window.range.lowerBound + 1)–\(window.range.upperBound) / \(window.count)")
+                .monospacedDigit().foregroundStyle(Theme.ink2)
+            Spacer(minLength: 0)
+            Button { page = window.page - 1 } label: {
+                Label(L("上一頁"), systemImage: "chevron.left").labelStyle(.iconOnly).frame(width: 18)
+            }
+            .disabled(window.page == 0)
+            .controlHint(L("上一頁"), wash: false)
+            Button { page = window.page + 1 } label: {
+                Label(L("下一頁"), systemImage: "chevron.right").labelStyle(.iconOnly).frame(width: 18)
+            }
+            .disabled(window.page == window.last)
+            .controlHint(L("下一頁"), wash: false)
+        }
+        .font(.system(size: 12)).controlSize(.small)
     }
 }
 

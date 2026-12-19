@@ -12,12 +12,15 @@ struct AgentMark: Identifiable {
     var warning = false
     /// A click can't change it; it shakes and says why instead.
     var fixed = false
+    var accessState: String? = nil
     let hint: String
     var id: String { adapter.id }
 }
 
-/// 「使用的 agent」 and one 28 pt icon per agent on one line. Agents that are
-/// on (or half-lit, or need a look) always show; the off ones fill what room
+/// One 28 pt icon per agent on one line, after 「使用的 agent」 for a pack. A
+/// skill's strip has no words: lit icons are the agents that can load it, and
+/// each icon's hint says how. Agents that are on (or half-lit, or need a
+/// look) always show; the off ones fill what room
 /// is left in the usual agent order, and the rest fold into a 「+N」 chip that
 /// opens the full set in place. An icon clicked while this page is shown
 /// keeps its place, so nothing slides away under the pointer.
@@ -25,6 +28,8 @@ struct AgentStrip: View {
     /// What the strip is about: a skill's name or a pack's id.
     let subject: String
     let marks: [AgentMark]
+    /// 單個技能按讀取結果計數，只留圖示；技能包仍按整包開關計數並寫出標籤。
+    var access: SkillAccess? = nil
     /// A change is being previewed or written; the icons wait.
     var busy = false
     /// The right-click menu of an icon, where a click alone can't say everything.
@@ -47,9 +52,12 @@ struct AgentStrip: View {
     /// One icon and the gap before it.
     private static var slot: CGFloat { 30 + 6 }
 
+    /// The room the label takes: a skill's strip has none.
+    private var labelRoom: CGFloat { access == nil ? labelWidth : 0 }
+
     /// Whether every icon fits on the label's line (leaving out the count).
     private var allFit: Bool {
-        width == 0 || labelWidth + CGFloat(marks.count) * Self.slot <= width
+        width == 0 || labelRoom + CGFloat(marks.count) * Self.slot <= width
     }
 
     /// None is on by its own switch, yet some still read it: 「都未開啟」 would be
@@ -62,11 +70,11 @@ struct AgentStrip: View {
     /// and whether 「已開啟 N 個」 has room. Icons come first: the count is
     /// left out when the line is full, since lit and grey icons say the same.
     private var plan: (shown: [AgentMark], folded: [AgentMark], count: Bool) {
-        let iconsWidth = labelWidth + CGFloat(marks.count) * Self.slot
+        let iconsWidth = labelRoom + CGFloat(marks.count) * Self.slot
         if allFit || expanded {
             return (marks, [], width == 0 || (expanded && !allFit) || iconsWidth + 6 + trailingWidth <= width)
         }
-        let room = max(0, Int((width - labelWidth - 6 - chipWidth) / Self.slot))
+        let room = max(0, Int((width - labelRoom - (access == nil ? 6 : 0) - chipWidth) / Self.slot))
         let must = Set(marks.filter { $0.isOn || $0.half || $0.warning || kept.contains($0.id) }.map(\.id))
         var extra = Array(marks.filter { !must.contains($0.id) }.prefix(max(0, room - must.count)).map(\.id))
         var folded = marks.filter { !must.contains($0.id) && !extra.contains($0.id) }
@@ -81,9 +89,11 @@ struct AgentStrip: View {
     var body: some View {
         let (shown, folded, count) = plan
         FlowRow(spacing: 6) {
-            Text(L("使用的 agent")).font(Typeface.aux).foregroundStyle(Theme.ink3)
-                .frame(height: 30).padding(.trailing, 4)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { labelWidth = $0; AgentStripMemory.label = $0 }
+            if access == nil {
+                Text(L("使用的 agent")).foregroundStyle(Theme.ink3)
+                    .font(Typeface.aux).frame(minHeight: 30).padding(.trailing, 4)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { labelWidth = $0; AgentStripMemory.label = $0 }
+            }
             ForEach(shown) { mark in
                 icon(mark)
                     .transition(Theme.reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
@@ -95,7 +105,7 @@ struct AgentStrip: View {
                     }
             }
             // A reason the click did nothing always shows, on the next line if need be.
-            if (count && !onlyHalf) || reason != nil {
+            if (access == nil && count && !onlyHalf) || reason != nil {
                 trailing
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                         if reason == nil { trailingWidth = $0; AgentStripMemory.trailing = $0 }
@@ -103,6 +113,8 @@ struct AgentStrip: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0; AgentStripMemory.width = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(access?.headline ?? L("使用的 agent"))
         .whenChanged(of: subject) { kept = []; shaking = nil; reason = nil }
     }
 
@@ -205,7 +217,8 @@ private struct AgentSwitchIcon: View {
     var shake: CGFloat = 0
     var busy = false
     let action: () -> Void
-    @State private var pops = 0
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     /// Screen check in a stand-in home only: `-mockStripHover <agent id>` draws that icon under the pointer.
@@ -214,20 +227,19 @@ private struct AgentSwitchIcon: View {
 
     var body: some View {
         // Only a switch that a click would change answers the pointer with more than the wash.
-        let live = hovering && !mark.fixed && !busy
+        let live = hovering && enabled && !mark.fixed && !busy
         let isOn = mark.isOn, half = mark.half
-        Button {
-            if !Theme.reduceMotion { pops += 1 }
-            action()
-        } label: {
+        Button(action: action) {
             AgentLogo(adapter: mark.adapter, size: 28, hinted: false)
                 .saturation(isOn || half ? 1 : live ? 0.6 : 0)
                 .opacity(isOn ? 1 : half ? 0.72 : live ? 0.7 : 0.38)
-                .scaleEffect(live && !Theme.reduceMotion ? 1.06 : 1)
-                .offset(y: live && !Theme.reduceMotion ? -1 : 0)
                 .shadow(color: .black.opacity(live && isOn ? 0.12 : 0), radius: 3, y: 2)
                 .overlay(alignment: .bottomTrailing) {
-                    if half || mark.warning {
+                    if half && mark.accessState != nil && !mark.warning {
+                        Circle().fill(Theme.pane).frame(width: 15, height: 15)
+                            .overlay(Image(systemName: "link").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.ink2))
+                            .offset(x: 4, y: 3)
+                    } else if half || mark.warning {
                         Circle().fill(Theme.pane).frame(width: 10, height: 10)
                             .overlay(Circle().strokeBorder(mark.warning ? Theme.amber : Theme.ink3, lineWidth: 1.5))
                             .offset(x: 3, y: 3)
@@ -238,25 +250,24 @@ private struct AgentSwitchIcon: View {
                             .offset(x: 3, y: 3)
                     }
                 }
-                .modifier(AgentPop(pops: pops))
                 .modifier(Shake(amount: shake))
                 .frame(width: 30, height: 30)
                 .background {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(Theme.hover)
                         .frame(width: 36, height: 36)
-                        .opacity(hovering ? 1 : 0)
+                        .opacity(live ? 1 : 0)
                 }
                 .contentShape(Rectangle())
                 .animation(Theme.ease, value: isOn)
         }
-        .buttonStyle(.plain)
-        .onHover { h in withAnimation(h ? .tackroomSpring(duration: 0.22, bounce: 0.3) : Theme.hoverFade) { hovering = h } }
+        .buttonStyle(AgentPressStyle(active: enabled && !mark.fixed && !busy, hovering: hovering, reduceMotion: reduceMotion))
+        .onHover { h in withAnimation(Theme.hoverFade) { hovering = h } }
         .onAppear { if Self.demoHover == mark.id { hovering = true } }
         .disabled(busy)
         .hint(mark.hint, wash: false)
         .accessibilityLabel(mark.adapter.name)
-        .accessibilityValue(mark.fixed ? (isOn ? L("開啟，唯讀") : L("關閉，唯讀")) : (isOn ? L("開啟") : L("關閉")))
+        .accessibilityValue(mark.accessState ?? (mark.fixed ? (isOn ? L("開啟，唯讀") : L("關閉，唯讀")) : (isOn ? L("開啟") : L("關閉"))))
         .accessibilityHint(mark.hint)
         .agentToggleTrait()
     }
@@ -279,22 +290,19 @@ private struct Shake: GeometryEffect {
     }
 }
 
-private struct AgentPop: ViewModifier {
-    let pops: Int
+private struct AgentPressStyle: ButtonStyle {
+    let active: Bool
+    let hovering: Bool
+    let reduceMotion: Bool
 
-    func body(content: Content) -> some View {
-        if #available(macOS 14, *) {
-            content.keyframeAnimator(initialValue: CGFloat(1), trigger: pops) { content, scale in
-                content.scaleEffect(scale)
-            } keyframes: { _ in
-                KeyframeTrack {
-                    CubicKeyframe(0.88, duration: 0.08)
-                    CubicKeyframe(1.04, duration: 0.11)
-                    CubicKeyframe(1, duration: 0.09)
-                }
-            }
-        } else {
-            content
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        let state = ControlFeedback.resolve(enabled: active, hovering: hovering, pressed: configuration.isPressed)
+        let lift = state == .hover && !reduceMotion
+        configuration.label
+            .scaleEffect(lift ? 1.035 : 1 - 0.035 * state.depth(reduceMotion: reduceMotion))
+            .offset(y: lift ? -0.75 : state.depth(reduceMotion: reduceMotion))
+            .opacity(state == .pressed ? 0.8 : 1)
+            .contentShape(Rectangle())
+            .animation(active ? state.animation : nil, value: state)
     }
 }

@@ -6,8 +6,8 @@ public struct MergeResult: Sendable, Hashable {
     public var path: String
     public var hash: String
     public let localFingerprint: String
-    fileprivate let baseFingerprint: String
-    fileprivate let newFingerprint: String
+    let baseFingerprint: String
+    let newFingerprint: String
     /// Files both sides changed in the same place (or one deleted and the
     /// other edited); nothing is merged when any are listed.
     public var conflicts: [String]
@@ -42,7 +42,7 @@ public enum Merger {
     /// Three-way merge of skill folders. A file changed on one side only
     /// takes that side; changed on both, its lines are merged with
     /// `git merge-file` when the changes don't overlap.
-    public static func merge(base: String, local: String, new: String, into out: URL) throws -> MergeResult {
+    public static func merge(base: String, local: String, new: String, into out: URL, preserveLocalFiles: Bool = false) throws -> MergeResult {
         guard let localFingerprint = try Scanner.removalFingerprint(at: local) else { throw FoundSkill.changed }
         guard let baseFingerprint = try? Scanner.removalFingerprint(at: base),
               let newFingerprint = try? Scanner.removalFingerprint(at: new) else { throw UpdateVerificationUnavailable() }
@@ -54,7 +54,7 @@ public enum Merger {
         let b = try Differ.files(in: base)
         let n = try Differ.files(in: new)
         let l = try Differ.files(in: local).filter { path, _ in
-            b[path] != nil || n[path] != nil || !Differ.isIgnoredPath(path)
+            preserveLocalFiles || b[path] != nil || n[path] != nil || !Differ.isIgnoredPath(path)
         }
         var conflicts: [String] = [], fromUpstream: [String] = [], kept: [String] = []
         var resolvedBy: SkillAssistant?
@@ -127,7 +127,7 @@ public enum Merger {
             case .bytes(let data):
                 try data.write(to: url, options: .withoutOverwriting)
                 if let mode = file.mode { try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path) }
-            case .digest, .withheld:
+            case .digest:
                 throw FoundSkill.changed
             }
         }

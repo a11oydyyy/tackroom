@@ -1,13 +1,57 @@
 import SwiftUI
 import TackroomKit
 
+/// 同名技能在不同頁面可能只列出部分副本，來源只供相同的副本組合使用。
+struct OriginKey: Hashable, Sendable {
+    let name: String
+    let entries: [String]
+    let project: Bool
+    let text: String?
+    let date: Date?
+
+    init(_ group: SkillGroup, mark: SkillNotes.Note?) {
+        name = group.name
+        entries = group.placements.map(\.id)
+        project = group.hasProjectCopy
+        text = mark?.text
+        date = mark?.date
+    }
+}
+
+/// 重新掃描時只預讀上次實際用過的資料。依本次掃描重新判定來源，
+/// 即使技能檔本身未變，也能反映安裝紀錄、Git 遠端和使用者註記的變更。
+struct ScanMetadata: Sendable {
+    var dates: [String: Date?] = [:]
+    var records: ProvenanceRecords?
+    var origins: [OriginKey: SkillProvenance] = [:]
+
+    init(global: [HarnessResult], lock: Lockfile, visibility: [String: Bool], marksURL: URL,
+         requestedOrigins: Set<String>, requestedDates: Set<String>) {
+        for file in requestedDates {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: file)
+            dates[file] = .some(attributes?[.modificationDate] as? Date)
+        }
+        guard !requestedOrigins.isEmpty else { return }
+        let placements = global.flatMap(\.placements).filter {
+            requestedOrigins.contains($0.copy.name) && lock.skills[$0.copy.name] == nil && visibility[$0.harnessID] != false
+        }
+        let records = ProvenanceRecords.load()
+        self.records = records
+        let marks = SkillNotes(url: marksURL)
+        for group in Overview.groups(placements: placements, harnessOrder: global.map(\.id)) {
+            let mark = marks.note(of: group.name)
+            origins[OriginKey(group, mark: mark)] = records.origin(of: group, mark: mark)
+        }
+    }
+}
+
 extension AppModel {
     /// Where an unmanaged skill came from; nil for a managed one, whose
     /// source Tackroom recorded itself. Cached until the next scan.
     func provenance(of group: SkillGroup) -> SkillProvenance? {
         guard group.managementEntry == nil, !group.placements.isEmpty else { return nil }
         let mark = originMarks.note(of: group.name)
-        let id = [group.name, group.hasProjectCopy ? "p" : "", mark?.text ?? ""].joined(separator: "\u{1F}")
+        let id = OriginKey(group, mark: mark)
         if let hit = provenanceCache[id] { return hit }
         if provenanceRecords == nil { provenanceRecords = Paths.$scopedHome.withValue(home) { ProvenanceRecords.load() } }
         let found = Paths.$scopedHome.withValue(home) { provenanceRecords!.origin(of: group, mark: mark) }
@@ -21,10 +65,9 @@ extension AppModel {
         var book = SkillNotes(url: originMarks.url)
         do {
             try book.set(text, for: name)
-            progress.saved()
             withAnimation(Theme.ease) { originMarks = book }
         } catch {
-            errorMessage = L("來源沒有存好：\(error.localizedDescription)")
+            fail(L("來源沒有存好：\(error.localizedDescription)"))
         }
     }
 

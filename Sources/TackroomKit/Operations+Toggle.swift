@@ -288,7 +288,7 @@ extension Operations {
         // Warnings repeat when many skills share a folder; keep each once.
         var seen = Set<String>()
         preview = preview.filter { seen.insert($0.id).inserted }
-        let blocker: String? = strict && !skipped.isEmpty ? L("無法完整恢復：") + skipped[0]
+        let blocker: String? = strict && !skipped.isEmpty ? L("無法完整復原：") + skipped[0]
             : done.isEmpty && repaired.isEmpty ? (skipped.first ?? L("沒有需要切換的開關。")) : nil
         // Only entries put back: kept in History, nothing to undo.
         let op: JournalOp = steps.contains(where: { if case .projectScope = $0 { return true }; return false })

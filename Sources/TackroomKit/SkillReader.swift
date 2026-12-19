@@ -217,34 +217,6 @@ public enum SkillReader {
         }
     }
 
-    static func diffFiles(at root: String, storeRoot: URL? = nil) throws -> [String: Differ.ReviewFile] {
-        try withEntry(at: root, managed: true, storeRoot: storeRoot) { fd, path, directory in
-            guard directory else { throw unavailable }
-            var files: [String: Differ.ReviewFile] = [:]
-            try walk(in: fd, prunePrivate: false) { path, entry, _ in
-                switch entry {
-                case .withheld:
-                    files[path] = .init(content: .withheld)
-                case .link(let target):
-                    files[path] = .init(content: .link(target))
-                case .file(let child, let info):
-                    let handle = FileHandle(fileDescriptor: child, closeOnDealloc: false)
-                    let limit = Differ.maxReviewBytes
-                    let initial = try handle.read(upToCount: limit + 1) ?? Data()
-                    let content: Differ.ReviewFile.Content = initial.count <= limit
-                        ? .bytes(initial) : .digest(try digestFile(handle, leading: initial))
-                    files[path] = .init(content: content, mode: Int(info.st_mode & 0o777))
-                }
-            }
-            // Reject a root replaced during enumeration, even though its open descriptor
-            // could still return the original directory's contents.
-            var opened = stat(), current = stat()
-            guard fstat(fd, &opened) == 0, lstat(path, &current) == 0,
-                  opened.st_dev == current.st_dev, opened.st_ino == current.st_ino else { throw unavailable }
-            return files
-        }
-    }
-
     private static func withFile<T>(_ parts: [String], in dir: Int32, _ use: (Int32, Int) throws -> T) throws -> T {
         var parent = dir
         defer { if parent != dir { close(parent) } }

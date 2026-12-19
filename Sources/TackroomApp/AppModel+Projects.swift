@@ -46,21 +46,21 @@ extension AppModel {
     private func saveProjects(_ next: [Project], scopedURL: URL? = nil, then publish: @escaping @MainActor () -> Void) {
         guard !isWriting else {
             scopedURL?.stopAccessingSecurityScopedResource()
-            errorMessage = L("請等候目前的變更完成。")
+            fail(L("請等候目前的變更完成。"))
             return
         }
-        let ops = operations, prior = projects, list = projectList
+        let ops = operations, prior = projects, list = projectList, place = progress.takePressed()
         isWriting = true
         Task {
             defer { scopedURL?.stopAccessingSecurityScopedResource() }
-            let failure = await tracked(L("正在儲存專案清單…"), writing: true) { () -> ([Project], String)? in
+            let failure = await tracked(L("正在儲存專案清單…"), writing: true, at: place) { () -> ([Project], String)? in
                 do { try ops.saveProjects(next, replacing: prior); return nil }
                 catch { return (list.load(), error.localizedDescription) }
             }.value
             isWriting = false
             if let (disk, reason) = failure {
                 projects = disk
-                errorMessage = L("無法儲存專案清單：\(reason)")
+                fail(L("無法儲存專案清單：\(reason)"))
             } else {
                 projects = next
                 publish()

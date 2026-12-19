@@ -37,15 +37,15 @@ extension Operations {
     }
 
     private func blockedUndo(_ entry: ActivityEntry, _ why: String) -> Plan {
-        Plan(title: L("恢復：\(entry.title)"), op: .undo(of: entry.id), actor: actor, preview: [], steps: [], blocker: why)
+        Plan(title: L("復原：\(entry.title)"), op: .undo(of: entry.id), actor: actor, preview: [], steps: [], blocker: why)
     }
 
     private func planUndo(_ entry: ActivityEntry, project: Project?, lock: Lockfile, tags: TagBook?, removalID: UUID) -> Plan {
-        let title = L("恢復：\(entry.title)")
+        let title = L("復原：\(entry.title)")
         func blocked(_ why: String) -> Plan {
             blockedUndo(entry, why)
         }
-        guard entry.canUndo, let op = entry.op else { return blocked(L("此紀錄無法恢復。")) }
+        guard entry.canUndo, let op = entry.op else { return blocked(L("此紀錄無法復原。")) }
         func canReverseSwitch(_ name: String, _ harness: String, _ on: Bool) -> Bool {
             guard let current = lock.skills[name],
                   matchesInstallation(name, current: current, commit: entry.id, project: nil),
@@ -56,6 +56,9 @@ extension Operations {
         }
         var plan: Plan
         switch op {
+        case .versionChange(let name, let receipt):
+            do { plan = try planUndoPackImport([name], receipt: receipt, entry: entry, lock: lock) }
+            catch { return blocked(error.localizedDescription) }
         case .packImport(let names, let receipt):
             do { plan = try planUndoPackImport(names, receipt: receipt, entry: entry, lock: lock) }
             catch { return blocked(error.localizedDescription) }
@@ -63,7 +66,7 @@ extension Operations {
             do { plan = try planUndoScope(names, entry: entry, lock: lock) }
             catch { return blocked(error.localizedDescription) }
         case .toggle(let name, let harness, let on):
-            guard canReverseSwitch(name, harness, on) else { return blocked(L("此紀錄無法恢復。")) }
+            guard canReverseSwitch(name, harness, on) else { return blocked(L("此紀錄無法復原。")) }
             plan = planToggle(name, harness: harness, on: !on, base: lock)
         case .add(let name):
             plan = planRemove(name, base: lock)
@@ -100,7 +103,7 @@ extension Operations {
         case .pin(let name, let wasPinned):
             guard let applied = (try? store.git.run(["show", "\(entry.id):tackroom.lock"])).flatMap({ Lockfile.parse($0).skills[name] }),
                   let current = lock.skills[name], current == applied else {
-                return blocked(L("「\(name)」在預覽後已有變更，請重新檢視恢復內容。"))
+                return blocked(L("「\(name)」在預覽後已有變更，請重新檢視復原內容。"))
             }
             plan = planPin(name, pinned: wasPinned, original: lock)
             plan.preview = [PreviewLine(kind: .change, text: plan.title)]
@@ -121,27 +124,27 @@ extension Operations {
         case .adopt(let name, let originals, let links):
             plan = planUnadopt(name, originals: originals, links: links, commit: entry.id)
         case .projectAdd(let name, _):
-            guard let project else { return blocked(L("此紀錄無法恢復。")) }
+            guard let project else { return blocked(L("此紀錄無法復原。")) }
             plan = planProjectRemove(name, project: project, keepingAs: removalID)
         case .projectRemove(let name, let recordedProject):
-            guard let project else { return blocked(L("此紀錄無法恢復。")) }
+            guard let project else { return blocked(L("此紀錄無法復原。")) }
             plan = planProjectRestore(name, project: project, recordedProject: recordedProject, removedIn: entry.id)
         case .update(let name, let renamed):
             plan = planRevertUpdate(name, updatedIn: entry.id, renamedTo: renamed, base: lock)
         case .projectUpdate(let name, _, let backup, let fingerprints, _):
-            guard let project else { return blocked(L("此紀錄無法恢復。")) }
+            guard let project else { return blocked(L("此紀錄無法復原。")) }
             plan = planRevertProjectUpdate(name, project: project,
                                            updatedIn: entry.id, backupID: backup, fingerprints: fingerprints)
         case .setting, .projectSetting:
-            return blocked(L("此紀錄無法恢復。"))
+            return blocked(L("此紀錄無法復原。"))
         case .editDoc(let path, let recordedProject):
             guard recordedProject.map({ Paths.realpath($0.path) == project?.path }) ?? true else {
-                return blocked(L("專案位置在預覽後已有變更，請重新檢視恢復內容。"))
+                return blocked(L("專案位置在預覽後已有變更，請重新檢視復原內容。"))
             }
             plan = planRevertDoc(path: path, project: project, editedIn: entry.id)
         case .toggleMany(let changes, _):
             guard changes.allSatisfy({ canReverseSwitch($0.name, $0.harness, $0.on) }) else {
-                return blocked(L("此紀錄無法恢復。"))
+                return blocked(L("此紀錄無法復原。"))
             }
             plan = planToggleMany(changes.reversed().map { ToggleChange(name: $0.name, harness: $0.harness, on: !$0.on) },
                                   strict: true, base: lock)
@@ -160,7 +163,7 @@ extension Operations {
         case .mcp(let changes):
             return planMCPUndo(entry, changes: changes)
         case .undo, .mcpUndo:
-            return blocked(L("此紀錄本身即為恢復操作。"))
+            return blocked(L("此紀錄本身即為復原操作。"))
         }
         // 比對的收據就是移除計畫用作寫入前提的那一份。
         switch op {
@@ -171,6 +174,7 @@ extension Operations {
         default: break
         }
         plan.title = title
+        if case .projectUpdate(let name, _, _, _, _) = op { plan.undoProjectUpdateName = name }
         plan.op = .undo(of: entry.id)
         plan.undoProject = project
         plan.projectBinding = project.flatMap { ProjectBinding($0.path) }
@@ -191,14 +195,14 @@ extension Operations {
     /// Build the actual undo plans in the order they will run.
     public func prepareUndoBatch(_ entries: [ActivityEntry]) throws -> BatchUndoReview {
         guard let batch = entries.first?.batch, entries.allSatisfy({ $0.batch == batch }) else {
-            throw TackroomError.conflict(L("此紀錄無法恢復。"))
+            throw TackroomError.conflict(L("此紀錄無法復原。"))
         }
         return try prepareUndoBatch(batch)
     }
 
     public func prepareUndoBatch(_ batch: String) throws -> BatchUndoReview {
         let targets = try Activity.batchEntries(batch, store: store).filter(\.canUndo)
-        guard !targets.isEmpty else { throw TackroomError.conflict(L("此紀錄無法恢復。")) }
+        guard !targets.isEmpty else { throw TackroomError.conflict(L("此紀錄無法復原。")) }
         var lock = store.readLock()
         var tags = readTagBook()
         var items: [BatchUndoReview.Item] = []
@@ -236,14 +240,14 @@ extension Operations {
                 try execute(item.plan) {
                     let targets = try Activity.batchEntries(review.batch, ids: ids, store: store)
                     guard let current = targets.first(where: { $0.id == entry.id && $0.canUndo }) else {
-                        throw TackroomError.conflict(L("此紀錄無法恢復。"))
+                        throw TackroomError.conflict(L("此紀錄無法復原。"))
                     }
                     let plan = planUndo(current, lock: store.readLock(), removalID: item.removalID)
                     if let blocker = plan.blocker { throw TackroomError.conflict(blocker) }
                     guard plan.preview == item.plan.preview, plan.undoProject == item.plan.undoProject,
                           plan.projectBinding == item.plan.projectBinding,
                           undoEffects(plan) == undoEffects(item.plan) else {
-                        throw TackroomError.conflict(L("恢復內容在預覽後已有變更，請重新檢視。"))
+                        throw TackroomError.conflict(L("復原內容在預覽後已有變更，請重新檢視。"))
                     }
                 }
             } catch {
@@ -314,7 +318,7 @@ extension Operations {
 
     private func completedInstallUndo(_ name: String, entry: ActivityEntry, project: Project?,
                                       abandoned: [Pending]) throws -> [Step]? {
-        let conflict = TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視恢復內容。"))
+        let conflict = TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視復原內容。"))
         var recovered: [Step]?
         for pending in abandoned where pending.plan.op == .undo(of: entry.id) && pending.plan.undoProject?.id == project?.id {
             guard pending.done > 0, pending.done <= pending.plan.steps.count else { continue }
@@ -364,7 +368,7 @@ extension Operations {
     func verifyInstallation(_ name: String, id: String?, recordedIn commit: String, lock: Lockfile) throws {
         guard let current = lock.skills[name], current.installationID == id,
               id != nil || matchesInstallation(name, current: current, commit: commit, project: nil) else {
-            throw TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視恢復內容。"))
+            throw TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視復原內容。"))
         }
     }
 

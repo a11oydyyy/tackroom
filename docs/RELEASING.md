@@ -20,7 +20,7 @@ Keep the official bundle ID `local.tackroom.app` and its existing Sparkle public
 2. Package the finished app and write a short HTML fragment with the changes. From the repository root run the following commands, substituting the new version.
 
    ```sh
-   version=0.2.7
+   version=0.2.8
    archive="build/Tackroom-$version-macOS.zip"
    ditto -c -k --keepParent --norsrc build/Tackroom.app "$archive"
    (cd build && shasum -a 256 "Tackroom-$version-macOS.zip" > "Tackroom-$version-macOS.zip.sha256")
@@ -55,7 +55,7 @@ Each release:
 ```bash
 TACKROOM_SIGN_ID="Developer ID Application: <Name> (<TEAMID>)" \
 TACKROOM_BUNDLE_ID=io.github.<user>.tackroom ./scripts/build-app.sh
-TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.7
+TACKROOM_NOTARY_PROFILE=tackroom ./scripts/notarize.sh 0.2.8
 ```
 
 `notarize.sh` uploads the app, waits for Apple, staples the ticket, checks it
@@ -64,7 +64,7 @@ with Gatekeeper, and writes `build/Tackroom-<version>-macOS.zip` and its
 
 ## App icon
 
-`scripts/AppIcon.swift` draws the icon. After changing it:
+The app icon is built from the transparent 2048 × 2048 RGBA master in `scripts/icon/master.png`. The sidebar loads the same `Resources/AppIcon.icns` as the Dock. The menu bar uses a monochrome tray template in `MenuBar.swift`. For a standalone PNG use `swift scripts/AppIcon.swift <out.png> <pixels>`. Rebuild `Resources/AppIcon.icns` with Python 3 and Pillow or uv, then run the app build again.
 
 ```bash
 ./scripts/make-icon.sh

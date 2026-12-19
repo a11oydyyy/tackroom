@@ -8,11 +8,14 @@ struct ProposalsView: View {
     @State private var selected: String?
     @Namespace private var ns
 
-    private struct Row: Identifiable {
+    struct Row: Identifiable {
         let items: [Proposal]
         var first: Proposal { items[0] }
         var pending: Bool { first.status == .pending }
         var id: String { first.batch.map { (pending ? "pending-" : "decided-") + $0 } ?? first.id }
+        /// A decided request moves to the other section. Under the same id in both, the
+        /// list kept the old row and went on saying 待處理.
+        var listID: String { (pending ? "pending-" : "decided-") + id }
     }
 
     var body: some View {
@@ -25,23 +28,23 @@ struct ProposalsView: View {
             ?? visible.first { group in selected == nil && group.items.contains { $0.id == model.launchProposalID } }
             ?? visible.first
         HStack(spacing: 0) {
-            ListColumn(strong: L("Agent 請求"), rest: pending.isEmpty ? L("目前沒有。") : L("\(model.pendingProposals.count) 個待處理。"),
-                       hint: L("Agent 變更 skill 前會先送出請求，經同意後才執行。") + "\n\n"
-                           + L("例如要求 Codex 安裝某個 skill 時，Codex 不會直接修改，而是在此送出請求，經同意後才執行。若要讓 agent 能送出請求，請在「設定」安裝「Agent 命令列工具」。")) {
+            ListColumn(strong: L("Agent 請求"), rest: pending.isEmpty ? "" : L("\(model.pendingProposals.count) 個待處理。"),
+                       hint: L("在「設定」安裝「Agent 命令列工具」，讓 agent 提交請求。"), page: .proposals) {
                 if !pending.isEmpty { GroupHeader(title: L("待處理"), n: model.pendingProposals.count) }
-                ForEach(pending) { row($0, selected: $0.id == current?.id) }
+                ForEach(pending, id: \.listID) { row($0, selected: $0.id == current?.id) }
                 if !decided.isEmpty { GroupHeader(title: L("已處理"), n: decided.reduce(0) { $0 + $1.items.count }) }
-                ForEach(decided.prefix(50)) { row($0, selected: $0.id == current?.id) }
+                ForEach(decided.prefix(50), id: \.listID) { row($0, selected: $0.id == current?.id) }
             } footer: { EmptyView() }
             DetailPane {
                 if let current {
                     if current.first.batch != nil {
                         ProposalBatchReview(items: current.items).id(current.id)
                     } else {
-                        ProposalReview(proposal: current.first).id(current.id + current.first.status.rawValue)
+                        // Deciding keeps the page: its buttons sink and the result fades in.
+                        ProposalReview(proposal: current.first).id(current.id)
                     }
                 } else {
-                    EmptyDetail(title: L("沒有 agent 的請求"), hint: L("Agent 變更 skill 前會先送出請求，經同意後才執行。"))
+                    EmptyDetail(title: L("沒有 agent 的請求"), hint: L("同意請求後才會執行變更。"))
                 }
             }
         }
@@ -65,7 +68,7 @@ struct ProposalsView: View {
         let p = group.first
         let adapter = model.adapter(p.agent)
         return TileRow(icon: "M2 9.5 3.8 3h8.4L14 9.5V13H2zM2 9.5h3.5l1 1.5h3l1-1.5H14",
-                       color: adapter.map { Color(hex: AgentLogo.color($0)) } ?? Theme.ink2,
+                       color: adapter.map { AgentLogo.color($0) } ?? Theme.ink2,
                        isSelected: isSelected, namespace: ns) {
             HStack {
                 Text(proposalAgentName(p, model: model)).font(.system(size: 13.5, weight: .semibold))
@@ -78,7 +81,7 @@ struct ProposalsView: View {
             }
             Text(group.items.prefix(2).map { model.readable($0.summary) }.joined(separator: " · "))
                 .font(.system(size: 12)).foregroundStyle(Theme.ink2).lineLimit(1).frame(height: 17)
-            Text(p.batch != nil && !group.pending ? batchStatus(group.items) : proposalStatusText(p.status))
+            SwapText(p.batch != nil && !group.pending ? batchStatus(group.items) : proposalStatusText(p.status))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(group.pending ? Theme.brand : group.items.contains { $0.status == .failed } ? Theme.red : Theme.ink3)
                 .frame(height: 16).padding(.top, 3)
@@ -86,7 +89,7 @@ struct ProposalsView: View {
         .opacity(group.pending ? 1 : 0.7)
         .onTapGesture {
             model.recordInteraction()
-            withAnimation(Theme.spring) { selected = group.id }
+            withAnimation(Theme.selection) { selected = group.id }
         }
     }
 
@@ -157,11 +160,15 @@ struct ProposalReview: View {
                                 PreviewList(lines: plan.preview)
                             }
                         } else {
-                            ProgressView().frame(maxWidth: .infinity).padding()
+                            WorkLine(progress: model.progress, place: WorkPlace.proposalPreview, title: L("正在準備請求預覽…"))
+                                .frame(maxWidth: 260).padding(.vertical, 12)
                         }
                     } else if let note = proposal.note {
-                        label(L("結果"))
-                        Text(note).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                        VStack(alignment: .leading, spacing: 0) {
+                            label(L("結果"))
+                            Text(note).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                        }
+                        .transition(.opacity)
                     }
                     Color.clear.frame(height: 90)
                 }
@@ -171,15 +178,18 @@ struct ProposalReview: View {
             if proposal.status == .pending {
                 ActionDock {
                     PillButton(title: L("不同意")) { model.reject(proposal) }
+                        .waitsWhile(model.directWriteBlocked) { model.waitReason }
                     PillButton(title: L("同意"), primary: true) {
                         if let plan { model.approve(proposal, plan: plan) }
                     }
-                    .disabled(plan == nil || plan?.blocker != nil || model.isWriting)
+                    .disabled(plan == nil || plan?.blocker != nil)
+                    .waitsWhile(model.directWriteBlocked) { model.waitReason }
                 }
+                .transition(Motion.rise(3))
             }
         }
         .task(id: previewAttempt) {
-            withAnimation(Theme.ease) { appeared = true }
+            withAnimation(Theme.arrival) { appeared = true }
             guard proposal.status == .pending else { return }
             plan = await model.preparePlan(for: proposal)
         }

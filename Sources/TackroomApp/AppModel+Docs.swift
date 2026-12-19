@@ -21,7 +21,8 @@ extension AppModel {
 
     func refreshDocs() {
         let list = projects
-        Task {
+        docRead?.cancel()
+        docRead = Task {
             let (global, perProject) = await tracked(L("正在讀取說明文件…"), priority: .utility) { () -> ([AgentDoc], [UUID: [AgentDoc]]) in
                 var out: [UUID: [AgentDoc]] = [:]
                 for p in list {
@@ -29,6 +30,7 @@ extension AppModel {
                 }
                 return (AgentDocs.global(), out)
             }.value
+            guard !Task.isCancelled else { return }
             self.globalDocs = global
             self.projectDocs = perProject
         }
@@ -42,13 +44,19 @@ extension AppModel {
         return try? String(contentsOfFile: doc.path, encoding: .utf8)
     }
 
-    func saveDoc(_ doc: AgentDoc, text: String, done: @escaping @MainActor (Error?) -> Void) {
+    func saveDoc(_ doc: AgentDoc, text: String, expected: String? = nil, done: @escaping @MainActor (Error?) -> Void) {
+        guard !directWriteBlocked else {
+            done(TackroomError.conflict(waitReason))
+            return
+        }
         let ops = operations
         let p = doc.projectID.flatMap(project)
         Task {
-            let plan = await tracked(L("正在準備變更預覽…")) { ops.planEditDoc(path: doc.path, newContents: text, project: p).made(with: ops) }.value
-            run(plan) { error in
-                if error == nil { self.docDrafts[doc.path] = nil }
+            let plan = await tracked(L("正在準備變更預覽…"), at: WorkPlace.docSave(doc.path)) {
+                ops.planEditDoc(path: doc.path, newContents: text, project: p, expected: expected).made(with: ops)
+            }.value
+            run(plan, at: WorkPlace.docSave(doc.path)) { error in
+                if error == nil, self.docDrafts[doc.path] == text { self.docDrafts[doc.path] = nil }
                 done(error)
             }
         }
@@ -82,8 +90,9 @@ extension AppModel {
     /// The usage report only establishes a count for names it looked for,
     /// with readable logs for all agents that can load this row.
     func knownUsage(of group: SkillGroup) -> Int? {
+        guard usageCounting, usageCounted.contains(group.name) else { return nil }
         let agents = group.activeHarnessIDs
-        guard usageCounting, usageCounted.contains(group.name), !agents.isEmpty,
+        guard !agents.isEmpty,
               agents.allSatisfy(usageReadable.contains) else { return nil }
         return usage[group.name] ?? 0
     }
@@ -118,7 +127,7 @@ extension AppModel {
     }
 
     private func startUsageCount(_ names: Set<String>) {
-        let task = tracked(L("正在統計使用次數…"), priority: .background) {
+        let task = detachedInHome(priority: .background) {
             UsageCounter.report(names: names, cache: UsageCounter.defaultCacheURL, isCancelled: { Task.isCancelled })
         }
         usageWorker = (names, task)
@@ -145,8 +154,8 @@ extension AppModel {
 
     func setPinned(_ name: String, _ on: Bool) {
         do {
-            try pins.set(name, pinned: on)
-            progress.saved()
-        } catch { errorMessage = error.localizedDescription }
+            // The pin on the row confirms it: no 「已儲存」 at the bottom.
+            try withAnimation(Theme.ease) { try pins.set(name, pinned: on) }
+        } catch { fail(error.localizedDescription) }
     }
 }

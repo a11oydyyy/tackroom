@@ -247,7 +247,7 @@ public enum Inventory {
         for i in placements.indices {
             let copy = placements[i].copy
             if copy.isBrokenLink {
-                placements[i].state = .notLoadable(L("連結失效"))
+                placements[i].state = .notLoadable(L("捷徑失效"))
             } else if adapter.id == DefaultAdapters.codex.id, let file = copy.skillFile,
                       codexDisabled.contains(file) || codexDisabled.contains(Paths.realpath(file) ?? file)
                         || codexDisabled.contains((copy.entryPath as NSString).appendingPathComponent("SKILL.md")) {

@@ -27,7 +27,11 @@ extension AppModel {
 
     /// Every tag in the user's list, with how many skills carry it.
     var tagCounts: [(name: String, count: Int)] {
-        tagBook.tags.map { ($0.name, groups(for: .tag($0.name), search: false).count) }
+        var counts: [String: Int] = [:]
+        for group in inventoryGroups(for: .overview) {
+            for tag in Set(tagBook.tags(of: group.name)) { counts[tag, default: 0] += 1 }
+        }
+        return tagBook.tags.map { ($0.name, counts[$0.name, default: 0]) }
     }
 
     private var untaggedGroups: [SkillGroup] {
@@ -35,11 +39,13 @@ extension AppModel {
     }
 
     /// Skills that 自動分類 would look at.
-    var untaggedCount: Int { untaggedGroups.count }
+    var untaggedCount: Int {
+        inventoryGroups(for: .overview).count { !$0.isHarnessOwned && tag(of: $0.name) == nil }
+    }
 
     /// Zero keeps the current page available after its last skill is tagged.
     var untaggedPageCount: Int? {
-        let count = untaggedGroups.count
+        let count = untaggedCount
         return count > 0 || selection == .untagged ? count : nil
     }
 
@@ -72,9 +78,9 @@ extension AppModel {
             showToast(L("已為 \(receipt.assignments.count) 個 skill 加上標籤"), plain: true,
                       undo: receipt.assignments.isEmpty ? nil : { [weak self] in
                           _ = self?.tagEdit { try $0.undo(receipt) }
-                      })
+                      }, on: .page(.skills))
         } catch {
-            errorMessage = error.localizedDescription
+            fail(error.localizedDescription)
         }
     }
 
@@ -97,7 +103,11 @@ extension AppModel {
     /// operation does (a copy in a global folder Tackroom may write to);
     /// nil when it can.
     func adoptBlock(_ group: SkillGroup, in item: SidebarItem = .global) -> String? {
-        if item.isProject { return L("收編只適用於全域 skill。") }
+        if item.isProject || (group.hasProjectCopy && !group.placements.contains { $0.scope == .global }) {
+            if group.placements.contains(where: { $0.copy.isBrokenLink }) { return L("捷徑失效") }
+            if group.placements.contains(where: { $0.copy.isSymlink }) { return L("專案捷徑，請管理原件") }
+            return L("此專案位置僅供檢視")
+        }
         if isManaged(group.name) { return L("已由 Tackroom 管理") }
         if group.plugin != nil { return L("外掛更新會替換原件。建立獨立副本後即可自行修改。") }
         if group.isHarnessOwned { return L("隨 agent 附帶") }
@@ -110,9 +120,9 @@ extension AppModel {
         }
         if usable { return nil }
         if group.placements.contains(where: { $0.scope == .project }) {
-            return L("這份 skill 放在專案資料夾裡，跟著專案一起保管與分享；Tackroom 目前只把全域的 skill 納入管理。")
+            return L("此專案位置僅供檢視")
         }
-        if group.placements.contains(where: { $0.copy.isBrokenLink }) { return L("連結失效") }
+        if group.placements.contains(where: { $0.copy.isBrokenLink }) { return L("捷徑失效") }
         if group.placements.contains(where: { adapter($0.harnessID)?.writeDir != nil }) {
             return L("此副本不在可納管的個人技能資料夾中。")
         }
@@ -173,7 +183,7 @@ extension AppModel {
             try saveTagEdit(change)
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            fail(error.localizedDescription)
             return false
         }
     }
@@ -182,7 +192,6 @@ extension AppModel {
     private func saveTagEdit<T>(_ change: (inout TagBook) throws -> T) throws -> T {
         var book = tagBook
         let result = try change(&book)
-        progress.saved()
         withAnimation(Theme.reduceMotion ? nil : Theme.spring) { tagBook = book }
         return result
     }

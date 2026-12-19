@@ -66,7 +66,7 @@
 			<string>documents</string>
 		</dict>
 	</dict>
-	<key>%@, %lld 份文件</key>
+	<key>%@（%lld 份文件）</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>%1$@, %2$lld %2$#@n@</string>
@@ -498,7 +498,7 @@
 			<string>files</string>
 		</dict>
 	</dict>
-	<key>以主要文件取代 %@ 目前的 %lld 行（可在紀錄裡恢復）</key>
+	<key>以主要文件取代 %@ 目前的 %lld 行（可在紀錄裡復原）</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>Replace the %2$lld %2$#@n@ now in %1$@ with the main file (can be restored from History)</string>

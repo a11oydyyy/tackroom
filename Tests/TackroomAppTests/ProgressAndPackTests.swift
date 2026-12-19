@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import TackroomApp
@@ -34,6 +35,82 @@ import Testing
         #expect(progress.current?.id == first)
         progress.finish(first)
         #expect(progress.current == nil)
+    }
+
+    /// The line once stayed on screen after its work had ended: the end is said twice.
+    @Test func theEndIsAnnouncedOnceMoreUnlessNewWorkBegan() async throws {
+        let progress = OperationProgress()
+        var announced = 0
+        let watching = progress.objectWillChange.sink { announced += 1 }
+        defer { watching.cancel() }
+        progress.finish(progress.begin("scan"))
+        #expect(progress.current == nil)
+        let atEnd = announced
+        await progress.settled?.value
+        #expect(announced == atEnd + 1)
+        progress.finish(progress.begin("scan"))
+        let pending = try #require(progress.settled)
+        let next = progress.begin("next")
+        let working = announced
+        await pending.value
+        #expect(announced == working)
+        #expect(progress.current?.id == next)
+    }
+
+    /// Progress is shown where it was started: while that place is on screen,
+    /// the floating line keeps out, and it comes back when the place goes.
+    @Test func workIsShownWhereItStartedAndFloatsOnlyWhenThatPlaceIsGone() {
+        let progress = OperationProgress()
+        progress.host("check")
+        let check = progress.begin("check", at: "check")
+        #expect(progress.current == nil)
+        #expect(progress.placed["check"]?.id == check)
+        progress.report(check, completed: 1, total: 4)
+        #expect(progress.placed["check"]?.fraction == 0.25)
+        let other = progress.begin("other")
+        #expect(progress.current?.id == other)
+        progress.finish(other)
+        progress.host("check")
+        progress.unhost("check")
+        #expect(progress.current == nil)
+        progress.unhost("check")
+        #expect(progress.current?.id == check)
+        progress.unhost("check")
+        #expect(progress.isHosted("check") == false)
+        progress.host("check")
+        progress.finish(check)
+        #expect(progress.current == nil)
+        #expect(progress.placed.isEmpty)
+    }
+
+    /// A control confirms its work with a checkmark only when the work succeeded.
+    @Test func finishedWorkRemembersWhetherItSucceededAtItsPlace() async {
+        let progress = OperationProgress()
+        let saved = progress.begin("save", at: "save")
+        progress.finish(saved)
+        #expect(progress.finished["save"]?.succeeded == true)
+        let failed = progress.begin("save", at: "save")
+        progress.finish(failed, succeeded: false)
+        #expect(progress.finished["save"]?.id == failed)
+        #expect(progress.finished["save"]?.succeeded == false)
+        let check = progress.begin("check", at: "check")
+        progress.finish(check)
+        progress.markFailed(at: "check")
+        #expect(progress.finished["check"]?.succeeded == false)
+        progress.finish(progress.begin("floating"))
+        #expect(progress.finished.count == 2)
+        #expect(Result<Int, CancellationError>.failure(CancellationError()).workFailed)
+        #expect(!Result<Int, CancellationError>.success(1).workFailed)
+    }
+
+    /// It stays the chosen one, but is a new row in the list: the old one went on saying it was waiting.
+    @Test func aDecidedRequestIsANewRowForTheSameRequest() {
+        let waiting = Proposal(agent: "codex", kind: .adopt(name: "demo"), reason: "")
+        var decided = waiting
+        decided.status = .approved
+        let before = ProposalsView.Row(items: [waiting]), after = ProposalsView.Row(items: [decided])
+        #expect(before.id == after.id)
+        #expect(before.listID != after.listID)
     }
 
     @Test func cancelledAndFailedWorkersReleaseOnlyTheirOwnProgress() async throws {
@@ -113,6 +190,11 @@ import Testing
         let filtered = try #require(model.selectedPack(in: .overview))
         #expect(filtered.members.count == 1)
         #expect(filtered.managed?.members.count == 2)
+        let visible = model.visibleGroups(in: .overview)
+        let shown = try #require(model.selectedPack(in: .overview, from: visible))
+        #expect(shown.members.map(\.name) == ["one"])
+        #expect(shown.managed?.members.count == 2)
+        #expect(model.shownSkill(in: .overview, from: visible) == nil)
         let global = PackScope(pack, page: .overview, model: model)
         #expect(global.agents.first?.count == "1/2")
         let project = Project(name: "project", path: box.root.path)

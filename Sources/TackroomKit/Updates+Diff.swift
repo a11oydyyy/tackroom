@@ -16,7 +16,6 @@ public struct FileChange: Sendable, Hashable, Identifiable {
     /// nil for binary or very large files.
     public var lines: [LineDiff]?
     public var risks: [RiskFinding]
-    var withheld = false
     public var isUnanalysed: Bool { lines == nil }
     public var severity: RiskSeverity { risks.map(\.severity).max() ?? .none }
     public var isInIgnoredPath: Bool { Differ.isIgnoredPath(path) }
@@ -35,7 +34,7 @@ public enum Differ {
     /// a new link to a private file can't slip through as「沒有變更」.
     public static func compare(old: String, new: String) -> [FileChange] {
         do {
-            return try compare(files(in: old), files(in: new), audience: .app)
+            return try compare(files(in: old), files(in: new))
         } catch {
             let risk = RiskFinding(severity: .high, text: L("無法核對檔案：\(error.localizedDescription)"))
             return [FileChange(path: L("未分析"), kind: .modified, lines: nil, risks: [risk])]
@@ -47,7 +46,7 @@ public enum Differ {
     }
 
     static func installChanges(at path: String) throws -> [FileChange] {
-        try compare([:], files(in: path), audience: .app)
+        try compare([:], files(in: path))
     }
 
     // 確認頁只列檔案，不再重跑逐行比對與風險規則。
@@ -73,7 +72,6 @@ public enum Differ {
             case bytes(Data)
             case link(String)
             case digest(String)
-            case withheld
         }
 
         let content: Content
@@ -86,42 +84,19 @@ public enum Differ {
             return bytes.flatMap(Differ.readable)
         }
 
-        // 即使捷徑的顯示文字可讀，也不能把目標路徑放入提供給 AI 的內容。
-        var withheldFromExplanation: Bool {
-            switch content {
-            case .link, .withheld: return true
-            case .bytes(let data): return !SkillReader.isText(data)
-            case .digest: return false
-            }
-        }
-
         var bytes: Data? {
             if case .bytes(let bytes) = content { return bytes }
             return nil
         }
     }
 
-    static func compareForExplanation(old: String, new: String, oldStoreRoot: URL?) throws -> [FileChange] {
-        let newFiles = try SkillReader.diffFiles(at: new)
-        let oldFiles = try SkillReader.diffFiles(at: old, storeRoot: oldStoreRoot)
-        return compare(oldFiles, newFiles, audience: .explanation)
-    }
-
-    private enum Audience { case app, explanation }
-
-    private static func compare(_ old: [String: ReviewFile], _ new: [String: ReviewFile],
-                                audience: Audience) -> [FileChange] {
+    private static func compare(_ old: [String: ReviewFile], _ new: [String: ReviewFile]) -> [FileChange] {
         var changes: [FileChange] = []
         for (path, kind) in Self.changes(old, new) {
             let a = old[path], b = new[path]
             let oldMode = a?.executable, newMode = b?.executable
             let modeChanged = oldMode != nil && newMode != nil && oldMode != newMode
             let oldText = a?.text, newText = b?.text
-            let privatePath = audience == .explanation ? SkillPrivacy.privatePrefix(in: path) : nil
-            if audience == .explanation, SkillPrivacy.hasPrivateKey(oldText) || SkillPrivacy.hasPrivateKey(newText) {
-                changes.append(withheldChange(path: privatePath ?? path, kind: kind, risks: [(.high, .secrets)]))
-                continue
-            }
             var lines: [LineDiff]?
             if (a == nil || oldText != nil) && (b == nil || newText != nil) {
                 lines = diffLines(oldText ?? "", newText ?? "")
@@ -134,15 +109,10 @@ public enum Differ {
             var risks = RiskRules.findings(path: path, kind: kind, lines: lines, newIsExecutable: b?.runnable == true,
                                            newIsBinary: b != nil && newText == nil)
             if modeChanged, newMode == true {
-                risks.insert(RiskFinding(severity: .high, topic: .addsProgram, text: L("新增會執行的程式：\(path)"), line: "100644 → 100755"), at: 0)
+                risks.insert(RiskFinding(severity: .high, topic: .addsProgram, text: L("新增可執行檔或指令碼：\(path)"), line: "100644 → 100755"), at: 0)
             }
             if case .link(let target) = b?.content, pointsOutside(target, from: path) {
                 risks.insert(RiskFinding(severity: .high, text: L("捷徑指向 skill 以外的位置：\(path)"), line: "→ " + target), at: 0)
-            }
-            if audience == .explanation,
-               privatePath != nil || a?.withheldFromExplanation == true || b?.withheldFromExplanation == true {
-                changes.append(withheldChange(path: privatePath ?? path, kind: kind, risks: risks.map { ($0.severity, $0.topic) }))
-                continue
             }
             changes.append(FileChange(path: path, kind: kind, lines: lines, risks: risks))
         }
@@ -150,14 +120,6 @@ public enum Differ {
             $0.severity != $1.severity ? $0.severity > $1.severity
                 : ($0.path == "SKILL.md") != ($1.path == "SKILL.md") ? $0.path == "SKILL.md" : $0.path < $1.path
         }
-    }
-
-    private static func withheldChange(path: String, kind: FileChange.Kind, risks: [(RiskSeverity, RiskFinding.Topic)]) -> FileChange {
-        // Keep severity and topic because rule text can quote private data.
-        let redacted = risks.map {
-            RiskFinding(severity: $0.0, topic: $0.1, text: L("已隱藏的檔案有風險：\(path)"))
-        }
-        return FileChange(path: path, kind: kind, lines: nil, risks: redacted, withheld: true)
     }
 
     /// The two folders hold the same files and the texts differ only in

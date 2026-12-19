@@ -31,6 +31,12 @@ public struct Operations: Sendable {
         self.adapters = adapters
         self.actor = actor
         self.home = home
+        // macOS 的 Foundation 暫存目錄可能忽略 TMPDIR。驗收副本由同一次 cleanup 回收。
+        if let verify = ProcessInfo.processInfo.environment["TACKROOM_VERIFY_DIR"],
+           URL(fileURLWithPath: verify).appendingPathComponent("home").standardizedFileURL.path == home.standardizedFileURL.path,
+           Paths.isIsolatedStandInHome(home) {
+            memberParent = home
+        }
         self.trash = trash
         mcp = MCPEditor(home: home, secrets: mcpSecrets ?? makeSecretStore(home, Paths.isStandInHome(home)), claude: claudeMCP ?? LocalClaudeMCPCLI(home: home))
     }

@@ -37,7 +37,7 @@ struct ProjectScan: Sendable {
     var results: [HarnessResult]
 }
 
-struct UpdateCheckStatus {
+struct UpdateCheckStatus: Equatable {
     private(set) var statusBySkill: [UpdateScopeKey: UpstreamStatus] = [:]
     private(set) var failures: [UpdateScopeKey: String] = [:]
     /// Set when the last check reached no upstream at all (offline, for example).
@@ -106,16 +106,16 @@ final class AppModel: ObservableObject {
     /// Grouped rows per page, reused across redraws until a scan or the tags change.
     var groupCache: [SidebarItem: [SkillGroup]] = [:]
     let progress = OperationProgress()
-    @Changing var isScanning = false
+    var isScanning = false
     /// ⌘K: the quick command panel is open.
     @Changing var paletteShown = false
-    /// A skill to show once the page ⌘K switched to is up.
-    var pendingOpen: String?
-    /// A skill to select and bring into view on the page being opened (an
-    /// agent icon in a list row). The page change selects it; the new list
-    /// column scrolls to it when it appears, then clears it.
-    var reveal: (name: String, page: SidebarItem)?
-    /// The skill to reveal, while the page it was meant for is the one shown.
+    @Changing var palettePreviewSkill: String?
+    var paletteAvailable: Bool {
+        proposal == nil && updateBatch == nil && packConflictReview == nil && !showingInstall && !showingCreate && adaptation == nil
+    }
+
+    /// 每次明確跳轉才定位一次。各視窗各自觀察，沒有延遲寫回選取的工作。
+    @Changing var reveal: SkillReveal?
     var revealName: String? { reveal.flatMap { $0.page == (selection ?? .overview) ? $0.name : nil } }
     private var queuedRefresh: RefreshScope?
     @Changing var hasScanned = false
@@ -123,9 +123,13 @@ final class AppModel: ObservableObject {
     @Changing var errorMessage: String?
 
     private(set) var interactionStamp: UInt64 = 0
+    /// 新的預覽即使立即取消，也不能接續先前納管或切換的流程。
+    private(set) var skillActionStamp: UInt64 = 0
 
     func recordInteraction() {
+        if reveal != nil { reveal = nil }
         interactionStamp &+= 1
+        skillActionStamp &+= 1
         if !spotlightInstallations.isEmpty { spotlightInstallations = [:] }
     }
 
@@ -136,11 +140,15 @@ final class AppModel: ObservableObject {
                 if updateRequest != nil { updateRequest = nil }
                 requestedPackID = nil
                 packPreviewID = nil
+                if packConflictReview != nil { packConflictReview = nil }
             }
             if selection != oldValue {
+                if feedback.result != nil { dismissToast() }
+                paletteShown = false
                 previewID = nil
                 requestedComparison = nil
-                selectedPackID = nil
+                listFilter = .all
+                pickOnly(nil)
                 if autoTagDraft != nil { autoTagDraft = nil }
                 recordInteraction()
                 endSpotlight(immediately: true)
@@ -165,8 +173,15 @@ final class AppModel: ObservableObject {
         recordInteraction()
         withAnimation(Theme.spring) { selectedSkills = [] }
     }
-    @Changing var searchText = "" {
-        didSet { if searchText != oldValue { recordInteraction() } }
+    let skillQuery = SkillQuery()
+    var searchText: String {
+        get { skillQuery.text }
+        set {
+            guard newValue != skillQuery.text else { return }
+            skillQuery.text = newValue
+            documentHits.removeAll(keepingCapacity: true)
+            recordInteraction()
+        }
     }
     /// Resolve Quick Look through the current copy, including a same-name install.
     @Published var previewedSkill: (name: String, page: SidebarItem)?
@@ -180,6 +195,7 @@ final class AppModel: ObservableObject {
         didSet {
             groupCache = [:]
             packs = SkillPack.indexed(in: lock)
+            discardStalePackReviews()
         }
     }
     @Changing private(set) var packs: [String: SkillPack] = [:]
@@ -193,13 +209,78 @@ final class AppModel: ObservableObject {
     @Changing var proposal: Plan? {
         didSet {
             skillFollowUp = nil
-            if proposal != nil { updateBatch = nil }
+            if proposal != nil { skillActionStamp &+= 1; updateBatch = nil; packConflictReview = nil; parting = nil }
             previewID = nil
             mcpInputs = [:]
             createDraft.keepPreview(for: proposal)
-            if undoBatchReview?.confirmation != proposal { undoBatchReview = nil }
-            if deleteReview?.confirmation != proposal { deleteReview = nil }
+            // A card confirmed and still on screen keeps what it shows.
+            let shown = proposal ?? parting?.plan
+            if undoBatchReview?.confirmation != shown { undoBatchReview = nil }
+            if deleteReview?.confirmation != shown { deleteReview = nil }
         }
+    }
+    /// A card that was confirmed stays while its change is written, so its
+    /// button can turn and check where it was pressed; then it leaves and the
+    /// toast follows (docs/operation-progress.md, "Where a change shows").
+    private(set) var parting: Parting? {
+        get { feedback.parting }
+        set {
+            guard feedback.parting != newValue else { return }
+            toastAfterParting = nil
+            if feedback.handoff != nil { feedback.handoff = nil }
+            feedback.parting = newValue
+        }
+    }
+
+    // 只有確認卡和結果欄位觀察這些變化，退場時不必重算整份技能清單。
+    let feedback = ChangeFeedback()
+    @MainActor final class ChangeFeedback: ObservableObject {
+        @Published var parting: Parting?
+        @Published var deleteReview: DeleteReview?
+        @Published var toast: String?
+        /// The result shown on the thing it changed (`ResultSlot`, `PageTitle`).
+        @Published var result: ShownResult?
+        /// An update's row kept where it was while its result shows.
+        @Published var applied: AppliedUpdate?
+        @Published var handoff: AppliedUpdate?
+        @Published var failures: [ResultSubject: InlineFailure] = [:]
+        /// Places on screen that show results, by subject.
+        var hosts: [ResultSubject: Int] = [:]
+    }
+
+    struct Parting: Equatable {
+        let id = UUID()
+        let plan: Plan?
+        let batch: UpdateBatchReview?
+
+        var adopting: String? {
+            guard case .adopt(let name, _, _) = plan?.op else { return nil }
+            return name
+        }
+
+        static func == (a: Parting, b: Parting) -> Bool { a.id == b.id }
+    }
+    /// The toast of the change a parting card confirmed, shown once the card has gone.
+    var toastAfterParting: (() -> Void)?
+    /// Cards on screen; without one (a test, a headless check) nothing parts.
+    var cardsOnScreen = 0
+
+    /// Screen check: the card on screen confirmed, its write never ending.
+    func mockParting() {
+        guard Paths.standInHome() != nil, let plan = proposal else { return }
+        isWriting = true
+        parting = Parting(plan: plan, batch: nil)
+        proposal = nil
+        progress.begin(plan.title, priority: .write, at: WorkPlace.preview("pill:" + (plan.confirmTitle ?? L("確認"))))
+    }
+
+    func endParting(_ id: UUID) {
+        guard parting?.id == id else { return }
+        let toast = toastAfterParting
+        parting = nil
+        if undoBatchReview?.confirmation != proposal { undoBatchReview = nil }
+        if deleteReview?.confirmation != proposal { deleteReview = nil }
+        toast?()
     }
     var mcpInputs: [String: MCPLaunch] = [:]
     /// A plan that was cut off last time.
@@ -210,27 +291,49 @@ final class AppModel: ObservableObject {
     var recoveryToShow: Plan? { recoveryDeferred ? nil : interrupted }
     func deferRecovery() {
         recoveryDeferred = true
-        showToast(L("已保留操作紀錄。按 ⌘R 可再次查看。"))
+        showToast(L("已保留操作紀錄。按 ⌘R 可再次查看。"), on: .page(resultPage), kind: .note)
     }
     func revisitRecovery() { recoveryDeferred = false }
     @Changing private(set) var pendingToggle: ToggleChange?
-    var previewID: UUID? {
-        didSet { if previewID == nil, pendingToggle != nil { pendingToggle = nil } }
+    @Changing var previewID: UUID? {
+        didSet {
+            if previewID != nil { skillActionStamp &+= 1 }
+            else if pendingToggle != nil { pendingToggle = nil }
+        }
     }
     @Changing var isWriting = false {
-        didSet { if isWriting { previewID = nil } }
+        didSet {
+            if isWriting {
+                skillActionStamp &+= 1
+                previewID = nil
+                packPreviewID = nil
+            }
+        }
     }
-    @Published var updateBatch: UpdateBatchReview?
+    @Published var updateBatch: UpdateBatchReview? {
+        didSet { if updateBatch != nil { skillActionStamp &+= 1; previewID = nil; parting = nil } }
+    }
     var openedUpdateBatchForScreenCheck = false
-    @Published var undoBatchReview: BatchUndoReview?
-    @Published var deleteReview: DeleteReview?
+    var undoBatchReview: BatchUndoReview?
+    var deleteReview: DeleteReview? {
+        get { feedback.deleteReview }
+        set { feedback.deleteReview = newValue }
+    }
     /// The next scan's list changes animate (set after a confirmed change).
     var animateNextScan = false
+    var selectionAfterDelete: (interaction: UInt64, original: Picks.Now, next: String?)?
     /// Install sheet, optionally opened with something dropped on the window.
     @Changing var installSource: URL?
-    @Changing var showingInstall = false
+    @Changing var showingInstall = false {
+        didSet { if showingInstall { skillActionStamp &+= 1; previewID = nil } }
+    }
     @Changing var bindingPack: SkillPack?
-    var packPreviewID: UUID?
+    var packPreviewID: UUID? {
+        didSet { if packPreviewID != nil { skillActionStamp &+= 1 } }
+    }
+    @Published var packConflictReview: PackConflictReview? {
+        didSet { if packConflictReview != nil { previewID = nil } }
+    }
     @Changing var requestedPackID: String?
     @Published var packChecks: [PackCheck] = []
     @Changing var packIssues: [String: String] = [:]
@@ -263,6 +366,11 @@ final class AppModel: ObservableObject {
         let home = self.home
         return Task.detached(priority: priority) { Paths.$scopedHome.withValue(home, operation: work) }
     }
+    nonisolated func detachedInHomeAsync<T: Sendable>(_ work: @escaping @Sendable () async -> T) -> Task<T, Never> {
+        let home = self.home
+        return Task.detached { await Paths.$scopedHome.withValue(home) { await work() } }
+    }
+
     var proposalQueue: ProposalQueue { ProposalQueue(dir: home.appendingPathComponent(".tackroom/proposals")) }
     var operations: Operations {
         var operations = Operations(store: Store(root: home.appendingPathComponent(".tackroom/store")), adapters: adapters, home: home)
@@ -272,8 +380,11 @@ final class AppModel: ObservableObject {
     }
 
     // Updates (M3)
-    @Changing var updates: [UpdateCandidate] = []
-    @Published var checkStatus = UpdateCheckStatus()
+    @Changing var updates: [UpdateCandidate] = [] {
+        didSet { updatesByName = Dictionary(grouping: updates, by: \.name) }
+    }
+    private(set) var updatesByName: [String: [UpdateCandidate]] = [:]
+    @Changing var checkStatus = UpdateCheckStatus()
     var updateFailures: [UpdateScopeKey: String] { checkStatus.failures }
     @Changing var isCheckingUpdates = false
     /// A stand-in home (`TACKROOM_HOME`) keeps its own check time, so screen checks don't touch the real one.
@@ -314,6 +425,7 @@ final class AppModel: ObservableObject {
     /// fetched last time are compared again with the installed files (after
     /// a local change, so the list never shows a stale picture).
     func checkUpdates(fetch: Bool = true) {
+        if packConflictReview != nil { packConflictReview = nil }
         if updateCheckInFlight {
             pendingUpdateFetch = fetch || pendingUpdateFetch == true
             // A download still running keeps its answer; the queued comparison runs next.
@@ -324,7 +436,7 @@ final class AppModel: ObservableObject {
         guard !lock.skills.isEmpty || !projects.isEmpty else {
             isCheckingUpdates = false
             updates = []
-            packChecks = []
+            if !packChecks.isEmpty { packChecks = [] }
             checkStatus.recordCheck(status: [:], fetched: true)
             return
         }
@@ -346,7 +458,7 @@ final class AppModel: ObservableObject {
                 }
                 return (result, sev, counts)
             }
-            let task = fetch ? tracked(L("正在檢查更新…"), compare) : detachedInHome(priority: .utility, compare)
+            let task = fetch ? tracked(L("正在檢查更新…"), at: WorkPlace.updateCheck, compare) : detachedInHome(priority: .utility, compare)
             let (result, sev, counts) = await task.value
             defer {
                 updateCheckInFlight = false
@@ -359,11 +471,12 @@ final class AppModel: ObservableObject {
             }
             // A newer request supersedes this result, even if it is still queued.
             guard generation == checkGeneration else { return }
-            riskCounts = counts
+            if !counts.isEmpty || !riskCounts.isEmpty { riskCounts = counts }
             let registered = Set(projects.map(\.id))
             checkStatus.recordCheck(status: result.scopedStatus.filter { key, _ in
                 key.project.map { registered.contains($0.id) } ?? true
             }, fetched: fetch)
+            if fetch, lastCheckProblem != nil { progress.markFailed(at: WorkPlace.updateCheck) }
             updates = result.updates.filter { candidate in
                 updateFailures[candidate.key] == nil && (candidate.project.map { registered.contains($0.id) } ?? true)
             }
@@ -371,8 +484,10 @@ final class AppModel: ObservableObject {
             if let request = updateRequest, request.state != .checking {
                 updateRequest?.state = request.resolve(result)
             }
-            packChecks = result.packChecks.filter(\.needsReview)
-            if fetch { await processPackChecks(result.packChecks, generation: generation) }
+            let current = currentPackChecks(result.packChecks)
+            let reviews = current.filter(\.needsReview)
+            if !reviews.isEmpty || !packChecks.isEmpty { packChecks = reviews }
+            if fetch { await processPackChecks(current, generation: generation) }
             guard generation == checkGeneration else { return }
             if fetch, lastCheckProblem == nil {
                 lastUpdateCheck = Date()
@@ -437,13 +552,12 @@ final class AppModel: ObservableObject {
         originMarks = SkillNotes(url: state.appendingPathComponent("origins.json"))
         dismissed = DismissedNotices(url: state.appendingPathComponent("dismissed.json"))
         lastUpdateCheck = defaults?.object(forKey: Self.lastCheckKey) as? Date
-        sidebarWidth = Self.storedWidth("sidebarWidth", 216, Self.sidebarRange, defaults: defaults)
-        listWidth = Self.storedWidth("listWidth", 392, Self.listRange, defaults: defaults)
+        columns = ColumnLayout(defaults: defaults)
         welcomeShown = defaults?.bool(forKey: "welcomeSeen") != true
         let screenCheck = ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false
         let arguments = defaults?.volatileDomain(forName: UserDefaults.argumentDomain)
         if screenCheck, let raw = arguments?["mockListWidth"] as? String, let width = Double(raw), width.isFinite {
-            listWidth = min(Self.listRange.upperBound, max(Self.listRange.lowerBound, width))
+            columns.listWidth = min(Self.listRange.upperBound, max(Self.listRange.lowerBound, width))
         }
         let sortSettings = screenCheck ? arguments : nil
         let savedSections = arguments?["sidebarCollapsed"] == nil ? defaults?.stringArray(forKey: "sidebarCollapsed")
@@ -482,12 +596,6 @@ final class AppModel: ObservableObject {
             selection = .project(p.id)
         }
         pendingSkill = defaults.string(forKey: "selectSkill")
-        // For screenshots, `-showExplainFor <skill>` opens the skill with any matching seeded answer.
-        if let name = defaults.string(forKey: "showExplainFor"), !name.isEmpty {
-            selection = .overview
-            welcomeShown = false
-            pendingSkill = name
-        }
         if defaults.bool(forKey: "showAttention") { listFilter = .attention }
         demoAutoTag = screenCheck && defaults.bool(forKey: "showAutoTag")
         if screenCheck, defaults.bool(forKey: "showManual") { listFilter = .manual }
@@ -519,6 +627,39 @@ final class AppModel: ObservableObject {
         let ops = operations
         defer { demoAdopt = nil; demoProject = nil; demoVariant = nil; demoPack = nil; demoAdaptation = nil; demoShared = nil; demoVersion = nil }
         if !launchSelectionApplied, let name = pendingSkill, let defaults {
+            if Paths.isIsolatedStandInHome(home), let choice = defaults.string(forKey: "proposeProjectSkill"),
+               let group = detailGroup(named: name, in: selection ?? .overview) {
+                if case .project(let folder) = management(of: group, in: selection ?? .overview),
+                   ["manage", "copy"].contains(choice) {
+                    return ops.planManageProjectSkill(folder, globalCopy: choice == "copy").made(with: ops)
+                }
+                if let owner = group.projectOwner, owner.entry.managedInPlace,
+                   let action = ["record": ProjectVersionAction.record, "restore": .restore, "stop": .stop][choice] {
+                    return ops.planProjectVersion(name, project: owner.project, entry: owner.entry, action: action).made(with: ops)
+                }
+            }
+            if Paths.isIsolatedStandInHome(home), let request = defaults.string(forKey: "proposeDistribution"),
+               let group = detailGroup(named: name, in: .overview) {
+                if request == "undo", let last = activity.first, last.isAbout(name), case .versionChange = last.op {
+                    return ops.planUndo(last).made(with: ops)
+                }
+                if ["revert", "promote"].contains(request), let wanted = defaults.string(forKey: "showSheet") {
+                    let sheets = versionSheets(group)
+                    guard let selected = sheets.first(where: { $0.matches(wanted) }), !selected.isShared,
+                          request == "revert" || selected.isStray, let shared = sheets.first(where: \.isShared) else { return nil }
+                    return selected.plan(for: group, shared: shared.copy, promote: request == "promote", ops: ops).made(with: ops)
+                }
+                if request == "consolidate" { return ops.planConsolidateCopies(group).made(with: ops) }
+                let parts = request.split(separator: "@").map(String.init)
+                guard parts.count == 2 else { return nil }
+                switch parts[0] {
+                case "only": return ops.planOnly(name, harness: parts[1]).made(with: ops)
+                case "fork": return ops.planIndependentVersion(name, harness: parts[1]).made(with: ops)
+                case "merge": return ops.planMergeIndependentVersion(name, harness: parts[1]).made(with: ops)
+                case "reset": return ops.planResetVariant(name, harness: parts[1]).made(with: ops)
+                default: return nil
+                }
+            }
             if let input = defaults.string(forKey: "proposeSwitch") {
                 let parts = input.split(separator: "@").map(String.init)
                 guard parts.count == 2, ["on", "off"].contains(parts[1]) else { return nil }
@@ -616,8 +757,22 @@ final class AppModel: ObservableObject {
         isScanning = false
     }
 
+    private var skillTextRead: Task<Void, Never>?
+    private var mcpRead: Task<Void, Never>?
+    var docRead: Task<Void, Never>?
+
     private func scanAndPublish(forceUsage: Bool) async {
-        let scan = progress.begin(L("正在掃描技能與專案…"))
+        skillTextRead?.cancel()
+        mcpRead?.cancel()
+        docRead?.cancel()
+        // 已在進行的掃描可能仍含被刪除的列。只有寫入後開始的完整掃描能接手選取。
+        let deletion = selectionAfterDelete
+        selectionAfterDelete = nil
+        // 卡片或結果仍在時，膠囊不會顯示自動掃描。慢掃描也不必逐步通知所有按鈕。
+        let automatic = hasScanned && !forceUsage
+        let covered = automatic && (parting != nil || toast != nil)
+        let scan = covered ? nil : progress.begin(L("正在掃描技能與專案…"),
+                                                  priority: automatic ? .background : .foreground, at: WorkPlace.scan)
         refreshAssistants()
         let eventID = FSEventsGetCurrentEventId()
         let store = operations.store
@@ -627,7 +782,7 @@ final class AppModel: ObservableObject {
         }
         let scannedProjects = projects + (temporaryProject.map { [$0] } ?? [])
         let total = scannedProjects.count + 4
-        progress.report(scan, completed: 0, total: total)
+        if let scan { progress.report(scan, completed: 0, total: total) }
         let scanProgress = progress
         let (global, perProject, lock, drifted, activity, undoableBatches, interrupted, receipts, flatRepairError) = await detachedInHome(priority: .userInitiated) {
             let ops = Operations(store: store, adapters: adapters)
@@ -638,11 +793,11 @@ final class AppModel: ObservableObject {
             } catch { repairError = error.localizedDescription }
             let global = Inventory.scan(adapters: adapters)
             var perProject: [UUID: ProjectScan] = [:]
-            Task { @MainActor in scanProgress.report(scan, completed: 1, total: total) }
+            if let scan { Task { @MainActor in scanProgress.report(scan, completed: 1, total: total) } }
             for (index, project) in scannedProjects.enumerated() {
                 let (access, results) = Inventory.scan(project: project, adapters: adapters)
                 perProject[project.id] = ProjectScan(access: access, results: results)
-                Task { @MainActor in scanProgress.report(scan, completed: index + 2, total: total) }
+                if let scan { Task { @MainActor in scanProgress.report(scan, completed: index + 2, total: total) } }
             }
             let lock = store.readLock()
             let receipts = ProjectReceipts(store: ops.store, adapters: ops.adapters, registered: scannedProjects)
@@ -650,40 +805,47 @@ final class AppModel: ObservableObject {
             return (global, perProject, lock, store.driftedNames(lock), activity, Activity.undoableBatches(in: activity, store: store),
                     ops.pendingPlan(), receipts, repairError)
         }.value
-        progress.report(scan, completed: total - 2, total: total)
+        if let scan { progress.report(scan, completed: total - 2, total: total) }
         if let flatRepairError { errorMessage = flatRepairError }
         let lockNow = lock
-        storedCopies = await detachedInHome(priority: .userInitiated) { () -> [String: SkillCopy] in
+        let requestedOrigins = Set(provenanceCache.keys.map(\.name))
+        let requestedDates = Set(dateCache.keys)
+        let visibility = agentVisibility, marksURL = originMarks.url
+        let (storedCopies, metadata, files) = await detachedInHome(priority: .userInitiated) {
             var out: [String: SkillCopy] = [:]
             for (name, entry) in lockNow.skills {
                 if let copy = store.storedCopy(of: name, entry: entry) {
                     out[name] = copy
                 }
             }
-            return out
+            let files = Set((global.flatMap(\.placements) + perProject.values.flatMap { $0.results.flatMap(\.placements) })
+                .compactMap(\.copy.skillFile) + out.values.compactMap(\.skillFile))
+            let metadata = ScanMetadata(global: global, lock: lockNow, visibility: visibility, marksURL: marksURL,
+                                        requestedOrigins: requestedOrigins, requestedDates: requestedDates.intersection(files))
+            return (out, metadata, files)
         }.value
-        progress.report(scan, completed: total - 1, total: total)
-        self.projectReceipts = receipts
+        if let scan { progress.report(scan, completed: total - 1, total: total) }
         // What each SKILL.md says, so search also finds words inside it.
-        let files = (global.flatMap(\.placements) + perProject.values.flatMap { $0.results.flatMap(\.placements) })
-            .compactMap { p in p.copy.skillFile.map { (p.copy.name, $0) } }
-        Task {
-            self.skillText = await tracked(L("正在讀取技能內容…"), priority: .utility) { () -> [String: String] in
+        skillTextRead = Task {
+            let contents = await tracked(L("正在讀取技能內容…"), priority: .utility) { () -> [String: String] in
                 var out: [String: String] = [:]
-                for (name, file) in files where out[name] == nil {
+                for file in files {
                     guard let handle = FileHandle(forReadingAtPath: file) else { continue }
                     defer { try? handle.close() }
                     let data = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
-                    out[name] = String(decoding: data, as: UTF8.self)
+                    out[file] = String(decoding: data, as: UTF8.self)
                 }
                 return out
             }.value
+            guard !Task.isCancelled else { return }
+            self.skillText = contents
         }
         let mcpProjects = self.projects
         let mcpAdapters = adapters
         let mcpHome = home
-        Task {
-            let servers = await tracked(L("正在讀取 MCP 設定…"), priority: .utility) {
+        let firstScan = !hasScanned
+        mcpRead = Task {
+            let servers = await tracked(L("正在讀取 MCP 設定…"), priority: .utility, at: WorkPlace.mcpRead) {
                 var all = MCPInventory.scan(adapters: mcpAdapters, home: mcpHome)
                 for p in mcpProjects {
                     let (_, found) = p.withAccess { path, access -> (ProjectAccess, [MCPServer]) in
@@ -695,19 +857,22 @@ final class AppModel: ObservableObject {
                 }
                 return all
             }.value
-            self.mcpServers = servers
+            guard !Task.isCancelled else { return }
+            if firstScan || self.mcpServers != servers { self.mcpServers = servers }
         }
         let queue = proposalQueue
         let proposalOps = Operations(store: operations.store, adapters: adapters, home: home)
         self.proposals = await detachedInHome { (try? queue.refreshed(operations: proposalOps)) ?? queue.all() }.value
-        refreshExplanations()
         // Rows a confirmed change removed leave the list gently instead of vanishing.
-        let animated = animateNextScan && !Theme.reduceMotion
+        let animated = (animateNextScan || deletion != nil) && !Theme.reduceMotion
         animateNextScan = false
-        withAnimation(animated ? Theme.settle : nil) {
+        withAnimation(animated ? Theme.ease : nil) {
+            // 保管區、收據和清單取自同次掃描，等非同步讀取都結束再一起更新。
+            self.storedCopies = storedCopies
+            self.projectReceipts = receipts
             self.adapters = adapters
             self.lock = lock
-            dateCache = [:]
+            dateCache = metadata.dates
             realpathCache = [:]
             installedDates = [:]
             scriptCache = [:]
@@ -717,8 +882,8 @@ final class AppModel: ObservableObject {
             familyKeys = [:]
             skillsShLock = nil
             originMarks = SkillNotes(url: originMarks.url)
-            provenanceRecords = nil
-            provenanceCache = [:]
+            provenanceRecords = metadata.records
+            provenanceCache = metadata.origins
             moveLegacyTags()
             // Newly changed outside Tackroom: note it once (source unknown). On the
             // first scan, skip names already noted earlier.
@@ -730,6 +895,13 @@ final class AppModel: ObservableObject {
             self.interrupted = interrupted
             self.globalResults = global
             self.projectScans = perProject
+            // 詳情依掃描時間更新。和清單一起發佈，避免另一次通知迫使 SwiftUI 先計算舊畫面。
+            self.hasScanned = true
+            scanEventID = eventID
+            self.lastScan = Date()
+            if let deletion, interactionStamp == deletion.interaction, picks.now == deletion.original {
+                pickOnly(deletion.next)
+            }
         }
         if let temporaryProject, installSpotlightProject?.id != temporaryProject.id {
             self.projectScans[temporaryProject.id] = nil
@@ -737,18 +909,18 @@ final class AppModel: ObservableObject {
         refreshUsage(force: forceUsage)
         recomputeUnused()
         refreshDocs()
-        progress.finish(scan)
-        self.hasScanned = true
-        scanEventID = eventID
-        self.lastScan = Date()
+        if let scan { progress.finish(scan) }
         // Updates that were just applied, skipped or pinned drop out at once;
         // then everything is compared again with the files as they are now.
         let updateStore = operations.store
-        updates.removeAll { update in
-            if let project = update.project {
-                return !projects.contains(where: { $0.id == project.id }) || !Self.keepsUpdate(update, in: updateStore.readProjectLock(project))
+        // After a confirmed change the applied row folds away and the next moves up.
+        withAnimation(animated ? Theme.settle : nil) {
+            updates.removeAll { update in
+                if let project = update.project {
+                    return !projects.contains(where: { $0.id == project.id }) || !Self.keepsUpdate(update, in: updateStore.readProjectLock(project))
+                }
+                return !Self.keepsUpdate(update, in: lock)
             }
-            return !Self.keepsUpdate(update, in: lock)
         }
         if updateTimerStarted { checkUpdates(fetch: false) }
         startDailyChecks()
@@ -842,14 +1014,9 @@ final class AppModel: ObservableObject {
     var familyKeys: [String: String?] = [:]
     var skillsShLock: SkillsShLock?
     var provenanceRecords: ProvenanceRecords?
-    var provenanceCache: [String: SkillProvenance] = [:]
+    var provenanceCache: [OriginKey: SkillProvenance] = [:]
 
-    @Changing var sidebarWidth: CGFloat {
-        didSet { defaults?.set(Double(sidebarWidth), forKey: "sidebarWidth") }
-    }
-    @Changing var listWidth: CGFloat {
-        didSet { defaults?.set(Double(listWidth), forKey: "listWidth") }
-    }
+    let columns: ColumnLayout
     var statusController: StatusController?
     /// Set by the main window so the menu bar can bring it back after it was closed.
     var openMain: (() -> Void)?
@@ -858,27 +1025,44 @@ final class AppModel: ObservableObject {
 
     // MARK: What a page shows
 
+    /// 同一個專案可能被幾個 agent 讀取，仍只列一次。未納管的副本也有專案 ID。
+    func projectNames(for group: SkillGroup) -> [String] {
+        guard group.hasProjectCopy else { return [] }
+        let ids = Set(group.placements.filter { $0.scope == .project }.compactMap(\.projectID))
+        let names = ids.compactMap { project($0)?.name }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return names.isEmpty ? [group.projectOwner?.project.name ?? L("專案")] : names
+    }
+
+    func scopeLabels(for group: SkillGroup) -> [String] {
+        let names = projectNames(for: group)
+        let global = names.isEmpty || group.placements.contains { $0.scope == .global }
+        return global ? [L("全域")] + names : names
+    }
+
     func groups(for item: SidebarItem, search: Bool = true) -> [SkillGroup] {
         if item == .untagged {
             return groups(for: .overview, search: search).filter { tag(of: $0.name) == nil }
         }
+        var groups = inventoryGroups(for: item)
+        decorate(&groups, in: item)
+        if search, !searchText.isEmpty {
+            groups = groups.filter { searchHit(for: $0, in: item) != nil }
+        }
+        return groups
+    }
+
+    /// 側欄計數只需要掃描和庫存結果，無需逐一比對管理狀態和使用紀錄。
+    func inventoryGroups(for item: SidebarItem) -> [SkillGroup] {
         var groups = scannedGroups(for: item)
-        if keepsStoredCopies(item) {
+        if keepsStoredCopies(item), !storedCopies.isEmpty {
             let present = Set(groups.map(\.name))
             let tagged = taggedNames(item)
             for (name, copy) in storedCopies where showsStoredSkill(name) && !present.contains(name) && (tagged?.contains(name) ?? true) {
                 groups.append(SkillGroup(name: name, description: copy.description, placements: [], issues: [], stored: copy))
             }
-            groups.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        }
-        decorate(&groups, in: item)
-        if search, !searchText.isEmpty {
-            groups = groups.filter {
-                $0.name.localizedCaseInsensitiveContains(searchText) || $0.description.localizedCaseInsensitiveContains(searchText)
-                    || packTitle(for: $0)?.localizedCaseInsensitiveContains(searchText) == true
-                    || tagBook.tags(of: $0.name).contains { $0.localizedCaseInsensitiveContains(searchText) }
-                    || notes.note(of: $0.name)?.text.localizedCaseInsensitiveContains(searchText) == true
-                    || skillText[$0.name]?.localizedCaseInsensitiveContains(searchText) == true
+            // Overview.groups 已按名稱排序，只有補入未啟用的副本才需重排。
+            if groups.count > present.count {
+                groups.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             }
         }
         return groups
@@ -1016,19 +1200,38 @@ final class AppModel: ObservableObject {
         operations.planUsesOldFolders(plan)
     }
 
-    /// Shows a plan for the user to confirm.
-    func propose(toggle: ToggleChange? = nil, next: SkillFollowUp? = nil, _ make: @escaping @Sendable (Operations) -> Plan) {
-        guard !isWriting, proposal == nil, updateBatch == nil else { return }
+    var directWriteBlocked: Bool {
+        isWriting || proposal != nil || updateBatch != nil || packConflictReview != nil
+    }
+
+    /// 新的預覽取代舊的請求。已經顯示的確認卡只能由原操作確認或取消。
+    func claimPreview(creating: Bool = false) -> UUID? {
+        guard !directWriteBlocked, !showingInstall, showingCreate == creating else { return nil }
         packPreviewID = nil
-        let ops = operations, request = UUID()
-        previewID = request
+        let id = UUID()
+        previewID = id
+        return id
+    }
+
+    func finishPreview(_ id: UUID, creating: Bool = false) -> Bool {
+        guard previewID == id else { return false }
+        previewID = nil
+        return !directWriteBlocked && !showingInstall && showingCreate == creating
+    }
+
+    /// Shows a plan for the user to confirm.
+    /// `at` names the control that asked (`WorkPlace.preview`): it turns while the
+    /// preview is made. Without one, a preview shows only if it runs past 0.2 s.
+    func propose(toggle: ToggleChange? = nil, next: SkillFollowUp? = nil, at place: String? = nil,
+                 _ make: @escaping @Sendable (Operations) -> Plan) {
+        guard let request = claimPreview() else { return }
+        let ops = operations, place = place ?? progress.takePressed()
         pendingToggle = toggle
         Task {
             guard previewID == request else { return }
-            let plan = await tracked(L("正在準備變更預覽…")) { make(ops).made(with: ops) }.value
-            guard previewID == request else { return }
-            previewID = nil
-            guard !isWriting, proposal == nil, !showingInstall else { return }
+            let plan = await tracked(L("正在準備變更預覽…"), at: place, quiet: true) { make(ops).made(with: ops) }.value
+            if let place { progress.endWithoutCheck(at: place) }
+            guard finishPreview(request) else { return }
             proposal = plan
             skillFollowUp = next
         }
@@ -1042,8 +1245,13 @@ final class AppModel: ObservableObject {
     }
 
     /// Share the same recovery and folder checks for single and batch writes.
-    func beginWrite(_ plans: [Plan], then done: (@MainActor (Error?) -> Void)? = nil) -> Bool {
-        guard !isWriting else { return false }
+    func beginWrite(_ plans: [Plan], confirmingBatch batchID: UUID? = nil,
+                    then done: (@MainActor (Error?) -> Void)? = nil) -> Bool {
+        guard !isWriting, packConflictReview == nil, batchID == updateBatch?.id,
+              proposal == nil || (plans.count == 1 && plans.first == proposal) else {
+            done?(TackroomError.conflict(waitReason))
+            return false
+        }
         if let pending = interrupted {
             revisitRecovery()
             proposal = nil
@@ -1059,6 +1267,9 @@ final class AppModel: ObservableObject {
             return false
         }
         isWriting = true
+        if cardsOnScreen > 0, proposal != nil || updateBatch != nil {
+            parting = Parting(plan: proposal, batch: updateBatch)
+        }
         proposal = nil
         updateBatch = nil
         releaseUpdatePin(for: plans)
@@ -1072,16 +1283,31 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func run(_ plan: Plan, approving request: Proposal? = nil, then done: (@MainActor (Error?) -> Void)? = nil) {
-        guard plan.blocker == nil else { return }
+    func run(_ plan: Plan, approving request: Proposal? = nil, at place: String? = nil,
+             confirmingCard: Bool = false, then done: (@MainActor (Error?) -> Void)? = nil) {
+        guard confirmingCard ? proposal == plan : !directWriteBlocked else {
+            done?(TackroomError.conflict(waitReason))
+            return
+        }
+        if let reason = plan.blocker {
+            let subject = changeResult(of: plan, approving: request != nil).0
+            reportFailure(reason, on: subject, title: plan.title, update: retainedUpdate(for: subject)?.candidate,
+                          canRetry: plan.op.isUpdateWrite)
+            done?(TackroomError.conflict(reason))
+            return
+        }
+        let place = place ?? progress.takePressed()
         let next = proposal == plan ? skillFollowUp : nil
         let launches = proposal == plan ? mcpInputs : [:]
+        let origin = selection, originPage = resultPage
+        let (subject, words) = changeResult(of: plan, approving: request != nil)
+        let retained = retainedUpdate(for: subject)
         guard beginWrite([plan], then: done) else { return }
-        let interaction = interactionStamp
+        let interaction = interactionStamp, handoff = skillActionStamp
         let queue = proposalQueue
         let ops = operations
         Task {
-            let result: Result<TagBook?, Error> = await tracked(plan.title, writing: true) {
+            let result: Result<TagBook?, Error> = await tracked(plan.title, writing: true, at: place) {
                 do {
                     if let request {
                         if case .tag = request.kind { return .success(try queue.approveTag(request, operations: ops)) }
@@ -1097,15 +1323,39 @@ final class AppModel: ObservableObject {
             isWriting = false
             switch result {
             case .failure(let error):
-                errorMessage = error.localizedDescription; done?(error)
+                if let check = packChecks.first(where: { $0.wasReviewed(in: plan) }) {
+                    packIssues[check.id] = error.localizedDescription
+                } else {
+                    reportFailure(error.localizedDescription, on: subject, title: plan.title,
+                                  update: retained?.candidate, canRetry: plan.op.isUpdateWrite, origin: originPage)
+                }
+                done?(error)
             case .success(let book):
+                // 同一列納管後留在原處。勾號由確認鈕播放，內容不必跟著整頁移動。
+                let staysInPlace = parting?.plan == plan && parting?.adopting != nil
+                    && parting?.adopting == selectedSkill && listFilter == .all
+                    && manageFilter == .all && skillQuery.text.isEmpty
+                if !staysInPlace { animateNextScan = true }
+                finishPackReview(plan)
                 if let book { tagBook = TagBook(url: book.url) }
-                showToast(plan.title)
+                resolveFailure(on: subject)
+                let subject = origin == selection ? subject : nil
+                switch plan.op {
+                case .projectSetting, .setting:
+                    showToast(plan.title, plain: true, on: subject, saying: words, retained: retained)
+                case .adopt, .update, .projectUpdate, .editDoc:
+                    showChangeWithUndo(plan.title, activityTitle: plan.title, on: subject, saying: words,
+                                       operation: plan.op, retained: retained)
+                case .versionChange:
+                    showToast(plan.title, matching: plan.op, on: subject, saying: words)
+                default:
+                    showToast(plan.title, on: subject, saying: words)
+                }
                 done?(nil)
                 if case .toggle(let name, let harness, let on) = plan.op, hasScanned, request == nil {
                     await refresh(.switches([ToggleChange(name: name, harness: harness, on: on)]))
                 } else if let next {
-                    if await refreshForSkillAction(interaction) { continueSkillAction(next) }
+                    if await refreshForSkillAction(handoff) { continueSkillAction(next) }
                 } else {
                     await refreshAfterInstalling([plan], interaction: interaction)
                 }
@@ -1126,7 +1376,6 @@ final class AppModel: ObservableObject {
         // Resolve the folders (which reads the disk) off the main thread. The
         // new subscription replays every change since the last scan began, so
         // nothing between that scan and now is missed.
-        watchExplanation()
         watchTask?.cancel()
         watchTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -1150,45 +1399,21 @@ final class AppModel: ObservableObject {
     }
     private var watchTask: Task<Void, Never>?
 
-    /// The shown skill's folder, watched apart from everything else so that
-    /// showing another skill moves only this small subscription. Waits a
-    /// moment, so a quick run through the list resubscribes once.
-    func watchExplanation() {
-        explanationWatchTask?.cancel()
-        // Replays from the moment the page asked, so an edit while this waits isn't missed.
-        let since = FSEventsGetCurrentEventId()
-        explanationWatchTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            guard let self else { return }
-            let wanted = Set([self.explanationWatchedPath].compactMap { $0 })
-            let home = self.home
-            let next = await Task.detached(priority: .userInitiated) {
-                FolderWatcher.Locations.resolve(wanted, home: home)
-            }.value
-            guard !Task.isCancelled else { return }
-            if self.explanationWatcher == nil {
-                self.explanationWatcher = FolderWatcher(externalChanges: { [weak self] change in
-                    Task { @MainActor in self?.folderChanged(change) }
-                })
-            }
-            // The folders it lives in are already watched above; this adds a
-            // linked folder's own contents.
-            _ = self.explanationWatcher?.watch(next, since: since)
-        }
-    }
-    private var explanationWatchTask: Task<Void, Never>?
-    private var explanationWatcher: FolderWatcher?
     /// The file-system event just before the last scan read the disk.
     private var scanEventID: FSEventStreamEventId?
 
-    private func watchedLocations() -> (Set<String>, Set<String>, URL) {
+    func watchedLocations() -> (Set<String>, Set<String>, URL) {
+        Paths.$scopedHome.withValue(home) { scopedWatchLocations() }
+    }
+
+    private func scopedWatchLocations() -> (Set<String>, Set<String>, URL) {
         let adapterPaths = adapters.flatMap { adapter in
             // Codex lists a cache directory here, where unrelated writes would trigger rescans.
             let pluginFiles = adapter.id == DefaultAdapters.codex.id ? [] : adapter.mcpPluginFiles
             return adapter.globalRoots.map(\.path) + adapter.mcpFiles + pluginFiles
         }
         let paths = (adapterPaths + AgentDocs.globalFiles + ClaudePlugins.inputs).map(Paths.expand) + GeminiTrust.watchedInputs
-                    + [operations.store.root.path, proposalQueue.dir.path, explainQueue.dir.path,
+                    + [operations.store.root.path, proposalQueue.dir.path,
                        home.appendingPathComponent(".tackroom/mcp/parked").path]
         var projectRoots = Set(projectScans.values.flatMap { scan in
             scan.results.flatMap(\.roots).filter { $0.root.scope == .project }.map(\.path)
@@ -1223,30 +1448,37 @@ final class AppModel: ObservableObject {
 
     // MARK: Round-9 view helpers
 
-    @Changing var sidebarShown = true
     @Changing var sidebarCollapsed: Set<SidebarSection> = []
 
     static let sidebarRange: ClosedRange<CGFloat> = 180...300
     static let listRange: ClosedRange<CGFloat> = 300...560
     static let detailMin: CGFloat = 380
-    /// The window's width, so the list never squeezes the detail pane below `detailMin`.
-    @Changing var windowWidth: CGFloat = 1180
     /// MCP servers each agent is set up with (read only; M6).
     @Published var mcpServers: [MCPServer] = []
     /// Short message after a change, e.g. 「已套用 web-search」.
-    @Changing var toast: String?
-    @Changing var toastPlain = false
-    @Published var toastUndo: (() -> Void)?
+    var toast: String? {
+        get { feedback.toast }
+        set { feedback.toast = newValue }
+    }
+    var toastPlain = false
+    var toastOperation: JournalOp?
+    var toastUndo: (() -> Void)?
     /// The undo opens a preview first (「復原…」).
-    @Changing var toastUndoReviews = false
+    var toastUndoReviews = false
     var toastDismissal: Task<Void, Never>?
     /// 建立新 skill sheet, and what it held while its preview is open.
-    @Changing var showingCreate = false
+    @Changing var showingCreate = false {
+        didSet { if showingCreate != oldValue { previewID = nil } }
+    }
     var createDraft = CreateDraftHandoff.none
     /// 指令文件保持一致 (nil = off).
     @Changing var docSync: DocSync?
-    /// The start of each skill's SKILL.md (first 64 KB), for search.
-    @Changing var skillText: [String: String] = [:]
+    /// First 64 KB per file. Different projects can have distinct skills with the same name.
+    @Changing var skillText: [String: String] = [:] {
+        didSet { documentHits.removeAll(keepingCapacity: true) }
+    }
+    /// 只保留當前查詢。多個 agent 共用的文件，命中或未命中都只掃一次。
+    var documentHits: [String: SkillSearchHit?] = [:]
     /// The welcome panel shows once, until the user picks a way in or closes it.
     @Changing var welcomeShown: Bool
     @Changing var tagBook: TagBook { didSet { groupCache = [:] } }
@@ -1279,16 +1511,26 @@ final class AppModel: ObservableObject {
     var noteOriginal: String?
     @Published var dismissed: DismissedNotices
     /// The list column's filter, kept here so the detail pane follows it.
-    @Changing var listFilter: ListFilter = .all {
-        didSet { if listFilter != oldValue { recordInteraction() } }
+    var listFilter: ListFilter {
+        get { skillQuery.listFilter }
+        set {
+            guard newValue != skillQuery.listFilter else { return }
+            skillQuery.listFilter = newValue
+            recordInteraction()
+        }
     }
     /// The History page's search (a skill name when opened from a skill).
     @Changing var activitySearch = ""
     /// Opened from a skill's menu: History shows only that skill.
     @Changing var activitySkill: String?
     /// Managed by Tackroom or not, on top of `listFilter`.
-    @Changing var manageFilter: ManageFilter = .all {
-        didSet { if manageFilter != oldValue { recordInteraction() } }
+    var manageFilter: ManageFilter {
+        get { skillQuery.manageFilter }
+        set {
+            guard newValue != skillQuery.manageFilter else { return }
+            skillQuery.manageFilter = newValue
+            recordInteraction()
+        }
     }
     /// How the skill list is ordered; pinned skills always stay on top.
     @Changing var skillSort: SkillSort {
@@ -1310,9 +1552,6 @@ final class AppModel: ObservableObject {
     @Published var spotlightInstallations: [String: SpotlightInstallation] = [:]
     @Changing var installSpotlightProject: Project?
     @Changing var proposals: [Proposal] = []
-    @Changing var explainRequests: [ExplainRequest] = []
-    var explainExpiryTask: Task<Void, Never>?
-    var explanationWatchedPath: String?
     @Changing private(set) var launchProposalID: String?
 }
 
@@ -1326,4 +1565,11 @@ private extension JournalOp {
             return false
         }
     }
+}
+
+/// 和 Picks 一樣，只通知需要回應篩選的檢視。
+@MainActor final class SkillQuery: ObservableObject {
+    @Changing fileprivate(set) var text = ""
+    @Changing fileprivate(set) var listFilter: ListFilter = .all
+    @Changing fileprivate(set) var manageFilter: ManageFilter = .all
 }

@@ -4,28 +4,48 @@ import TackroomKit
 
 /// Skill pages (overview, a project, an agent, a tag): list column + detail.
 struct SkillsPage: View {
+    @EnvironmentObject private var query: SkillQuery
+    @EnvironmentObject private var model: AppModel
+    let item: SidebarItem
+
+    // 選取由 Picks 單獨發布。切換列時不必重新掃過整份清單、篩選和排序。
+    var body: some View {
+        let groups = model.groups(for: item)
+        let management = model.manageFilter(for: item)
+        let attention = groups.count {
+            !$0.isHarnessOwned && model.passes($0, management) && model.needsAttention($0, in: item)
+        }
+        SkillBrowser(visible: model.visibleGroups(in: item, from: groups), attention: attention, item: item)
+    }
+}
+
+private struct SkillBrowser: View {
+    @EnvironmentObject private var query: SkillQuery
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var picks: Picks
+    let visible: [SkillGroup]
+    let attention: Int
     let item: SidebarItem
 
     var body: some View {
-        let pack = model.selectedPack(in: item)
+        let pack = model.selectedPack(in: item, from: visible)
         HStack(spacing: 0) {
-            SkillListColumn(item: item)
+            SkillListColumn(item: item, visible: visible, attention: attention)
                 .listColumnFrame()
                 // Settle on one skill once the list is ready, so the list and the
                 // detail agree even when the order changes later (usage counts).
-                .task(id: model.firstVisibleSkill(in: item)) {
-                    if model.selectedSkill == nil || model.shownSkill(in: item) != model.selectedSkill {
-                        model.selectedSkill = model.shownSkill(in: item)
-                    }
+                .task(id: model.firstVisibleSkill(in: item, from: visible)) {
+                    guard !Task.isCancelled, (model.selection ?? .overview) == item else { return }
+                    let shown = model.shownSkill(in: item, from: visible)
+                    if model.selectedSkill != shown { model.selectedSkill = shown }
                 }
             DetailPane {
                 if !model.hasScanned {
                     Color.clear
                 } else if item == .untagged, let draft = model.autoTagDraft {
                     AutoTagPanel(draft: draft).transition(.opacity)
-                } else if model.welcomeShown, item == .overview, model.hasScanned, !model.isMultiSelecting {
+                } else if model.welcomeShown, item == .overview, query.text.isEmpty,
+                          query.listFilter == .all, query.manageFilter == .all, !model.isMultiSelecting {
                     WelcomePanel().transition(.opacity)
                 } else if model.isMultiSelecting {
                     BatchPanel(names: model.selectedSkills.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, item: item)
@@ -40,10 +60,14 @@ struct SkillsPage: View {
                     DocEditor(doc: doc).id(path).transition(.identity)
                 } else if let pack {
                     NextFrame { PackDetail(row: pack, page: item) }.id(pack.id)
-                } else if let name = model.shownSkill(in: item) {
+                } else if let name = model.shownSkill(in: item, from: visible) {
                     // The old detail goes at once and the new one rises in on its
                     // own, so two skills never show through each other.
-                    NextFrame { SkillDetail(name: name, item: item) }.id(name).transition(.identity)
+                    NextFrame(delay: picks.detailDelay) { SkillDetail(name: name, item: item) }.id(name).transition(.identity)
+                } else if !visible.isEmpty {
+                    EmptyDetail()
+                } else if query.text.isEmpty, query.listFilter == .all, model.manageFilter(for: item) == .all {
+                    EmptyDetail(title: L("沒有 skill"))
                 } else {
                     EmptyDetail(title: L("沒有符合的 skill"), hint: L("清除搜尋或改為顯示全部。"))
                 }
@@ -115,10 +139,21 @@ struct TickShape: Shape {
     }
 }
 
-struct SkillListColumn: View {
-    @EnvironmentObject private var model: AppModel
+/// 選取只改變反白、操作對象和詳情。技能包分組與相似名稱比對留在上層。
+private struct WithListSelection<Content: View>: View {
     @EnvironmentObject private var picks: Picks
+    @ViewBuilder let content: (Picks.Now) -> Content
+
+    var body: some View { content(picks.now) }
+}
+
+struct SkillListColumn: View {
+    @EnvironmentObject private var query: SkillQuery
+    @EnvironmentObject private var model: AppModel
     let item: SidebarItem
+    let visible: [SkillGroup]
+    let attention: Int
+    @FocusState private var resultsFocused: Bool
     @State private var showOwned = false
     @State private var expandedPacks: Set<String> = []
     @State private var collapsedMatches: Set<String> = []
@@ -126,38 +161,46 @@ struct SkillListColumn: View {
     @State private var newPackName = ""
     @Namespace private var selection
 
-    private var showingOwned: Bool { showOwned || !model.searchText.isEmpty }
+    private var showingOwned: Bool { showOwned || !query.text.isEmpty }
 
     private func isExpanded(_ pack: PackRow) -> Bool {
-        if !model.searchText.isEmpty { return !collapsedMatches.contains(pack.id) }
+        if !query.text.isEmpty { return !collapsedMatches.contains(pack.id) }
         return expandedPacks.contains(pack.id) || pack.members.contains { model.spotlight.contains($0.name) }
     }
 
-    private var filter: ListFilter { model.listFilter }
+    private var filter: ListFilter { query.listFilter }
     private var manageFilter: ManageFilter { model.manageFilter(for: item) }
 
     var body: some View {
-        let unfiltered = model.groups(for: item)
-        let all = unfiltered.filter { model.passes($0, manageFilter) }
-        let mine = all.filter { !$0.isHarnessOwned }
-        let owned = manageFilter == .all ? all.filter(\.isHarnessOwned) : []
-        let attention = mine.filter { model.needsAttention($0, in: item) }
-        // Worked out once per update from the one page list (as `shownSkill` would).
-        let visible = model.visibleGroups(in: item, from: unfiltered)
         let shown = visible.filter { !$0.isHarnessOwned }
-        let selected = model.selectedPackID != nil ? nil : model.selectedSkill.flatMap { s in visible.contains { $0.name == s } ? s : nil } ?? shown.first?.name
+        let owned = visible.filter(\.isHarnessOwned)
+        let entries = listItems(shown)
+        let extras = filter == .all && showingOwned ? packItems(owned) : []
+        let order = entries.compactMap(\.skillName) + extras.compactMap(\.skillName)
+        let differences = SkillNameDifference.find(in: order)
+        WithListSelection { selection in
+            column(shown: shown, owned: owned, entries: entries, extras: extras, order: order,
+                   targets: selection.skills.count > 1 ? order.filter(selection.skills.contains) : [])
+        }
+        .environment(\.skillDifferences, differences)
+    }
 
-        VStack(alignment: .leading, spacing: 0) {
+    private func column(shown: [SkillGroup], owned: [SkillGroup], entries: [ListItem], extras: [ListItem],
+                        order: [String], targets: [String]) -> some View {
+        let selected = model.shownSkill(in: item, from: visible)
+        return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
-                    TwoTone(strong: title, rest: subtitle(total: mine.count, attention: attention.count))
+                    PageTitle(strong: title, rest: subtitle(total: showingOwned ? visible.count : shown.count), page: .skills)
                     if case .project(let id) = item, let path = model.project(id).map({ Paths.abbreviate($0.path) }) {
                         Text(path).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink3)
                             .lineLimit(1).truncationMode(.middle).hint(path)
                     }
                 }
                 HStack(spacing: 8) {
-                    SearchField()
+                    SearchField(onClear: { model.clearSkillSearch(in: item) }, onSubmit: {
+                        if model.focusResult(in: item, selected: selected, order: order) { resultsFocused = true }
+                    })
                     SortButton(mockOpen: UserDefaults.standard.bool(forKey: "mockSortMenu")
                                && ProcessInfo.processInfo.environment["TACKROOM_HOME"]?.isEmpty == false)
                     if item.offersAutoTag, model.untaggedCount > 0 { AutoTagButton() }
@@ -170,7 +213,8 @@ struct SkillListColumn: View {
             .dragsWindow()
 
             if !model.hasScanned {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                WorkLine(progress: model.progress, place: WorkPlace.scan, title: L("正在掃描技能與專案…"))
+                    .frame(maxWidth: 240).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let problem = projectProblem {
                 unreachable(problem)
             } else {
@@ -178,79 +222,87 @@ struct SkillListColumn: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 4) {
                             docRows()
-                            if filter == .all, model.searchText.isEmpty {
+                            if filter == .all, query.text.isEmpty {
                                 if case .agent(let id) = item { ContextBudgetCard(agentID: id) }
                                 if case .tag(let name) = item { TagSwitchCard(tag: name) }
                             }
-                            rows(listItems(shown), selected: selected)
+                            rows(entries, selected: selected, targets: targets)
                             if filter == .all, !owned.isEmpty {
-                                if model.searchText.isEmpty {
+                                if query.text.isEmpty {
                                     Button {
                                         withAnimation(Theme.ease) {
                                             if showOwned, model.selectedPackID?.hasPrefix("plugin:") == true { model.selectedPackID = nil }
+                                            if showOwned, let selected, owned.contains(where: { $0.name == selected }) {
+                                                model.selectedSkill = shown.first?.name
+                                            }
                                             showOwned.toggle()
                                         }
                                     } label: {
-                                        groupHeader(showOwned ? L("Plugin 與內建") : L("顯示 Plugin 與內建"), owned.count)
+                                        groupHeader(showOwned ? L("外掛與內建") : L("顯示外掛與內建"), owned.count)
                                     }
                                     .buttonStyle(.plain)
                                 } else {
-                                    groupHeader(L("Plugin 與內建"), owned.count)
+                                    groupHeader(L("外掛與內建"), owned.count)
                                 }
-                                if showingOwned { rows(packItems(owned), selected: selected) }
+                                if showingOwned { rows(extras, selected: selected, targets: targets) }
                             }
                             if shown.isEmpty && (filter != .all || owned.isEmpty) { emptyList }
                         }
-                        .padding(EdgeInsets(top: 0, leading: 10, bottom: 96, trailing: 10))
+                        .padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
                         .animation(Theme.ease, value: filter)
                     }
                     .focusable()
+                    .focused($resultsFocused)
                     .hideFocusEffect()
                     .whenChanged(of: model.spotlightID, initial: true) {
                         guard (model.selection ?? .overview) == item else { return }
                         // Bring the first new skill to the middle of the list.
-                        guard let first = displayOrder().first(where: model.spotlight.contains) else { return }
+                        guard let first = order.first(where: model.spotlight.contains) else { return }
                         withAnimation(Theme.reduceMotion ? nil : .tackroomSmooth(duration: Spot.t(0.75))) {
                             proxy.scrollTo("row:" + first, anchor: .center)
                         }
                     }
-                    .onAppear {
-                        // Opened from an agent icon: show that skill's row, opening
-                        // 「Plugin 與內建」 first when it lives there.
-                        // Left for a moment so every window's list can scroll to it.
-                        guard (model.selection ?? .overview) == item, let name = model.revealName else { return }
-                        if owned.contains(where: { $0.name == name }) { showOwned = true }
-                        DispatchQueue.main.async {
-                            guard model.revealName == name else { return }
-                            model.selectedSkill = name
-                            proxy.scrollTo("row:" + name, anchor: .center)
-                        }
+                    // 等技能包展開、目標列進入清單。捲動只讀取選取，不會覆蓋後來的點選。
+                    .task(id: model.reveal.flatMap { $0.page == item && order.contains($0.name) ? $0.id : nil }) {
+                        guard let target = model.reveal, target.page == item, order.contains(target.name) else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, model.reveal == target, model.selectedSkill == target.name,
+                              model.revealName == target.name else { return }
+                        proxy.scrollTo("row:" + target.name, anchor: .center)
                     }
-                    .whenPressed(.upArrow) { step(-1, proxy: proxy); return .handled }
-                    .whenPressed(.downArrow) { step(1, proxy: proxy); return .handled }
+                    .whenPressed(.upArrow) { step(-1, order: order, proxy: proxy); return .handled }
+                    .whenPressed(.downArrow) { step(1, order: order, proxy: proxy); return .handled }
                     // ⌫ or ⌘⌫ deletes what is selected, after the usual preview.
                     .whenPressed(.delete) {
-                        let names = model.isMultiSelecting ? displayOrder().filter(model.selectedSkills.contains)
+                        let names = model.isMultiSelecting ? targets
                             : model.selectedDoc == nil ? [model.shownSkill(in: item)].compactMap { $0 } : []
-                        guard names.allSatisfy(displayOrder().contains), !model.deletableGroups(names, in: item).isEmpty else { return .ignored }
+                        guard !model.directWriteBlocked, (model.isMultiSelecting || names.allSatisfy(order.contains)), !model.deletableGroups(names, in: item).isEmpty else { return .ignored }
                         model.proposeDelete(names, in: item)
                         return .handled
                     }
                     .whenPressed(.space) {
                         // Only one skill in view: not with a document open or several picked.
                         guard model.selectedDoc == nil, !model.isMultiSelecting,
-                              let name = model.shownSkill(in: item), displayOrder().contains(name) else { return .ignored }
+                              let name = model.shownSkill(in: item), order.contains(name) else { return .ignored }
                         model.previewedSkill = (name, item)
                         return .handled
                     }
                 }
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.86),
-                                             .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-                .overlay(alignment: .bottom) {
-                    Dock(showsUnmanaged: !isProject, attention: attention.count)
-                        .fixedSize()
-                        .padding(.bottom, 18)
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 10)
+                    }
                 }
+                .whenChanged(of: model.isMultiSelecting ? order : nil, initial: true) {
+                    guard (model.selection ?? .overview) == item else { return }
+                    model.retainVisibleSelection(in: order)
+                }
+                DockFit { Dock(showsUnmanaged: !isProject, attention: attention) }
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
+                    .padding(.bottom, 18)
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -278,39 +330,33 @@ struct SkillListColumn: View {
         .whenChanged(of: model.selectedPackID, initial: true) {
             if model.selectedPackID?.hasPrefix("plugin:") == true { showOwned = true }
         }
-        .whenChanged(of: model.searchText) { collapsedMatches.removeAll() }
-        .whenChanged(of: filter) { model.selectedSkill = nil }
-        .whenChanged(of: manageFilter) { model.selectedSkill = nil }
-        .whenChanged(of: model.tagBook.skills) {
-            guard (model.selection ?? .overview) == item, !model.selectedSkills.isEmpty else { return }
-            let order = displayOrder()
-            let remaining = model.selectedSkills.intersection(order)
-            if remaining.count < 2 {
-                model.selectedSkills = []
-                model.selectedSkill = remaining.first ?? order.first
-            } else {
-                model.selectedSkills = remaining
-            }
-        }
+        .whenChanged(of: query.text) { collapsedMatches.removeAll() }
+        .whenChanged(of: filter) { resetFilteredSelection() }
+        .whenChanged(of: manageFilter) { resetFilteredSelection() }
+    }
+
+    private func resetFilteredSelection() {
+        guard (model.selection ?? .overview) == item, !model.isMultiSelecting, model.revealName == nil else { return }
+        model.selectedSkill = nil
     }
 
     /// Nothing listed: say why, and offer the way back.
     private var emptyList: some View {
         VStack(spacing: 10) {
-            Text(model.searchText.isEmpty ? (filter == .all && manageFilter == .all ? L("沒有 skill")
+            Text(query.text.isEmpty ? (filter == .all && manageFilter == .all ? L("沒有 skill")
                     : manageFilter == .managed && filter == .all ? L("尚無由 Tackroom 管理的 skill")
                     : manageFilter == .unmanaged && filter == .all ? L("每個 skill 都已由 Tackroom 管理") : L("沒有符合篩選條件的 skill"))
                  : L("找不到符合「\(model.searchText)」的 skill"))
                 .font(.system(size: 12)).foregroundStyle(Theme.ink2)
-            if !model.searchText.isEmpty, case .agent = item {
+            if !query.text.isEmpty, case .agent = item {
                 let elsewhere = model.groups(for: .overview).count
                 if elsewhere > 0 {
                     Text("其他 agent 有 \(elsewhere) 筆符合").font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                 }
             }
             HStack(spacing: 8) {
-                if !model.searchText.isEmpty {
-                    PillButton(title: L("清除搜尋")) { withAnimation(Theme.ease) { model.searchText = "" } }
+                if !query.text.isEmpty {
+                    PillButton(title: L("清除搜尋")) { withAnimation(Theme.ease) { model.clearSkillSearch(in: item) } }
                 }
                 if filter != .all || manageFilter != .all {
                     PillButton(title: L("顯示全部")) {
@@ -342,9 +388,10 @@ struct SkillListColumn: View {
         }
     }
 
-    private func subtitle(total: Int, attention: Int) -> String {
+    private func subtitle(total: Int) -> String {
         switch item {
-        case .shared: return SharedSkills.folder
+        case .shared where query.text.isEmpty && filter == .all && manageFilter == .all:
+            return SharedSkills.folder
         default:
             return L("\(total) 個 skill。")
         }
@@ -384,6 +431,10 @@ struct SkillListColumn: View {
         case header(String, Int, hint: String?, warning: String?)
         case row(SkillGroup)
         case pack(PackRow)
+        var skillName: String? {
+            if case .row(let group) = self { return group.name }
+            return nil
+        }
         var id: String {
             switch self {
             case .header(let title, _, _, _): return "header:" + title
@@ -414,9 +465,10 @@ struct SkillListColumn: View {
             }
         } else if filter == .attention {
             // Put the high-risk warning in view and explain the other headings on hover.
+            let notices = Dictionary(grouping: shown) { model.attentionKind($0, in: item) }
             sections = AppModel.AttentionKind.allCases.map { kind in
                 (kind.title, kind == .riskyUpdate ? nil : kind.explanation,
-                 kind == .riskyUpdate ? kind.explanation : nil, shown.filter { model.attentionKind($0, in: item) == kind })
+                 kind == .riskyUpdate ? kind.explanation : nil, notices[kind] ?? [])
             }
         } else {
             sections = [(L("僅限指定"), nil, nil, shown)]
@@ -445,15 +497,19 @@ struct SkillListColumn: View {
     }
 
     private func packItems(_ groups: [SkillGroup]) -> [ListItem] {
-        let indexed = Dictionary(grouping: groups, by: model.packID)
+        let ids = groups.map(model.packID)
+        var indexed: [String: [SkillGroup]] = [:]
+        for (group, id) in zip(groups, ids) {
+            if let id { indexed[id, default: []].append(group) }
+        }
         var result: [ListItem] = []
-        for group in groups {
-            guard let id = model.packID(for: group), let members = indexed[id],
-                  let pack = model.packRow(id: id, members: members) else {
+        for (group, id) in zip(groups, ids) {
+            guard let id, let members = indexed[id] else { result.append(.row(group)); continue }
+            guard group.name == members.first?.name else { continue }
+            guard let pack = model.packRow(id: id, members: members) else {
                 result.append(.row(group))
                 continue
             }
-            guard group.name == members.first?.name else { continue }
             result.append(.pack(pack))
             if isExpanded(pack) {
                 result += members.map(ListItem.row)
@@ -474,14 +530,14 @@ struct SkillListColumn: View {
         return parts
     }
 
-    private func rows(_ items: [ListItem], selected: String?) -> some View {
+    private func rows(_ items: [ListItem], selected: String?, targets: [String]) -> some View {
         let parts = packParts(items)
         return ForEach(items) { entry in
             switch entry {
             case .header(let title, let n, let hint, let warning): groupHeader(title, n, hint: hint, warning: warning)
             case .row(let group):
                 let part = parts[entry.id]
-                row(group, selected: selected, part: part)
+                row(group, selected: selected, part: part, targets: targets)
                     .transition(packTransition(part))
             case .pack(let pack):
                 PackHeader(row: pack, page: item, expanded: isExpanded(pack), selected: model.selectedPackID == pack.id,
@@ -499,7 +555,7 @@ struct SkillListColumn: View {
     private func togglePack(_ pack: PackRow) {
         let closing = isExpanded(pack)
         withAnimation(Motion.packToggle(opening: !closing)) {
-            if !model.searchText.isEmpty {
+            if !query.text.isEmpty {
                 if closing { collapsedMatches.insert(pack.id) } else { collapsedMatches.remove(pack.id) }
             } else if closing {
                 model.endSpotlight()
@@ -511,12 +567,12 @@ struct SkillListColumn: View {
         }
     }
 
-    private func row(_ group: SkillGroup, selected: String?, part: PackPart?) -> some View {
+    private func row(_ group: SkillGroup, selected: String?, part: PackPart?, targets: [String]) -> some View {
         let multi = model.isMultiSelecting, picked = multi && model.selectedSkills.contains(group.name)
         return ListRow(group: group, item: item, agentPage: agentID,
                        isSelected: multi ? picked : (model.selectedDoc == nil && group.name == selected), multi: multi,
                        // Right-click and drag act on the whole selection when this row is part of it.
-                       targets: picked ? displayOrder().filter(model.selectedSkills.contains) : [group.name],
+                       targets: picked ? targets : [group.name],
                        lit: model.spotlight.contains(group.name), dimming: !model.spotlight.isEmpty, part: part, namespace: selection,
                        select: { click(group.name) },
                        makePack: { members in
@@ -530,7 +586,7 @@ struct SkillListColumn: View {
     @ViewBuilder
     private func docRows() -> some View {
         let docs = model.docs(for: item)
-        if !docs.isEmpty && model.searchText.isEmpty && filter == .all {
+        if !docs.isEmpty && query.text.isEmpty && filter == .all {
             groupHeader(L("指令文件"), docs.count)
             ForEach(docs) { doc in
                 TileRow(icon: "M4 1.8h5.5L12.5 5v9.2H4zM9.5 1.8V5h3M6 8h4.5M6 10.5h4.5",
@@ -568,7 +624,7 @@ struct SkillListColumn: View {
         let selected = flags.isDisjoint(with: [.command, .shift]) ? nil : model.shownSkill(in: item)
         model.recordInteraction()
         model.endSpotlight(immediately: true)
-        withAnimation(Theme.spring) {
+        withAnimation(Theme.selection) {
             if flags.contains(.command) {
                 var set = model.selectedSkills.isEmpty ? Set([selected].compactMap { $0 }) : model.selectedSkills
                 if set.contains(name) { set.remove(name) } else { set.insert(name) }
@@ -590,26 +646,21 @@ struct SkillListColumn: View {
 
     /// Skill names in the order the list shows them, for ⇧-click runs.
     private func displayOrder() -> [String] {
-        let all = model.groups(for: item)
-        let shown = model.visibleGroups(in: item).filter { !$0.isHarnessOwned }
-        var order = listItems(shown).compactMap { entry -> String? in
-            if case .row(let g) = entry { return g.name }
-            return nil
-        }
-        if filter == .all && showingOwned && manageFilter == .all { order += packItems(all.filter(\.isHarnessOwned)).compactMap { if case .row(let g) = $0 { return g.name }; return nil } }
+        let shown = visible.filter { !$0.isHarnessOwned }
+        var order = listItems(shown).compactMap(\.skillName)
+        if filter == .all, showingOwned { order += packItems(visible.filter(\.isHarnessOwned)).compactMap(\.skillName) }
         return order
     }
 
     /// ↑ ↓ move through the list; the detail follows.
-    private func step(_ by: Int, proxy: ScrollViewProxy) {
-        let order = displayOrder()
+    private func step(_ by: Int, order: [String], proxy: ScrollViewProxy) {
         guard !order.isEmpty else { return }
-        let current = model.shownSkill(in: item).flatMap { order.firstIndex(of: $0) }
+        let current = model.shownSkill(in: item, from: visible).flatMap { order.firstIndex(of: $0) }
         let next = current.map { min(max($0 + by, 0), order.count - 1) } ?? 0
         model.recordInteraction()
-        withAnimation(Theme.spring) { model.pickOnly(order[next]) }
+        withAnimation(Theme.selection) { model.pickOnly(order[next]) }
         if model.welcomeShown { model.closeWelcome() }
-        withAnimation(Theme.ease) { proxy.scrollTo("row:" + order[next]) }
+        withAnimation(Theme.reduceMotion ? nil : Theme.selection) { proxy.scrollTo("row:" + order[next]) }
     }
 
     @ViewBuilder
@@ -651,45 +702,7 @@ struct ListRow: View {
             .equatable()
             .modifier(SpotlightRow(lit: lit, active: dimming))
             .contextMenu {
-                if targets.count > 1 {
-                    Text("已選取 \(targets.count) 個")
-                    if !item.isProject, !group.isHarnessOwned, targets.allSatisfy({ model.packs[$0] == nil }) {
-                        Button(L("合併為技能包…")) {
-                            makePack(targets.compactMap { model.singleGroup(named: $0, in: item) })
-                        }
-                    }
-                }
-                Menu("標籤") { TagMenuItems(names: targets) }
-                let allPinned = targets.allSatisfy(model.isPinned)
-                Button(allPinned ? L("取消釘選") : L("釘選")) {
-                    withAnimation(Theme.spring) { targets.forEach { model.setPinned($0, !allPinned) } }
-                }
-                if targets.count == 1 {
-                    Button(model.note(of: group.name) == nil ? L("寫備註") : L("改寫備註")) { model.writeNote(for: group.name) }
-                }
-                let adoptable = model.adoptableGroups(targets, in: item)
-                if adoptable.count == 1, let candidate = adoptable.first, model.management(of: candidate, in: item) == .chooseVersion {
-                    Divider()
-                    Button(L("比較並納管…")) {
-                        model.selectedSkills = []
-                        model.selectedSkill = candidate.name
-                        model.requestedComparison = candidate.name
-                    }
-                } else if !adoptable.isEmpty {
-                    Divider()
-                    Button(adoptable.count == 1 ? L("納入 Tackroom 管理…") : L("納入 Tackroom 管理 \(adoptable.count) 個…")) {
-                        if adoptable.count == 1 { model.proposeAdoption(adoptable[0]) }
-                        else { model.propose { $0.planAdoptMany(adoptable) } }
-                    }
-                }
-                let deletable = model.deletableGroups(targets, in: item)
-                if !deletable.isEmpty {
-                    Divider()
-                    if deletable.count == 1 { RemoveFromAgentMenu(group: deletable[0], item: item) }
-                    Button(role: .destructive) { model.proposeDelete(deletable.map(\.name), in: item) } label: {
-                        Text(deletable.count == 1 ? L("刪除…") : L("刪除 \(deletable.count) 個…"))
-                    }
-                }
+                SkillRowMenu(group: group, item: item, targets: targets, makePack: makePack)
             }
             // While dragging, a small chip follows the pointer instead of the whole row.
             .onDrag {
@@ -697,11 +710,11 @@ struct ListRow: View {
                 // take the first type they know get the file, not the name.
                 let provider = NSItemProvider()
                 if targets.count == 1, let source = model.exportSource(for: group.name, in: item) {
-                    let name = group.name, model = self.model
+                    let name = group.name, model = self.model, place = WorkPlace.row(group.name, item)
                     provider.suggestedName = name
                     provider.registerFileRepresentation(forTypeIdentifier: UTType.zip.identifier, visibility: .all) { done in
                         Task { @MainActor in
-                            let result = await model.tracked(L("正在匯出技能…"), writing: true) {
+                            let result = await model.tracked(L("正在匯出技能…"), writing: true, at: place) {
                                 Result { try SkillExport.zip(source.path, name: name, recordedFile: source.recorded).url }
                             }.value
                             do { done(try result.get(), false, nil) }
@@ -730,6 +743,65 @@ struct ListRow: View {
     }
 }
 
+/// 把納管與刪除資格的判斷留在選單裡，捲動建立新列時不用準備每個操作。
+private struct SkillRowMenu: View {
+    @EnvironmentObject private var model: AppModel
+    let group: SkillGroup
+    let item: SidebarItem
+    let targets: [String]
+    let makePack: ([SkillGroup]) -> Void
+
+    var body: some View {
+        if targets.count > 1 {
+            Text("已選取 \(targets.count) 個")
+            if !item.isProject, !group.isHarnessOwned, targets.allSatisfy({ model.packs[$0] == nil }) {
+                Button(L("合併為技能包…")) {
+                    makePack(targets.compactMap { model.singleGroup(named: $0, in: item) })
+                }
+            }
+        }
+        Menu("標籤") { TagMenuItems(names: targets) }
+        let allPinned = targets.allSatisfy(model.isPinned)
+        Button(allPinned ? L("取消釘選") : L("釘選")) {
+            withAnimation(Theme.spring) { targets.forEach { model.setPinned($0, !allPinned) } }
+        }
+        if targets.count == 1 {
+            Button(model.note(of: group.name) == nil ? L("寫備註") : L("改寫備註")) { model.writeNote(for: group.name) }
+        }
+        let adoptable = model.adoptableGroups(targets, in: item)
+        if targets.count == 1, case .project(let folder) = model.management(of: group, in: item) {
+            Divider()
+            ProjectManagementItems(folder: folder)
+        } else if targets.count == 1, let owner = group.projectOwner, owner.entry.managedInPlace {
+            Divider()
+            StopProjectManagement(name: group.name, owner: owner)
+        } else if adoptable.count == 1, let candidate = adoptable.first, model.management(of: candidate, in: item) == .chooseVersion {
+            Divider()
+            Button(L("比較並納管…")) {
+                model.selectedSkills = []
+                model.selectedSkill = candidate.name
+                model.requestedComparison = candidate.name
+            }
+        } else if !adoptable.isEmpty {
+            Divider()
+            Button(adoptable.count == 1 ? L("納入 Tackroom 管理…") : L("納入 Tackroom 管理 \(adoptable.count) 個…")) {
+                if adoptable.count == 1 {
+                    model.progress.pressing(WorkPlace.row(adoptable[0].name, item)) { model.proposeAdoption(adoptable[0]) }
+                }
+                else { model.propose { $0.planAdoptMany(adoptable) } }
+            }
+        }
+        let deletable = model.deletableGroups(targets, in: item)
+        if !deletable.isEmpty {
+            Divider()
+            if deletable.count == 1 { RemoveFromAgentMenu(group: deletable[0], item: item) }
+            Button(role: .destructive) { model.proposeDelete(deletable.map(\.name), in: item) } label: {
+                Text(deletable.count == 1 ? L("刪除…") : L("刪除 \(deletable.count) 個…"))
+            }
+        }
+    }
+}
+
 /// `select` and `makePack` read the selection when they run, so older copies
 /// of them are as good as new ones.
 extension ListRow: Equatable {
@@ -740,7 +812,7 @@ extension ListRow: Equatable {
     }
 }
 
-/// One 72 pt row: tag tile, name (with the managed mark) and age, the
+/// A row of at least 72 pt: tag tile, name (with the managed mark) and age, the
 /// description, then tag · status · agents. Only states that need the
 /// user carry color; ages and tags sit in the third ink.
 struct SkillRowView: View {
@@ -760,7 +832,19 @@ struct SkillRowView: View {
             .equatable()
             .standsStill()
             .padding(.horizontal, 12)
-            .frame(height: 72)
+            .padding(.vertical, 7)
+            .frame(minHeight: 72)
+            .overlay(alignment: .leading) {
+                if multi && isSelected {
+                    BrandKey()
+                        .overlay(TickShape().stroke(.white, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)))
+                        .frame(width: 17, height: 17)
+                        .offset(x: 40, y: 16)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(Theme.reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity))
+                }
+            }
             .background {
                 RowSurface(selected: isSelected, hovering: hovering || Self.mockHover == group.name,
                            id: multi ? "selection-\(group.name)" : "selection", namespace: namespace)
@@ -771,6 +855,7 @@ struct SkillRowView: View {
             .transition(.asymmetric(insertion: Motion.rise(), removal: Motion.leave))
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityActions {
                 if agentPage == nil {
                     ForEach(group.activeHarnessIDs, id: \.self) { id in
@@ -800,6 +885,7 @@ extension SkillRowView: Equatable {
 /// What a row says, apart from what it stands on: picking a row only moves the
 /// surface under it, so its words are not worked out again.
 private struct SkillRowText: View {
+    @EnvironmentObject private var query: SkillQuery
     @EnvironmentObject private var model: AppModel
     let group: SkillGroup
     let item: SidebarItem
@@ -812,18 +898,22 @@ private struct SkillRowText: View {
     var body: some View {
         let style = model.tagStyle(for: group.name)
         let tags = model.tags(of: group.name)
-        let sort = model.listFilter == .attention ? .smart : model.displayedSort
+        let projects = item.isProject ? [] : model.projectNames(for: group)
+        let hit = model.searchHit(for: group, in: item)
+        let sort = query.listFilter == .attention ? .smart : model.displayedSort
         HStack(spacing: 12) {
-            PathIcon(d: style.icon, size: 20, lineWidth: 1.7)
+            WorkLabel(.place(model.progress, WorkPlace.row(group.name, item))) {
+                PathIcon(d: style.icon, size: 20, lineWidth: 1.7)
+            }
                 .foregroundStyle(style.color)
                 .frame(width: 40, height: 40)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.rowTile))
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(group.name)
+                    SkillNameLabel(name: group.name, match: hit)
                         .font(Typeface.heading)
                         .tracking(-0.07)
-                        .lineLimit(1).truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                     if group.managementEntry != nil {
                         ManagedMark(size: 13, replay: adopted)
                             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
@@ -831,12 +921,12 @@ private struct SkillRowText: View {
                             .hint(L("由 Tackroom 管理"), wash: false)
                     }
                     Spacer(minLength: 4)
-                    if model.note(of: group.name) != nil {
-                        Image(systemName: "pencil.line").font(.system(size: 9.5)).foregroundStyle(Theme.ink3)
-                            .accessibilityLabel(L("有備註"))
+                    if hit?.source != .note, let note = model.note(of: group.name) {
+                        NotePencil(note: note, skill: group.name)
                     }
                     if model.isPinned(group.name) {
                         Image(systemName: "pin.fill").font(.system(size: 9.5)).foregroundStyle(Theme.ink3)
+                            .popsInPlace()
                     }
                     Group {
                         if sort == .installed || sort == .modified {
@@ -852,24 +942,36 @@ private struct SkillRowText: View {
                     }
                     .font(Typeface.data(11))
                     .foregroundStyle(Theme.ink3)
+                    .fixedSize()
                 }
-                .frame(height: 20)
-                Text(group.description.isEmpty ? L("無說明") : group.description)
+                .frame(minHeight: 20)
+                context(hit, projects: projects, tags: tags)
                     .font(Typeface.body)
                     .foregroundStyle(Theme.ink2)
                     .lineLimit(1)
                     .frame(height: 18, alignment: .leading)
                 HStack(spacing: 10) {
-                    HStack(spacing: 5) {
-                        // 未分類 stays neutral so only the status beside it carries color.
-                        Circle().fill(tags.isEmpty ? Theme.ink3.opacity(0.6) : style.color).frame(width: 6, height: 6)
-                        Text(style.name).lineLimit(1)
-                        if tags.count > 1 {
-                            Text("+\(tags.count - 1)")
-                                .hint(tags.dropFirst().joined(separator: L("、")))
+                    if let first = projects.first {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder")
+                            matchedLabel(first, hit: hit, source: .project).lineLimit(1).truncationMode(.middle)
+                            if projects.count > 1 { Text("+\(projects.count - 1)").fixedSize() }
                         }
+                        .foregroundStyle(Theme.ink2)
+                        .hint(model.scopeLabels(for: group).joined(separator: L("、")))
                     }
-                    .foregroundStyle(Theme.ink3)
+                    if projects.isEmpty || !tags.isEmpty {
+                        HStack(spacing: 5) {
+                            // 未分類 stays neutral so only the status beside it carries color.
+                            Circle().fill(tags.isEmpty ? Theme.ink3.opacity(0.6) : style.color).frame(width: 6, height: 6)
+                            matchedLabel(style.name, hit: hit, source: .tag).lineLimit(1)
+                            if tags.count > 1 {
+                                Text("+\(tags.count - 1)")
+                                    .hint(tags.dropFirst().joined(separator: L("、")))
+                            }
+                        }
+                        .foregroundStyle(Theme.ink3)
+                    }
                     if let status = model.status(of: group, agent: agentPage, in: item) {
                         let urgent = model.attentionKind(group, in: item) != nil
                         Text(status.text).fontWeight(urgent ? .semibold : .regular).foregroundStyle(status.color)
@@ -885,7 +987,39 @@ private struct SkillRowText: View {
                 .padding(.top, 2)
             }
         }
-        .whenChanged(of: group.managementEntry != nil) { was, now in if now && !was { adopted += 1 } }
+        .whenChanged(of: group.managementEntry != nil) { was, now in
+            if now && !was && model.parting?.adopting != group.name { adopted += 1 }
+        }
+    }
+
+    private func matchedLabel(_ text: String, hit: SkillSearchHit?, source: SkillSearchHit.Source) -> Text {
+        guard let hit, hit.source == source, text == hit.text else { return Text(verbatim: text) }
+        return Text(hit.marked())
+    }
+
+    @ViewBuilder
+    private func context(_ hit: SkillSearchHit?, projects: [String], tags: [String]) -> some View {
+        if let hit, hit.source != .name,
+           !(hit.source == .tag && hit.text == tags.first),
+           !(hit.source == .project && hit.text == projects.first) {
+            HStack(spacing: 4) {
+                if hit.source == .note, let note = model.note(of: group.name) {
+                    NotePencil(note: note, skill: group.name)
+                } else if hit.source != .description {
+                    Image(systemName: hit.symbol)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.ink3)
+                        .accessibilityHidden(true)
+                }
+                ViewThatFits(in: .horizontal) {
+                    Text(hit.marked(context: 96)).fixedSize(horizontal: true, vertical: false)
+                    Text(hit.marked(context: 8))
+                }
+                .font(hit.source == .note ? MarginNote.face : Typeface.body)
+            }
+        } else {
+            Text(group.description.isEmpty ? L("無說明") : group.description)
+        }
     }
 }
 
@@ -895,21 +1029,43 @@ extension SkillRowText: Equatable {
     }
 }
 
+private struct NotePencil: View {
+    let note: SkillNotes.Note
+    let skill: String
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: "pencil.line")
+            .font(.system(size: 9.5))
+            .foregroundStyle(hovering ? Theme.brand : Theme.ink3)
+            .rotationEffect(.degrees(hovering && !reduceMotion ? -9 : 0), anchor: .bottomLeading)
+            .padding(3)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .animation(Theme.hoverFade, value: hovering)
+            .accessibilityLabel(L("有備註"))
+            .noteHint(note.text, date: note.date, id: "note." + skill)
+            .padding(-3)
+    }
+}
+
 /// 同一行最多四個圖示。超過時留一格給可直接跳轉的選單。
 struct RowAgentStack: View {
+    @Environment(\.compactSkillList) private var compact
     @EnvironmentObject private var model: AppModel
     let skill: String
     let ids: [String]
     let rowHovering: Bool
     var select: () -> Void = {}
 
-    static func visibleCount(_ count: Int, width: CGFloat) -> Int {
-        let capacity = width < 350 ? 3 : 4
+    static func visibleCount(_ count: Int, compact: Bool) -> Int {
+        let capacity = compact ? 3 : 4
         return count <= capacity ? count : capacity - 1
     }
 
     var body: some View {
-        let count = Self.visibleCount(ids.count, width: model.listColumnWidth)
+        let count = Self.visibleCount(ids.count, compact: compact)
         let more = ids.dropFirst(count)
         HStack(spacing: 5) {
             RowAgentIcons(skill: skill, ids: ids.prefix(count), rowHovering: rowHovering,
@@ -923,7 +1079,7 @@ struct RowAgentStack: View {
                     }
                 } label: {
                     Text("+\(more.count)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Theme.ink2)
                         .padding(.horizontal, 5)
                         .frame(height: 17)
@@ -943,23 +1099,9 @@ struct RowAgentStack: View {
     /// Opens the agent's page, keeping this skill selected when it is listed there.
     static func open(_ id: String, skill: String, model: AppModel) {
         let page = SidebarItem.agent(id)
-        // The agent's whole list: no search or filter carried over from this page.
-        model.recordInteraction()
-        model.searchText = ""
-        model.listFilter = .all
-        model.manageFilter = .all
-        model.selectedSkills = []
-        model.selectedDoc = nil
-        // A skill kept only in a project isn't on the agent's (global) page.
+        // 專案專屬的 skill 不在 agent 的全域清單。
         let listed = model.groups(for: page, search: false).contains { $0.name == skill }
-        model.reveal = listed ? (skill, page) : nil
-        model.selection = page
-        // Every window shows the new page; each list scrolls before this clears.
-        if listed {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                if model.reveal?.name == skill { model.reveal = nil }
-            }
-        }
+        model.navigate(to: page, skill: listed ? skill : nil)
     }
 }
 
@@ -980,6 +1122,7 @@ private struct RowAgentIcons: View {
     /// The pointer's last place and time near the icons, to tell a pass from a stop.
     @State private var lastPoint: CGPoint?
     @State private var lastTime: TimeInterval = 0
+    @State private var spreadAfter = ContinuousClock.now
 
     /// How long the pointer stays slow near the icons before they spread, and
     /// on one icon before it lights. Quicker or shorter visits change nothing.
@@ -1081,10 +1224,10 @@ private struct RowAgentIcons: View {
     /// The pointer moved near the icons. Each quick move starts the wait over,
     /// so the icons spread only once it has slowed down here.
     private func approach(_ point: CGPoint) {
-        leaving?.cancel(); leaving = nil
+        if let leaving { leaving.cancel(); self.leaving = nil }
+        guard !spread else { return }
         let now = ProcessInfo.processInfo.systemUptime
         defer { lastPoint = point; lastTime = now }
-        guard !spread else { return }
         if let last = lastPoint, now > lastTime {
             let speed = hypot(point.x - last.x, point.y - last.y) / CGFloat(now - lastTime)
             if speed > Self.passingSpeed || settling == nil { wait() }
@@ -1094,9 +1237,14 @@ private struct RowAgentIcons: View {
     }
 
     private func wait() {
-        settling?.cancel()
+        // 快速經過時只推遲展開時間，讓同一個工作等到游標停下。
+        spreadAfter = .now + Self.spreadDelay
+        guard settling == nil else { return }
         settling = Task { @MainActor in
-            do { try await Task.sleep(for: Self.spreadDelay) } catch { return }
+            while ContinuousClock.now < spreadAfter {
+                do { try await Task.sleep(until: spreadAfter, clock: .continuous) } catch { return }
+            }
+            guard !Task.isCancelled, lastPoint != nil else { return }
             spread = true
             // The pointer may already rest on an icon: no move will tell us.
             if var point = lastPoint {
@@ -1111,6 +1259,7 @@ private struct RowAgentIcons: View {
     private func depart() {
         settling?.cancel(); settling = nil
         lastPoint = nil
+        guard spread else { return }
         leaving?.cancel()
         leaving = Task { @MainActor in
             do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
@@ -1169,8 +1318,23 @@ enum DockFilter: String, CaseIterable {
     case all, attention, unmanaged, manual
 }
 
+/// 空間充足時沿用膠囊的自然寬度，避免分隔線每動一點就重選一次按鈕樣式。
+private struct DockFit: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let dock = subviews.first else { return .zero }
+        let ideal = dock.sizeThatFits(.unspecified)
+        guard let width = proposal.width, width < ideal.width else { return ideal }
+        return dock.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// Floating skill filters and install action.
 struct Dock: View {
+    @EnvironmentObject private var query: SkillQuery
     @EnvironmentObject private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     var showsUnmanaged = true
@@ -1185,8 +1349,8 @@ struct Dock: View {
     private var thumbOpacity: Double { colorScheme == .dark ? 0.20 : 0.12 }
 
     private var filter: DockFilter {
-        if model.manageFilter == .unmanaged && showsUnmanaged { return .unmanaged }
-        switch model.listFilter {
+        if query.manageFilter == .unmanaged && showsUnmanaged { return .unmanaged }
+        switch query.listFilter {
         case .all: return .all
         case .attention: return .attention
         case .manual: return .manual
@@ -1228,16 +1392,25 @@ struct Dock: View {
         return last
     }
 
+    private func segments(compact: Bool, short: Bool = false) -> some View {
+        let filterSpace = filterSpace
+        return HStack(spacing: 0) {
+            ForEach(options, id: \.self) { option in
+                segment(option, compact: compact, short: short)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(filterSpace))
+                    } action: { segmentFrames[option] = $0 }
+            }
+        }
+    }
+
     var body: some View {
         let filterSpace = filterSpace
         HStack(spacing: 4) {
-            HStack(spacing: 0) {
-                ForEach(options, id: \.self) { option in
-                    segment(option)
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .named(filterSpace))
-                        } action: { segmentFrames[option] = $0 }
-                }
+            ViewThatFits(in: .horizontal) {
+                segments(compact: false).fixedSize()
+                segments(compact: true).fixedSize()
+                segments(compact: true, short: true)
             }
             .background {
                 if !Theme.reduceMotion, let frame = thumbFrame {
@@ -1409,15 +1582,16 @@ struct Dock: View {
     private func hint(for option: DockFilter) -> String? {
         switch option {
         case .all: nil
-        case .attention: L("包含有新版本、版本不一致、外部修改、連結失效或格式有誤的 skill。可在右側選擇「忽略」。")
-        case .unmanaged: L("Tackroom 僅顯示，不會修改，也不檢查更新。納入管理後才能為各 agent 開關。")
+        case .attention: L("包含有新版本、版本不一致、外部修改、捷徑失效或格式有誤的 skill。可在右側選擇「忽略」。")
+        case .unmanaged: L("只顯示尚未由 Tackroom 管理的技能。")
         case .manual: L("AI 不會自動選用這些 skill，需在對話中指定名稱才會使用（Claude Code 輸入 /名稱，Codex 輸入 $名稱）。")
         }
     }
 
-    private func segment(_ option: DockFilter) -> some View {
+    private func segment(_ option: DockFilter, compact: Bool, short: Bool) -> some View {
         let selected = highlighted == option
         let label = label(for: option)
+        let title = short && option == .attention ? L("注意") : short && option == .manual ? L("手動") : label
         // The dark brand tint needs lighter text to reach 4.5:1 on the thumb.
         let selectedInk = option == .all && colorScheme == .dark ? Color(nsColor: Theme.nsColor(0xF09169))
             : option == .unmanaged ? Theme.ink : tint(for: option)
@@ -1425,13 +1599,14 @@ struct Dock: View {
             withAnimation(Theme.spring) { select(option) }
         } label: {
             HStack(spacing: 4) {
-                Text(label).lineLimit(1).minimumScaleFactor(0.82)
+                Text(title).lineLimit(1).minimumScaleFactor(0.82)
                 if option == .attention, attention > 0 {
+                    // 預留兩位數，跨過 9 ↔ 10 時篩選按鈕和選取底色都留在原位。
                     Odometer(attention)
                         .font(.system(size: 10, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Theme.amber)
                         .padding(.horizontal, 4)
-                        .frame(minWidth: 16, minHeight: 16)
+                        .frame(width: attention < 100 ? 22 : nil, height: 16)
                         .background {
                             let shape = RoundedRectangle(cornerRadius: 4)
                             shape.fill(Theme.card).overlay(shape.fill(Theme.attentionWash))
@@ -1442,8 +1617,8 @@ struct Dock: View {
             .font(.system(size: 12))
             .foregroundStyle(selected ? selectedInk : Theme.ink2)
             .contentTransition(.interpolate)
-            .padding(.horizontal, 10)
-            .frame(minWidth: 50)
+            .padding(.horizontal, compact ? 5 : 10)
+            .frame(minWidth: compact ? 32 : 50)
             .frame(height: 28)
             .background {
                 if Theme.reduceMotion {
@@ -1471,26 +1646,47 @@ struct PressScale: ButtonStyle {
 
 /// Search box: soft fill, brand ring when focused, ⌘F.
 struct SearchField: View {
+    @EnvironmentObject private var query: SkillQuery
     @EnvironmentObject private var model: AppModel
     @FocusState private var focused: Bool
     /// Another page's search text; the skill search when nil.
     var text: Binding<String>? = nil
     var prompt: String? = nil
+    var onClear: (() -> Void)?
+    var onSubmit: (() -> Void)?
 
     var body: some View {
-        let binding = text ?? $model.searchText
+        let binding = text ?? Binding(get: { query.text }, set: { value in
+            if value.isEmpty, let onClear { onClear() } else { model.searchText = value }
+        })
+        let title = prompt ?? L("搜尋 skill")
+        let clear = onClear ?? { binding.wrappedValue = "" }
         HStack(spacing: 7) {
             PathIcon(d: "M7 2.5a4.5 4.5 0 1 0 .01 0M10.5 10.5l3 3", box: 16, size: 13, lineWidth: 1.7)
                 .foregroundStyle(Theme.ink3)
-            TextField("", text: binding, prompt: Text(prompt ?? L("搜尋名稱、說明、標籤或內文")).foregroundColor(Theme.ink3))
+            TextField(title, text: binding, prompt: Text(title).foregroundColor(Theme.ink3))
                 .textFieldStyle(.plain)
                 .focused($focused)
-                .onExitCommand { binding.wrappedValue = ""; focused = false }
-            Text("⌘F")
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.ink3)
-                .padding(.horizontal, 4)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.hair, lineWidth: 0.5))
+                .onSubmit { onSubmit?() }
+                .onExitCommand { clear(); focused = false }
+            if binding.wrappedValue.isEmpty {
+                Text("⌘F")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.ink3)
+                    .padding(.horizontal, 4)
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.hair, lineWidth: 0.5))
+                    .accessibilityHidden(true)
+            } else {
+                Button {
+                    clear()
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.ink3)
+                        .frame(width: 20, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("清除搜尋"))
+            }
         }
         .font(.system(size: 13))
         .padding(.horizontal, 10)
@@ -1498,7 +1694,10 @@ struct SearchField: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.soft))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.brandSoft, lineWidth: focused ? 3 : 0))
         .animation(.easeOut(duration: 0.15), value: focused)
-        .background { Button("") { focused = true }.keyboardShortcut("f").hidden() }
+        .background {
+            Button("") { focused = true }
+                .keyboardShortcut("f").opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 

@@ -6,7 +6,7 @@ Agent proposals allow external coding agents to request skill installs, toggles,
 
 - `proposal-submit` queues a JSON proposal with `--as` and `--reason` without mutating any skill files.
 - `proposal-list` reports `pending`, `approved`, `rejected`, or `failed` proposal status via CLI.
-- `proposal-review-ui` renders pending proposals in the `Agent 請求` tab with the calculated change preview.
+- `proposal-review-ui` renders pending proposals in the `Agent 請求` tab with the calculated change preview. A decided request moves to `已處理` with its new status.
 
 ## How to get to it (user POV)
 

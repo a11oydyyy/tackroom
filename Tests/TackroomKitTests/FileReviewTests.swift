@@ -89,7 +89,7 @@ struct FileReviewTests {
         #expect(summary.map(\.kind) == [.modified, .added])
     }
 
-    @Test func explanationWithholdsBothOldAndNewLinkTargets() throws {
+    @Test func localReviewShowsChangedLinkTargets() throws {
         let box = try Sandbox()
         defer { try? FileManager.default.removeItem(at: box.root) }
         let old = try box.skill("old", "demo"), new = try box.skill("new", "demo")
@@ -97,10 +97,7 @@ struct FileReviewTests {
         try box.link("new/demo/added", to: "/private-new")
         let app = Differ.compare(old: old, new: new)
         #expect(app.count == 2 && app.allSatisfy { $0.lines != nil })
-        let shared = try Differ.compareForExplanation(old: old, new: new, oldStoreRoot: nil)
-        #expect(shared.count == 2 && shared.allSatisfy { $0.withheld && $0.lines == nil })
-        #expect(shared.contains { $0.path == "added" && $0.severity == .high })
-        #expect(shared.flatMap(\.risks).allSatisfy { $0.line == nil && !$0.text.contains("private-") })
+        #expect(app.contains { $0.path == "added" && $0.severity == .high })
     }
 
     @Test func lineDiffReconstructsBothSidesAndKeepsLongestSubsequence() throws {

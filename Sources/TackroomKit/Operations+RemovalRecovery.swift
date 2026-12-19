@@ -82,7 +82,7 @@ extension Operations {
         case .verifyRemovedInstallation(let name, let project):
             let lock = project.map(store.readProjectLock) ?? store.readLock()
             guard lock.skills[name] == nil else {
-                throw TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視恢復內容。"))
+                throw TackroomError.conflict(L("「\(name)」在預覽後已有變更，請重新檢視復原內容。"))
             }
         case .verifyRemovalFingerprint(let path, let fingerprint):
             try checkReviewedFolder(path, expected: fingerprint, mayAlreadyBeRemoved: false)

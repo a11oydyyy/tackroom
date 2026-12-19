@@ -19,8 +19,11 @@ struct PluginSkillActions: View {
                 Label(details, systemImage: "lock").lineLimit(2)
                     .hint(details + "\n" + L("外掛更新會替換原件。建立獨立副本後即可自行修改。"))
                 if plugin.harnessID == DefaultAdapters.antigravity.id, query?.plugin != plugin {
-                    Button(L("查詢狀態")) { checkStatus() }
-                        .disabled(checking)
+                    Button { checkStatus() } label: {
+                        WorkLabel(.place(model.progress, WorkPlace.pluginStatus)) { Text(L("查詢狀態")) }
+                    }
+                    .disabled(checking)
+                    .marksWork(.place(model.progress, WorkPlace.pluginStatus))
                 }
                 Spacer(minLength: 0)
                 if let (name, entry) = model.lock.skills.first(where: {
@@ -63,7 +66,7 @@ struct PluginSkillActions: View {
         let home = model.home
         checking = true
         Task {
-            let result = await model.tracked(L("正在讀取外掛狀態…"), priority: .utility) { AntigravityPluginStatus.read(request, home: home) }.value
+            let result = await model.tracked(L("正在讀取外掛狀態…"), at: WorkPlace.pluginStatus) { AntigravityPluginStatus.read(request, home: home) }.value
             checking = false
             query = (request, result)
         }
@@ -155,10 +158,11 @@ struct PluginInstallWarning: View {
                 ForEach(page) { placement in
                     HStack {
                         Text(model.adapter(placement.harnessID)?.name ?? placement.harnessID).foregroundStyle(Theme.ink2)
-                        Text(placement.copy.name).lineLimit(1).truncationMode(.middle).help(placement.copy.name)
+                        Text(placement.copy.name).lineLimit(1).truncationMode(.middle).hint(placement.copy.name, wash: false)
                         Spacer()
                         Button(L("比較差異")) { comparison = placement }
-                            .buttonStyle(.link).disabled(placement.copy.resolvedPath == nil)
+                            .buttonStyle(HoverTint(radius: 6, hPad: 6, height: 24)).foregroundStyle(Theme.brand)
+                            .disabled(placement.copy.resolvedPath == nil)
                     }
                 }
             }.id(query)
@@ -179,24 +183,30 @@ struct SkillComparison: View {
     let old: String
     let new: String
     let left: String
+    var right: String = L("安裝來源")
+    var title: String?
     @State private var differences: [FileChange]?
 
     var body: some View {
         VStack {
+            if let title {
+                Text(verbatim: title).font(Typeface.heading).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             ScrollView {
                 if let differences {
                     if differences.isEmpty { Text(L("內容相同")) }
                     ReviewPages(items: differences, limit: 4) { page in
                         ForEach(page) { change in
-                            DiffCard(change: change, left: left, right: L("安裝來源"))
+                            DiffCard(change: change, left: left, right: right)
                         }
                     }
-                } else { ProgressLine(title: L("正在比較檔案…")) }
+                } else { ProgressLine(title: L("正在比較檔案…")).hostsWork(model.progress, WorkPlace.compare) }
             }
-            Button(L("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
+            PillButton(title: L("完成"), primary: true) { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding()
         .frame(width: 620, height: 440)
-        .task { differences = await model.tracked(L("正在比較檔案…")) { Differ.compare(old: old, new: new) }.value }
+        .task { differences = await model.tracked(L("正在比較檔案…"), at: WorkPlace.compare) { Differ.compare(old: old, new: new) }.value }
     }
 }

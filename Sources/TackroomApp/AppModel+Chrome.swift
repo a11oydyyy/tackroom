@@ -2,17 +2,34 @@ import Foundation
 import SwiftUI
 import TackroomKit
 
-extension AppModel {
-    // MARK: Column widths (dragged by the user, remembered)
+/// 拖曳分隔線、縮放視窗與收合側欄只需更新欄位佈局。
+@MainActor final class ColumnLayout: ObservableObject {
+    @Changing var sidebarShown = true
+    @Changing var windowWidth: CGFloat = 1180
+    @Changing var sidebarWidth: CGFloat {
+        didSet { defaults?.set(Double(sidebarWidth), forKey: "sidebarWidth") }
+    }
+    @Changing var listWidth: CGFloat {
+        didSet { defaults?.set(Double(listWidth), forKey: "listWidth") }
+    }
+    private let defaults: UserDefaults?
 
+    init(defaults: UserDefaults?) {
+        self.defaults = defaults
+        sidebarWidth = AppModel.storedWidth("sidebarWidth", 216, AppModel.sidebarRange, defaults: defaults)
+        listWidth = AppModel.storedWidth("listWidth", 392, AppModel.listRange, defaults: defaults)
+    }
 
     /// The list column as drawn: the chosen width, narrowed when the window is small.
     var listColumnWidth: CGFloat {
         let sidebar = sidebarShown ? sidebarWidth + 8 : 0
-        let room = windowWidth - sidebar - Self.detailMin
-        return max(Self.listRange.lowerBound, min(listWidth, room))
+        let room = windowWidth - sidebar - AppModel.detailMin
+        return max(AppModel.listRange.lowerBound, min(listWidth, room))
     }
 
+}
+
+extension AppModel {
     static func storedWidth(_ key: String, _ fallback: CGFloat, _ range: ClosedRange<CGFloat>, defaults: UserDefaults?) -> CGFloat {
         guard let v = defaults?.object(forKey: key) as? Double else { return fallback }
         return min(max(CGFloat(v), range.lowerBound), range.upperBound)
@@ -63,12 +80,33 @@ extension AppModel {
 
     var mcpGroups: [MCPGroup] { MCPInventory.groups(mcpServers.filter { agentVisibility[$0.harnessID] != false }) }
 
-    /// `plain`: a note only, with nothing to restore.
-    func showToast(_ text: String, plain: Bool = false, undo: (() -> Void)? = nil, undoReviews: Bool = false) {
+    /// `plain`: a note only, with nothing to restore. `subject`: what the
+    /// result is about, so it shows there (`ResultSubject`); `words`: what it
+    /// says there, where the thing itself is named already. `note`: no change
+    /// was made, so no checkmark.
+    func showToast(_ text: String, plain: Bool = false, undo: (() -> Void)? = nil, undoReviews: Bool = false,
+                   matching operation: JournalOp? = nil, on subject: ResultSubject? = nil, saying words: String? = nil,
+                   kind: ShownResult.Kind = .success, retained: AppliedUpdate? = nil) {
+        // The confirmed card says it first; its toast comes once the card has gone.
+        if parting != nil {
+            let origin = selection
+            feedback.handoff = retained
+            toastAfterParting = { [weak self] in
+                self?.showToast(text, plain: plain, undo: undo, undoReviews: undoReviews, matching: operation,
+                                on: self?.selection == origin ? subject : nil, saying: words, kind: kind, retained: retained)
+            }
+            return
+        }
+        toastOperation = operation
         toastPlain = plain
         toastUndo = undo
         toastUndoReviews = undoReviews
-        withAnimation(Theme.spring) { toast = text }
+        toast = text
+        let place = resultPlace(for: subject)
+        feedback.applied = retained.flatMap { place == .update($0.candidate.id) ? $0 : nil }
+        var display = words ?? text
+        if case .skill(let name) = subject, place == .page(.skills), words != nil { display = name + " · " + display }
+        feedback.result = place.map { ShownResult(subject: $0, text: display, kind: kind) }
         toastDismissal?.cancel()
         toastDismissal = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(6)) } catch { return }
@@ -76,9 +114,36 @@ extension AppModel {
         }
     }
 
+    /// 卡片退場時就提供復原，不讓提示在紀錄載入後又換一次字和寬度。
+    func showChangeWithUndo(_ text: String, activityTitle: String, on subject: ResultSubject? = nil, saying words: String? = nil,
+                            operation: JournalOp? = nil, retained: AppliedUpdate? = nil) {
+        showToast(text, undo: { [weak self] in self?.proposeUndoLatest(titled: activityTitle, operation: operation) }, undoReviews: true,
+                  on: subject, saying: words, retained: retained)
+    }
+
+    /// 清單可能尚在掃描。按下復原才讀取剛寫入的紀錄，不依賴畫面上的舊副本。
+    private func proposeUndoLatest(titled title: String, operation: JournalOp?) {
+        guard !isWriting, proposal == nil else { return }
+        let request = UUID(), store = operations.store
+        previewID = request
+        Task {
+            let entry = await detachedInHome(priority: .userInitiated) {
+                Activity.load(store: store, limit: 1).first
+            }.value
+            guard previewID == request else { return }
+            previewID = nil
+            guard let entry, entry.title == title, entry.canUndo, operation == nil || entry.op == operation else {
+                fail(L("此紀錄無法復原。"))
+                return
+            }
+            propose { $0.planUndo(entry) }
+        }
+    }
+
     /// The Activity entry the toast is about, when it can be undone.
     var toastEntry: ActivityEntry? {
-        guard toastUndo == nil, let toast, let first = activity.first, first.title == toast, first.canUndo else { return nil }
+        guard !toastPlain, toastUndo == nil, let toast, let first = activity.first, first.title == toast,
+              first.canUndo, toastOperation == nil || first.op == toastOperation else { return nil }
         return first
     }
 
@@ -92,13 +157,14 @@ extension AppModel {
         }
     }
 
-    private func dismissToast() {
+    func dismissToast() {
         toastDismissal?.cancel()
         toastDismissal = nil
-        withAnimation(Theme.exit) {
-            toast = nil
-            toastUndo = nil
-        }
+        toastUndo = nil
+        toastOperation = nil
+        toast = nil
+        if feedback.result != nil { feedback.result = nil }
+        if feedback.applied != nil { feedback.applied = nil }
     }
 
     // MARK: Diagnostics
@@ -115,10 +181,9 @@ extension AppModel {
         do {
             try (L("以下內容只有數量與資料夾位置，不含 skill 名稱、檔案內容或金鑰。確認後可以把這個檔案附在問題回報裡。") + "\n\n" + text)
                 .write(to: url, atomically: true, encoding: .utf8)
-            progress.saved()
             NSWorkspace.shared.open(url)
         } catch {
-            errorMessage = error.localizedDescription
+            fail(error.localizedDescription)
         }
     }
 
@@ -130,5 +195,5 @@ extension AppModel {
     }
 
     /// Counts come from the same lists the pages show.
-    var skillCount: Int { groups(for: .overview, search: false).filter { !$0.isHarnessOwned }.count }
+    var skillCount: Int { inventoryGroups(for: .overview).count { !$0.isHarnessOwned } }
 }

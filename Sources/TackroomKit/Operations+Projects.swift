@@ -141,6 +141,9 @@ extension Operations {
                 guard let entry = original.skills[name] else {
                     throw TackroomError.conflict(L("這個專案裡的「\(name)」不是 Tackroom 裝的。"))
                 }
+                if entry.managedInPlace {
+                    return planProjectVersion(name, project: project, entry: entry, action: .stop)
+                }
                 let location = try ProjectInstallationLocation(project, entry: entry, recordedPath: store.recordedProjectPath(project))
                 let saved = try location.entrances(entry, name: name, current: project, adapters: adapters)
                 let paths = try Set(saved.values.map { try location.target($0, name: name) })
@@ -261,7 +264,7 @@ extension Operations {
                         ?? removedCopies[Store.removedCopyKey(projectDisplayPath(oldTarget, project: recordedProject))]
                 })
                 guard keptCopies.count <= 1 else {
-                    return blocked(L("有多份移除前的備份對應到同一個入口，請重新檢視恢復內容。"))
+                    return blocked(L("有多份移除前的備份對應到同一個入口，請重新檢視復原內容。"))
                 }
                 if let keptRel = keptCopies.first {
                     usedBackups.insert(keptRel)

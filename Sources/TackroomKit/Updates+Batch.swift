@@ -92,7 +92,7 @@ private extension Operations {
                     // The checker can repair a damaged cache export. Detect
                     // drift in the reviewed files before it can restore them.
                     guard try Scanner.removalFingerprint(at: item.update.newPath) == item.update.newHash,
-                          item.update.hasCurrentExplanationBaseline() else { throw UpdateBatch.changed }
+                          item.update.hasCurrentReviewBaseline() else { throw UpdateBatch.changed }
                     let scan = checker.recheck(item.update)
                     guard let update = scan.updates.first else {
                         let problem = scan.scopedFailures[item.update.key]
@@ -137,7 +137,7 @@ private extension Operations {
             let findings = Differ.compare(old: update.authorChangesFrom, new: update.newPath).flatMap(\.risks)
             if plan.blocker == nil {
                 guard try Scanner.removalFingerprint(at: update.newPath) == update.newHash,
-                      update.hasCurrentExplanationBaseline() else { throw UpdateBatch.changed }
+                      update.hasCurrentReviewBaseline() else { throw UpdateBatch.changed }
             }
             return UpdateBatch.Item(update: update, findings: findings, plan: plan)
         }

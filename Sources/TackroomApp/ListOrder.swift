@@ -191,11 +191,12 @@ struct SpotlightRow: ViewModifier {
 
 /// The list's order, beside the search field.
 struct SortButton: View {
+    @EnvironmentObject private var query: SkillQuery
     @EnvironmentObject private var model: AppModel
     var mockOpen = false
 
     var body: some View {
-        let fixedOrder = model.listFilter == .attention
+        let fixedOrder = query.listFilter == .attention
         let sort = model.displayedSort
         let custom = !fixedOrder && sort != .smart
         let choice = Binding(get: { model.displayedSort }, set: {
@@ -325,8 +326,8 @@ enum SpotlightDemo {
         func shoot() {
             guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
                   let view = w.contentView?.superview ?? w.contentView else { return }
-            let x = model.sidebarWidth + 8
-            let rect = NSRect(x: x, y: 0, width: min(model.listWidth, view.bounds.width - x), height: view.bounds.height)
+            let x = model.columns.sidebarWidth + 8
+            let rect = NSRect(x: x, y: 0, width: min(model.columns.listWidth, view.bounds.width - x), height: view.bounds.height)
             let scale: CGFloat = 1.25
             guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(rect.width * scale), pixelsHigh: Int(rect.height * scale),
                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,

@@ -26,11 +26,8 @@ struct OpsBox {
         self.ops = ops
     }
 
-    /// An update checker whose temporary member copies go away with the sandbox.
     func checker() -> UpdateChecker {
-        var checker = UpdateChecker(store: ops.store, home: box.root, adapters: adapters)
-        checker.memberParent = ops.memberParent
-        return checker
+        UpdateChecker(store: ops.store, home: box.root, adapters: adapters)
     }
 
     func group(_ name: String) -> SkillGroup? {

@@ -17,7 +17,7 @@ struct ContextBudgetCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 2) {
                     Text(L("上下文用量")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink)
-                        .hint(L("每次對話開始時，agent 會將開啟中 skill 的名稱與說明提供給 AI，因而佔用上下文空間。此處以字元數估算，實際用量依各 agent 的計算方式而異；僅限指定的 skill、Plugin 與內建項目不計入。"))
+                        .hint(L("每次對話開始時，agent 會將開啟中 skill 的名稱與說明提供給 AI，因而佔用上下文空間。此處以字元數估算，實際用量依各 agent 的計算方式而異；僅限指定的 skill、外掛與內建項目不計入。"))
                     Spacer()
                     Text("大約 \(budget.total.formatted()) 字元").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Theme.ink2)
                 }
@@ -86,7 +86,7 @@ struct TagSwitchCard: View {
         let full = agents.filter { model.tagState(tag, agent: $0.id).on == total }
         return FoldHeader(icon: "switch.2", tint: TagStyle.accent("blue"), title: L("整組開關"),
                           subtitle: total < all ? L("只含已管理的 \(total) 個") : nil,
-                          info: L("對單一 agent 一次開啟或關閉此標籤中的所有 skill。執行前會先顯示預覽；完成後在紀錄中合併為一筆，可一次恢復。尚未納入管理的 skill 將略過。"),
+                          info: L("對單一 agent 一次開啟或關閉此標籤中的所有 skill。執行前會先顯示預覽；完成後在紀錄中合併為一筆，可一次復原。尚未納入管理的 skill 將略過。"),
                           open: $open) {
             if !open {
                 // Folded: which agents have the whole set on, at a glance.
@@ -110,8 +110,13 @@ struct TagSwitchCard: View {
                 Text(agent.name).font(.system(size: 12.5)).foregroundStyle(Theme.ink).lineLimit(1)
                 HStack(spacing: 6) {
                     SetMeter(on: state.on, total: state.total)
-                    Text(all ? L("全部開著") : state.on == 0 ? L("全部關著") : L("\(state.on)/\(state.total) 開著"))
-                        .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Theme.ink3)
+                    // Between partial counts only the digit turns; to and from 全部 the words swap.
+                    Swaps(on: all ? 1 : state.on == 0 ? 0 : 2) {
+                        if all { Text(L("全部開著")) }
+                        else if state.on == 0 { Text(L("全部關著")) }
+                        else { Odometer.inline(L("\(state.on)/\(state.total) 開著"), state.on) }
+                    }
+                    .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Theme.ink3)
                 }
             }
             Spacer(minLength: 6)
@@ -157,14 +162,15 @@ struct OnOffSegments: View {
         let all = total > 0 && on == total
         let none = on == 0
         HStack(spacing: 2) {
-            segment(L("開啟"), selected: all, tint: Theme.brandFill, help: L("對 \(agent) 開啟整組")) { set(true) }
-            segment(L("關閉"), selected: none, tint: nil, help: L("對 \(agent) 關閉整組")) { set(false) }
+            segment(L("開啟"), selected: all, tint: Theme.brandFill, help: total == 1 ? L("對 \(agent) 開啟") : L("對 \(agent) 開啟整組")) { set(true) }
+            segment(L("關閉"), selected: none, tint: nil, help: total == 1 ? L("對 \(agent) 關閉") : L("對 \(agent) 關閉整組")) { set(false) }
         }
         .padding(2)
         .background(Capsule().fill(Theme.pillBg))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(agent)
-        .accessibilityValue(all ? L("全部開著") : none ? L("全部關著") : L("\(on)/\(total) 開著"))
+        .accessibilityValue(total == 1 ? (all ? L("開啟") : L("關閉"))
+                            : all ? L("全部開著") : none ? L("全部關著") : L("\(on)/\(total) 開著"))
     }
 
     /// The marked side: 開啟 in the brand color like a switch that is on, 關閉 plain.
@@ -204,7 +210,7 @@ struct FoldHeader<Accessory: View>: View {
         HStack(spacing: 4) {
             Button { withAnimation(Theme.spring) { open.toggle() } } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: icon).font(.system(size: 11, weight: .medium)).foregroundStyle(tint)
+                    Image(systemName: icon).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
                         .frame(width: 24, height: 24)
                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.pillBg))
                     VStack(alignment: .leading, spacing: 1) {
@@ -245,16 +251,35 @@ struct PaletteItem: Identifiable {
     var run: @MainActor () -> Void
 }
 
+/// 掃描可能在選單開啟時重排結果，游標跟著項目走。換查詢才回到第一筆。
+struct PaletteCursor {
+    private var id: String?
+
+    func current(in ids: [String]) -> String? {
+        if let id, ids.contains(id) { return id }
+        return ids.first
+    }
+
+    mutating func move(_ step: Int, in ids: [String]) {
+        guard !ids.isEmpty else { id = nil; return }
+        let index = id.flatMap { ids.firstIndex(of: $0) } ?? 0
+        id = ids[min(max(index + step, 0), ids.count - 1)]
+    }
+}
+
 /// ⌘K: find a skill, go to a page, or start something. Anything that
 /// changes files still shows its preview first.
 struct CommandPalette: View {
     @EnvironmentObject private var model: AppModel
     @State private var query = ""
-    @State private var index = 0
+    @State private var cursor = PaletteCursor()
     @FocusState private var focused: Bool
 
     var body: some View {
         let items = results()
+        let ids = items.map(\.id)
+        let current = cursor.current(in: ids)
+        let preview = previewMatch(in: items)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 PathIcon(d: "M7 2.5a4.5 4.5 0 1 0 .01 0M10.5 10.5l3 3", box: 16, size: 15, lineWidth: 1.7).foregroundStyle(Theme.ink3)
@@ -262,11 +287,11 @@ struct CommandPalette: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
                     .focused($focused)
-                    .onSubmit { choose(items) }
-                    .whenPressed(.downArrow) { index = min(index + 1, max(items.count - 1, 0)); return .handled }
-                    .whenPressed(.upArrow) { index = max(index - 1, 0); return .handled }
+                    .onSubmit { if let match = items.first(where: { $0.id == current }) { choose(match) } }
+                    .whenPressed(.downArrow) { cursor.move(1, in: ids); return .handled }
+                    .whenPressed(.upArrow) { cursor.move(-1, in: ids); return .handled }
                     .whenPressed(.escape) { close(); return .handled }
-                    .whenChanged(of: query) { index = 0 }
+                    .whenChanged(of: query) { cursor = PaletteCursor() }
                 Text("esc").font(.system(size: 10.5)).foregroundStyle(Theme.ink3)
                     .padding(.horizontal, 6).frame(height: 18)
                     .background(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line, lineWidth: 1))
@@ -280,15 +305,19 @@ struct CommandPalette: View {
                             Text("沒有符合的項目").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
                                 .frame(maxWidth: .infinity).padding(.vertical, 28)
                         }
-                        ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                            row(item, selected: i == index)
+                        ForEach(items) { item in
+                            Button { choose(item) } label: { row(item, selected: item.id == current) }
+                                .buttonStyle(HoverButtonStyle())
+                                .accessibilityAddTraits(item.id == current ? .isSelected : [])
                                 .id(item.id)
-                                .onTapGesture { index = i; choose(items) }
                         }
                     }
+                    .environment(\.skillDifferences, SkillNameDifference.find(in: items.filter { $0.kind == .skill }.map(\.title)))
                     .padding(8)
                 }
-                .whenChanged(of: index) { if items.indices.contains(index) { proxy.scrollTo(items[index].id) } }
+                .whenChanged(of: current) {
+                    if let current { proxy.scrollTo(current) }
+                }
             }
             // As tall as the results, up to a limit.
             .frame(height: min(360, CGFloat(max(items.count, 1)) * 38 + 16 + (items.isEmpty ? 50 : 0)))
@@ -302,6 +331,15 @@ struct CommandPalette: View {
             if Paths.standInHome() != nil,
                let q = UserDefaults.standard.string(forKey: "paletteQuery"), !q.isEmpty { query = q }
         }
+        .whenChanged(of: preview?.id, initial: true) {
+            if let preview { choose(preview) }
+        }
+    }
+
+    /// 離屏驗收等掃描和查詢都完成，只能選取已出現在結果中的技能。
+    private func previewMatch(in items: [PaletteItem]) -> PaletteItem? {
+        guard let name = model.palettePreviewSkill, model.hasScanned, !query.isEmpty else { return nil }
+        return items.first { $0.kind == .skill && $0.title == name }
     }
 
     private func row(_ item: PaletteItem, selected: Bool) -> some View {
@@ -309,21 +347,28 @@ struct CommandPalette: View {
             Image(systemName: item.icon).font(.system(size: 12)).foregroundStyle(selected ? Theme.ink : Theme.ink3)
                 .frame(width: 22, height: 22)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Theme.pillBg))
-            Text(item.title).font(.system(size: 13)).foregroundStyle(Theme.ink).lineLimit(1)
+            Group {
+                if item.kind == .skill { SkillNameLabel(name: item.title) }
+                else { Text(item.title) }
+            }
+            .font(.system(size: 13)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+            .layoutPriority(1)
+            .hint(item.title.count > 50 ? item.title : nil)
             Text(item.detail).font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
-            if selected { Image(systemName: "return").font(.system(size: 10.5)).foregroundStyle(Theme.ink3) }
+            Image(systemName: "return").font(.system(size: 10.5)).foregroundStyle(Theme.ink3)
+                .opacity(selected ? 1 : 0).accessibilityHidden(true)
         }
         .padding(.horizontal, 8).frame(height: 36)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Theme.soft : .clear))
+        .animation(Theme.hoverFade, value: selected)
         .contentShape(Rectangle())
     }
 
     private func close() { model.paletteShown = false }
 
-    private func choose(_ items: [PaletteItem]) {
-        guard items.indices.contains(index) else { return }
-        let item = items[index]
+    private func choose(_ item: PaletteItem) {
+        guard model.paletteShown, model.paletteAvailable else { return }
         close()
         item.run()
     }
@@ -364,7 +409,7 @@ struct CommandPalette: View {
         pages += model.projects.map { page("project:" + $0.id.uuidString, $0.name, "folder", .project($0.id), detail: L("專案")) }
         pages += model.tagCounts.map { page("tag:" + $0.name, $0.name, "tag", .tag($0.name), detail: L("標籤")) }
         let skills = model.groups(for: .overview, search: false).filter { !$0.isHarnessOwned }.map { g in
-            PaletteItem(id: "s:" + g.name, kind: .skill, title: g.name, detail: g.description, icon: "sparkle") { [model] in
+            PaletteItem(id: "s:" + g.name, kind: .skill, title: g.name, detail: g.description, icon: "doc.text") { [model] in
                 model.open(skill: g.name)
             }
         }
@@ -384,7 +429,7 @@ struct CommandPalette: View {
 
     private func page(_ id: String, _ title: String, _ icon: String, _ target: SidebarItem, detail: String? = nil) -> PaletteItem {
         PaletteItem(id: "p:" + id, kind: .page, title: title, detail: detail ?? L("頁面"), icon: icon) { [model] in
-            withAnimation(Theme.spring) { model.selection = target }
+            model.selection = target
         }
     }
 }

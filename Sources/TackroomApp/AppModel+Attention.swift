@@ -10,22 +10,32 @@ extension AppModel {
 
     func setDismissed(_ group: SkillGroup, _ issue: SkillIssue, _ on: Bool) {
         do {
-            try dismissed.set(group, issue, dismissed: on)
-            progress.saved()
-        } catch { errorMessage = error.localizedDescription }
+            // The notice folding away confirms it.
+            try withAnimation(Theme.ease) { try dismissed.set(group, issue, dismissed: on) }
+        } catch { fail(error.localizedDescription) }
     }
 
     func restoreAllDismissed() {
         do {
-            try dismissed.removeAll()
-            progress.saved()
-        } catch { errorMessage = error.localizedDescription }
+            try withAnimation(Theme.ease) { try dismissed.removeAll() }
+        } catch { fail(error.localizedDescription) }
     }
 
     /// The kinds of notice, most urgent first. The 需注意 list is grouped in this order.
     enum AttentionKind: Int, CaseIterable, Comparable {
         case riskyUpdate, brokenLink, drifted, duplicate, problem, update, versionsDiffer, unused
         static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+
+        init(_ issue: SkillIssue) {
+            switch issue {
+            case .brokenLink: self = .brokenLink
+            case .drifted: self = .drifted
+            case .duplicate: self = .duplicate
+            case .problem: self = .problem
+            case .versionsDiffer: self = .versionsDiffer
+            case .unused: self = .unused
+            }
+        }
 
         var title: String {
             switch self {
@@ -60,17 +70,17 @@ extension AppModel {
             case .riskyUpdate: return L("作者的新版本加入了可執行程式或可疑指示，套用前請先檢視。")
             case .brokenLink: return L("捷徑指向的資料夾已不存在，agent 無法載入此 skill。")
             case .drifted: return L("檔案在 Tackroom 外部被修改，請確認修改來源。")
-            case .duplicate: return L("同一個 agent 載入了兩份同名 skill，AI 可能收到不一致的說明。")
+            case .duplicate: return L("同一個 agent 從多個位置載入同名 skill。")
             case .problem: return L("SKILL.md 的格式有誤，有些 agent 可能會略過它。")
-            case .update: return L("作者已發布新版本，可檢視後再決定是否更新。")
-            case .versionsDiffer: return L("各 agent 使用的副本內容不同，其中一份可能較舊。")
-            case .unused: return L("已開啟但最近 30 天未使用。每個開啟的 skill 都會佔用 agent 每次對話的上下文空間，可先關閉，日後隨時重新開啟。")
+            case .update: return L("可比較新舊版本的差異。")
+            case .versionsDiffer: return L("各 agent 使用的副本內容不同。")
+            case .unused: return L("最近 30 天沒有使用紀錄。")
             }
         }
     }
 
     func update(for group: SkillGroup, in item: SidebarItem) -> UpdateCandidate? {
-        let candidates = updates.filter { $0.name == group.name }
+        guard let candidates = updatesByName[group.name] else { return nil }
         if case .project(let id) = item {
             if group.hasProjectCopy { return candidates.first { $0.project?.id == id } }
             return candidates.first { $0.project == nil }
@@ -85,21 +95,9 @@ extension AppModel {
     func attentionKind(_ group: SkillGroup, in item: SidebarItem) -> AttentionKind? {
         var kinds: [AttentionKind] = []
         if let u = update(for: group, in: item) { kinds.append(severity(of: u) == .high ? .riskyUpdate : .update) }
-        for issue in openIssues(group) {
-            switch issue {
-            case .brokenLink: kinds.append(.brokenLink)
-            case .drifted: kinds.append(.drifted)
-            case .duplicate: kinds.append(.duplicate)
-            case .problem: kinds.append(.problem)
-            case .versionsDiffer: kinds.append(.versionsDiffer)
-            case .unused: kinds.append(.unused)
-            }
-        }
+        kinds.append(contentsOf: openIssues(group).map(AttentionKind.init))
         return kinds.min()
     }
-
-    /// How urgent a skill's notices are, for ordering the 需注意 list.
-    func urgency(_ group: SkillGroup, in item: SidebarItem) -> Int { attentionKind(group, in: item)?.rawValue ?? 99 }
 
     /// The one status word a row shows, most important first.
     func status(of group: SkillGroup, agent: String?, in item: SidebarItem) -> (text: String, color: Color)? {
@@ -110,8 +108,10 @@ extension AppModel {
     }
 
     /// The skill shown when nothing is picked yet: the first one in the list.
-    func firstVisibleSkill(in item: SidebarItem) -> String? {
-        visibleGroups(in: item).first { !$0.isHarnessOwned }?.name
+    func firstVisibleSkill(in item: SidebarItem, from groups: [SkillGroup]? = nil) -> String? {
+        let visible = groups ?? visibleGroups(in: item)
+        // Personal skills lead the list. Search also opens the plugin section.
+        return visible.first { !$0.isHarnessOwned }?.name ?? (searchText.isEmpty ? nil : visible.first?.name)
     }
 
     func manageFilter(for item: SidebarItem) -> ManageFilter {
@@ -134,8 +134,10 @@ extension AppModel {
         let all = (page ?? groups(for: item)).filter { passes($0, management) }
         let agent: String? = { if case .agent(let id) = item { return id } else { return nil } }()
         if listFilter == .attention {
-            return all.filter { !$0.isHarnessOwned && needsAttention($0, in: item) }
-                .sorted { (urgency($0, in: item), $0.name.lowercased()) < (urgency($1, in: item), $1.name.lowercased()) }
+            return all.compactMap { group -> (AttentionKind, String, SkillGroup)? in
+                guard !group.isHarnessOwned, let kind = attentionKind(group, in: item) else { return nil }
+                return (kind, group.name.lowercased(), group)
+            }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
         }
         let shown = listFilter == .manual ? all.filter { !$0.isHarnessOwned && isManualOnly($0, agent: agent) } : all
         let ordered = orderedSkills(shown)
@@ -147,10 +149,11 @@ extension AppModel {
 
     /// The skill the detail pane shows: the selected one if it is still in the
     /// list, otherwise the first one listed; nil when the list is empty.
-    func shownSkill(in item: SidebarItem) -> String? {
+    func shownSkill(in item: SidebarItem, from groups: [SkillGroup]? = nil) -> String? {
         guard selectedPackID == nil else { return nil }
-        if let s = selectedSkill, visibleGroups(in: item).contains(where: { $0.name == s }) { return s }
-        return firstVisibleSkill(in: item)
+        let visible = groups ?? visibleGroups(in: item)
+        if let s = selectedSkill, visible.contains(where: { $0.name == s }) { return s }
+        return firstVisibleSkill(in: item, from: visible)
     }
 
     /// A membership-only change still needs a badge, without counting ordinary

@@ -18,11 +18,11 @@ extension AppModel {
     func exportSet(_ groups: [SkillGroup], suggestedName: String) {
         let (set, left) = SkillSet.make(name: suggestedName, entries: groups.filter { !$0.isHarnessOwned }.map { ($0.name, $0.managementEntry) })
         guard !set.skills.isEmpty else {
-            errorMessage = L("這些 skill 皆非從 GitHub 安裝，他人無法下載。可將 skill 拖至 Finder 打包為 .zip 後分享。")
+            fail(L("這些 skill 皆非從 GitHub 安裝，他人無法下載。可將 skill 拖至 Finder 打包為 .zip 後分享。"))
             return
         }
         guard set.skills.count <= SkillSet.limit else {
-            errorMessage = L("一份清單最多 \(SkillSet.limit) 個 skill，請分成幾份匯出。")
+            fail(L("一份清單最多 \(SkillSet.limit) 個 skill，請分成幾份匯出。"))
             return
         }
         let panel = NSSavePanel()
@@ -32,12 +32,11 @@ extension AppModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try set.encoded().write(to: url, options: .atomic)
-            progress.saved()
             showToast(left.isEmpty ? L("已匯出 \(set.skills.count) 個 skill 的清單")
                       : L("已匯出 \(set.skills.count) 個；\(left.joined(separator: L("、"))) 不是從 GitHub 安裝的，沒有放進去"),
-                      plain: true)
+                      plain: true, on: .page(.skills))
         } catch {
-            errorMessage = error.localizedDescription
+            fail(error.localizedDescription)
         }
     }
 
@@ -50,10 +49,9 @@ extension AppModel {
     func setDocSync(_ sync: DocSync?) {
         do {
             try DocSync.save(sync)
-            progress.saved()
-            docSync = sync
+            withAnimation(Theme.ease) { docSync = sync }
         } catch {
-            errorMessage = error.localizedDescription
+            fail(error.localizedDescription)
         }
     }
 }
@@ -69,6 +67,28 @@ struct CreateDraft: Equatable {
     let agents: Set<String>
 
     var document: String { NewSkill.document(name: name, description: purpose, body: instructions) }
+}
+
+/// 缺欄位時只提示下一步。已填的內容有誤時，原因跟著欄位顯示。
+struct CreateReadiness {
+    let nameIssue: String?
+    let purposeIssue: String?
+    let next: String?
+    let harnesses: [String]
+    var ready: Bool { nameIssue == nil && purposeIssue == nil && next == nil }
+
+    init(name: String, purpose: String, taken: Set<String>, agents: Set<String>, targets: InstallTargets) {
+        harnesses = targets.choices.map(\.id).filter(agents.contains)
+        let needsName = name.isEmpty
+        let needsPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        nameIssue = needsName ? nil : NewSkill.nameProblem(name, taken: taken)
+        purposeIssue = needsPurpose ? nil : NewSkill.descriptionProblem(purpose)
+        if nameIssue != nil || purposeIssue != nil { next = nil }
+        else if needsName { next = L("請輸入名稱。") }
+        else if needsPurpose { next = L("請填寫用途。") }
+        else if harnesses.isEmpty { next = L("請選擇套用位置。") }
+        else { next = nil }
+    }
 }
 
 enum CreateDraftHandoff {
@@ -107,23 +127,31 @@ struct CreateSkillSheet: View {
     @State private var saving = false
     @State private var closed = false
 
-    var body: some View {
+    private var targets: InstallTargets { model.installTargets(inProject: false) }
+
+    private var readiness: CreateReadiness {
         let taken = Set(model.groups(for: .overview, search: false).map(\.name)).union(model.lock.skills.keys)
-        let nameProblem = name.isEmpty ? nil : NewSkill.nameProblem(name, taken: taken)
-        let ready = NewSkill.nameProblem(name, taken: taken) == nil && NewSkill.descriptionProblem(purpose) == nil && !agents.isEmpty
+        return CreateReadiness(name: name, purpose: purpose, taken: taken, agents: agents, targets: targets)
+    }
+
+    var body: some View {
+        let state = readiness
+        let enabled = state.ready && !saving
         VStack(alignment: .leading, spacing: 14) {
             TwoTone(strong: L("建立新 skill"), rest: "", size: 20)
 
-            field(L("名稱"), note: nameProblem, hint: L("小寫英文、數字和 -，例如 meeting-notes。建立後交給 Tackroom 管理，可在紀錄裡恢復。")) {
-                TextField("", text: $name, prompt: Text("meeting-notes").foregroundColor(Theme.ink3))
+            field(L("名稱"), note: state.nameIssue, hint: L("用小寫英文字母和數字，單字間可加連字號。最多 64 個字元。")) {
+                TextField("", text: $name, prompt: Text(L("例如 meeting-notes")).foregroundColor(Theme.ink3))
                     .textFieldStyle(.plain).font(.system(size: 13, design: .monospaced))
-                    .whenChanged(of: name) { refreshBody() }
+                    .accessibilityLabel(L("名稱"))
+                    .whenChanged(of: name) { error = nil; refreshBody() }
             }
             .disabled(saving)
-            field(L("用途"), note: nil, hint: L("說明功能與使用時機。AI 依此判斷何時使用。")) {
-                TextField("", text: $purpose, prompt: Text("把會議逐字稿整理成重點、決議與待辦。").foregroundColor(Theme.ink3), axis: .vertical)
+            field(L("用途"), note: state.purposeIssue, hint: L("寫出這個 skill 要做什麼、何時使用。")) {
+                TextField("", text: $purpose, prompt: Text(L("例如整理會議決議與待辦")).foregroundColor(Theme.ink3), axis: .vertical)
                     .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...4)
-                    .whenChanged(of: purpose) { refreshBody() }
+                    .accessibilityLabel(L("用途"))
+                    .whenChanged(of: purpose) { error = nil; refreshBody() }
             }
             .disabled(saving)
             VStack(alignment: .leading, spacing: 6) {
@@ -131,54 +159,41 @@ struct CreateSkillSheet: View {
                     Text("SKILL.md 內容").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink2)
                     Spacer()
                     if bodyEdited {
-                        Button("以範本重設") { bodyEdited = false; refreshBody() }
+                        Button("以範本重設") { error = nil; bodyEdited = false; refreshBody() }
                             .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                     }
                 }
-                TextEditor(text: Binding(get: { instructions }, set: { instructions = $0; bodyEdited = true }))
+                TextEditor(text: Binding(get: { instructions }, set: { instructions = $0; bodyEdited = true; error = nil }))
                     .font(.system(size: 12.5, design: .monospaced))
+                    .accessibilityLabel(L("SKILL.md 內容"))
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .frame(height: 200)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.soft))
             }
             .disabled(saving)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("套用於").font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                FlowRow(spacing: 6) {
-                ForEach(model.visibleAdapters.filter { $0.writeDir != nil }) { adapter in
-                    Button {
-                        if agents.contains(adapter.id) { agents.remove(adapter.id) } else { agents.insert(adapter.id) }
-                    } label: {
-                        let on = agents.contains(adapter.id)
-                        HStack(spacing: 6) {
-                            AgentLogo(adapter: adapter, size: 16).opacity(on ? 1 : 0.45)
-                            Text(adapter.shortName).font(.system(size: 12))
-                                .foregroundStyle(on ? Theme.ink : Theme.ink3)
-                            Image(systemName: on ? "checkmark" : "plus").font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(on ? Theme.brand : Theme.ink3)
-                        }
-                        .fixedSize()
-                        .padding(.leading, 5).padding(.trailing, 10).frame(height: 26)
-                        .background(Capsule().fill(on ? Theme.brand.opacity(0.12) : Theme.pillBg))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                }
+            InstallTargetPicker(options: targets, agents: $agents) {
+                Text(model.selection?.isProject == true ? L("套用於全域") : L("套用於"))
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink2)
             }
             .disabled(saving)
+            .whenChanged(of: agents) { error = nil }
             if let error { Label(error, systemImage: "exclamationmark.triangle").font(.system(size: 12.5)).foregroundStyle(Theme.amber) }
             HStack(spacing: 8) {
+                if let next = state.next, error == nil {
+                    Text(next).font(Typeface.aux).foregroundStyle(Theme.ink2)
+                }
                 Spacer()
                 PillButton(title: L("取消")) {
                     closed = true
                     model.createDraft = .none
                     dismiss()
                 }.keyboardShortcut(.cancelAction)
-                PillButton(title: L("建立…"), primary: true) { create() }
+                PillButton(title: L("預覽變更…"), primary: true) { create() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!ready || saving)
+                    .disabled(!enabled)
+                    .waitsWhile(model.directWriteBlocked) { model.waitReason }
+                    .animation(Theme.reduceMotion ? nil : Theme.hoverFade, value: enabled)
             }
         }
         .padding(24)
@@ -194,50 +209,54 @@ struct CreateSkillSheet: View {
                 bodyEdited = d.edited; instructions = d.instructions
                 return
             }
-            // The agents in use most: those that have any skill on.
-            let used = model.installedAdapters.filter { a in a.writeDir != nil && model.globalResults.first { $0.adapter.id == a.id }?.activeCount ?? 0 > 0 }
-            agents = Set((used.isEmpty ? model.installedAdapters.filter { $0.writeDir != nil } : used).map(\.id))
+            agents = targets.initial
             refreshBody()
         }
     }
 
     private func field(_ title: String, note: String?, hint: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink2)
-                .hint(hint)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink2)
+                    .fixedSize().hint(hint)
+                if let note {
+                    Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             content()
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.soft))
-            if let note {
-                Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.amber)
-            }
         }
     }
 
     /// Until edited by hand, the instructions follow the name and purpose.
     private func refreshBody() {
         guard !bodyEdited else { return }
-        instructions = NewSkill.starterBody(name: name.isEmpty ? "new-skill" : name, description: purpose)
+        instructions = NewSkill.starterBody(name: name, description: purpose)
     }
 
     private func create() {
-        guard !saving, !closed else { return }
-        let draft = CreateDraft(name: name, purpose: purpose, instructions: instructions, edited: bodyEdited, agents: agents)
+        let state = readiness
+        guard state.ready, !saving, !closed, let request = model.claimPreview(creating: true) else { return }
+        let draft = CreateDraft(name: name, purpose: purpose, instructions: instructions, edited: bodyEdited, agents: Set(state.harnesses))
         let ops = model.operations
         let document = draft.document
-        let harnesses = model.visibleAdapters.map(\.id).filter { draft.agents.contains($0) }
+        let harnesses = state.harnesses
         let skillName = draft.name
         saving = true
         error = nil
+        let place = model.progress.takePressed()
         Task {
-            let result: Result<Plan, Error> = await model.tracked(L("正在準備變更預覽…")) {
+            let result: Result<Plan, Error> = await model.tracked(L("正在準備變更預覽…"), at: place, quiet: true) {
                 Result {
                     let found = try NewSkill.stage(name: skillName, document: document)
                     return ops.planAdd([found], harnesses: harnesses, source: NewSkill.source).made(with: ops)
                 }
             }.value
             saving = false
-            guard !closed, model.showingCreate else { return }
+            if let place { model.progress.endWithoutCheck(at: place) }
+            guard model.finishPreview(request, creating: true), !closed else { return }
             switch result {
             case .success(let plan):
                 if let blocker = plan.blocker { error = blocker; return }
@@ -274,7 +293,7 @@ struct DocSyncCard: View {
                                    : L("以 \(Paths.abbreviate(s.primary)) 為主，\(behind.count) 份不同")
                            } ?? L("未開啟"),
                            subtitleColor: behind.isEmpty && !unknown ? Theme.ink3 : Theme.amber,
-                           info: L("選定一份為「主要」，其他設為「跟隨」。主要文件變更後，可在此同步其他文件：不會自動改寫，每次皆先預覽，每份皆可在紀錄中恢復。"),
+                           info: L("選定一份為「主要」，其他設為「跟隨」。主要文件變更後，可在此同步其他文件：不會自動改寫，每次皆先預覽，每份皆可在紀錄中復原。"),
                            open: $open) { EmptyView() }
                 if open {
                     ForEach(candidates, id: \.self) { path in
@@ -356,7 +375,7 @@ struct Segments: View {
                         .foregroundStyle(on ? (i == 0 ? Color.white : Theme.ink) : disabled.contains(i) ? Theme.ink3.opacity(0.5) : Theme.ink3)
                         .frame(width: 40, height: 22)
                         .background {
-                            if on { Capsule().fill(i == 0 ? Theme.brand : Theme.card).shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5) }
+                            if on { Capsule().fill(i == 0 ? Theme.brandFill : Theme.card).shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5) }
                         }
                         .contentShape(Capsule())
                         .hoverWash(Capsule(), color: on ? .clear : Theme.hover)

@@ -30,7 +30,7 @@ enum MCPWriteIssue: Error, LocalizedError, Equatable {
         case .missingSecret: L("鑰匙圈找不到這份 MCP 啟動設定，請重新貼上設定。")
         case .keychain: L("無法存取 MCP 的鑰匙圈項目。")
         case .launcher: L("無法啟動 MCP 的本機程式。")
-        case .plugin: L("隨 plugin 附帶的 MCP 由 plugin 管理。")
+        case .plugin: L("隨外掛附帶的 MCP 由外掛管理。")
         case .scope: L("目前僅能修改全域的 MCP 設定。")
         case .io: L("無法讀取或寫入 MCP 設定。")
         case .claude: L("Claude Code 未能完成 MCP 變更。")

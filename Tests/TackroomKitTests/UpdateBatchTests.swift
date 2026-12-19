@@ -83,6 +83,25 @@ import Testing
         }
     }
 
+    @Test func retryRebuildsTheReviewedExportButNeverWritesOrReplacesLocalEdits() throws {
+        let f = try ProjectUpdateFixture()
+        let ops = configuredOperations(f.ops)
+        let update = try #require(f.check().updates.first { $0.project == nil })
+        let export = URL(fileURLWithPath: update.newPath).appendingPathComponent("upstream.txt")
+        try "changed".write(to: export, atomically: true, encoding: .utf8)
+        let original = ops.store.readLock()
+        let retry = ops.planRetryUpdate(update)
+        #expect(retry.blocker == nil)
+        #expect(!retry.steps.isEmpty)
+        #expect(ops.store.readLock() == original)
+        let local = URL(fileURLWithPath: update.oldPath).appendingPathComponent("local.txt")
+        try "draft".write(to: local, atomically: true, encoding: .utf8)
+        let refused = ops.planRetryUpdate(update)
+        #expect(refused.blocker != nil && refused.steps.isEmpty)
+        #expect(try String(contentsOf: local, encoding: .utf8) == "draft")
+        #expect(ops.store.readLock() == original)
+    }
+
     @Test func aLateProjectEditFailsOnlyThatItemAndPreservesTheEdit() throws {
         let f = try ProjectUpdateFixture()
         let ops = configuredOperations(f.ops)

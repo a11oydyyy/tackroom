@@ -4,18 +4,20 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Tackroom</title>
         <item>
-            <title>0.2.7</title>
-            <pubDate>Mon, 14 Dec 2026 00:11:04 -0800</pubDate>
-            <sparkle:version>0.2.7</sparkle:version>
-            <sparkle:shortVersionString>0.2.7</sparkle:shortVersionString>
+            <title>0.2.8</title>
+            <pubDate>Sat, 19 Dec 2026 08:15:13 -0800</pubDate>
+            <sparkle:version>0.2.8</sparkle:version>
+            <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-            <description><![CDATA[<p>隨意點選更順，停頓與掉幀約少一半。修正拖動過 skill 後退出會卡住的問題。技能包成員加上懸停底色，「更新方式」選單收回後按鈕會回到原樣。</p>
-<p>Clicking around is smoother, with about half the dropped frames. Tackroom no longer hangs on quitting after a skill was dragged. Skills in a pack’s detail page light up under the pointer, and the update policy button returns to its normal look when its menu closes.</p>
+            <description><![CDATA[<p><strong>Tackroom 0.2.8</strong></p>
+<p>新版圖示與詳情頁。用票根或加算機切換共用版與各 agent 的版本，直接搜尋正文、拷貝段落。改善了更新審閱、深色模式與文件儲存，也修正連按更新和切換頁面時的問題。</p>
+<p>Switch between shared and agent-specific versions with ticket stubs or an adding machine. Search skill text, copy a section and review updates in a new layout. This release also includes a new app icon, clearer dark mode and fixes for document saves, repeated clicks and navigation.</p>
+<p>The previous agent explanation requests and their three MCP tools have been removed. Skill proposals and update checks remain available.</p>
 ]]></description>
-            <enclosure url="https://github.com/a11oydyyy/tackroom/releases/download/v0.2.7/Tackroom-0.2.7-macOS.zip" length="20158044" type="application/octet-stream" sparkle:edSignature="wVk0jEOVoWI76kAZF7zgAxpljYtcVOsoJHzECqnqEanxZIhs6BsaPVVyTm3OnE7+rG6ut9wdEACtDN9hvprpAA=="></enclosure>
+            <enclosure url="https://github.com/a11oydyyy/tackroom/releases/download/v0.2.8/Tackroom-0.2.8-macOS.zip" length="23693637" type="application/octet-stream" sparkle:edSignature="yla4SHJDbJkurfJkAuJvuCUI4iyvHmhB0im4MNmgR3wAFChNnZaqxfCwZrhs8VPDcPRsKnJKfORdoQkbCkg3Bw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: R6ha5e6jwZAhToHeCWIkXYQD4IFdsy4leqIGncfKOaduyXj3PGPBmF6utlT8DAo/m5zGsdPjBtWGB4Vugb3SCA==
-length: 1584
+edSignature: ea0b0u7KbCBEcrkvtE/MxyMSmmj1+bEZdXWMEd6W0L+Mswrp3NZIe/WbQahD7uh/gb37nTz5r1Zq0KuPmtC7BA==
+length: 1815
 -->

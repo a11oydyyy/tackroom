@@ -4,22 +4,25 @@ import TackroomKit
 struct UpdateReviewDetails: Sendable {
     let candidate: UpdateCandidate
     let changes: [FileChange]
+    let riskGroups: [UpdateRiskGroup]
+    let highCount: Int
+    let mediumCount: Int
     let mine: [FileChange]
     let merge: MergeResult?
-    let explanationSubject: ExplainRequest.Subject?
 
     init(candidate: UpdateCandidate, checker: UpdateChecker, output: URL) throws {
         self.candidate = candidate
-        (merge, mine, changes, explanationSubject) = try candidate.withProjectAccess {
+        (merge, mine, changes) = try candidate.withProjectAccess {
             let merge = if candidate.hasLocalEdits && candidate.canMergeLocalEdits && candidate.basePath != nil && !candidate.refusesProjectRename {
                 try checker.buildMerge(candidate, into: output)
             } else { nil as MergeResult? }
             let mine = candidate.hasLocalEdits ? candidate.basePath.map { Differ.compare(old: $0, new: candidate.oldPath) } ?? [] : []
             let changes = Differ.compare(old: candidate.authorChangesFrom, new: candidate.newPath)
-            let subject: ExplainRequest.Subject? = candidate.project == nil && candidate.hasCurrentExplanationBaseline()
-                ? .init(update: candidate) : nil
-            return (merge, mine, changes, subject)
+            return (merge, mine, changes)
         }
+        riskGroups = UpdateRiskGroup.group(changes)
+        highCount = riskGroups.reduce(0) { $0 + ($1.id.severity == .high ? $1.evidence.count : 0) }
+        mediumCount = riskGroups.reduce(0) { $0 + ($1.id.severity == .medium ? $1.evidence.count : 0) }
     }
 
     func matchingMerge(for update: UpdateCandidate) -> MergeResult? {
@@ -37,7 +40,7 @@ struct UpdateReview: View {
     @State private var confirming: String?
     @State private var appeared = false
     @State private var showsRiskMethod = false
-    @State private var wideRiskReview = false
+    @State private var dockHeight: CGFloat = 70
 
     private struct MergeRequest {
         let id = UUID()
@@ -74,7 +77,7 @@ struct UpdateReview: View {
             if let reviewError {
                 VStack(spacing: 8) {
                     Label(L("無法核對更新"), systemImage: "exclamationmark.triangle")
-                        .font(.headline)
+                        .font(Typeface.heading)
                     Text(reviewError).foregroundStyle(.secondary)
                 }
             } else {
@@ -96,7 +99,7 @@ struct UpdateReview: View {
             // request for the same review while the user is editing defaults.
             let assistant = key.requestID != nil || attemptedAutomatic != u ? key.assistant : nil
             if key.requestID == nil { attemptedAutomatic = u }
-            let loaded = await model.tracked(L("正在讀取更新內容…")) {
+            let loaded = await model.tracked(L("正在讀取更新內容…"), at: WorkPlace.updateLoad) {
                 Merger.$assistant.withValue(assistant) {
                     Result { try UpdateReviewDetails(candidate: u, checker: checker, output: out) }
                 }
@@ -109,7 +112,7 @@ struct UpdateReview: View {
             case .success(let details):
                 self.details = details
                 reviewed = key
-                withAnimation(Theme.ease) { appeared = true }
+                withAnimation(Theme.arrival) { appeared = true }
             case .failure(let error):
                 reviewError = error.localizedDescription
             }
@@ -117,17 +120,17 @@ struct UpdateReview: View {
     }
 
     private var reviewBody: some View {
-        let findings = changes.flatMap(\.risks).sorted { $0.severity > $1.severity }
-        let high = findings.filter { $0.severity == .high }
-        let medium = findings.filter { $0.severity == .medium }
+        let review = isReady ? details : nil
+        let hasHighRisk = (review?.highCount ?? 0) > 0
+        let applying = WorkSource.place(model.progress, WorkPlace.updateApply(update.id))
         let entry = model.updateEntry(update)
 
         return ZStack(alignment: .bottom) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    slip(entry: entry, findings: findings, high: high, medium: medium)
-                    if unknownBase || !high.isEmpty {
-                        Text(lead(high: high, medium: medium))
+                    slip(entry: entry, review: review)
+                    if unknownBase || edited || hasHighRisk {
+                        Text(lead(hasHighRisk: hasHighRisk))
                             .font(.system(size: 13.5)).lineSpacing(5).foregroundStyle(Theme.ink2)
                             .frame(maxWidth: 540, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +155,7 @@ struct UpdateReview: View {
                     if let merge, merge.conflicts.contains("SKILL.md") || merge.resolvedBy != nil {
                         VStack(alignment: .leading, spacing: 8) {
                             if let choice = merge.resolvedBy {
-                                Text(L("由 \(choice.label) 合併 SKILL.md")).font(.callout)
+                                Text(L("由 \(choice.label) 合併 SKILL.md")).font(Typeface.body)
                             } else if reviewKey.requestID != nil {
                                 Text(L("Agent 未能產生有效的 SKILL.md，請手動檢視。")).foregroundStyle(Theme.red)
                             }
@@ -161,11 +164,17 @@ struct UpdateReview: View {
                             }
                         }
                         .padding(.top, 14)
-                    } else if !isReady, reviewKey.requestID != nil {
-                        ProgressLine(title: L("正在合併…")).padding(.top, 14)
+                    } else if !isReady {
+                        // One line for the load, here: never again in the floating box.
+                        WorkLine(progress: model.progress, place: WorkPlace.updateLoad,
+                                 title: reviewKey.requestID != nil ? L("正在合併…") : L("正在讀取更新內容…"))
+                            .padding(.top, 14)
                     }
 
-                    riskAndExplanation(findings: findings, high: high, medium: medium)
+                    if let review, !review.riskGroups.isEmpty {
+                        UpdateRiskList(groups: review.riskGroups, header: riskMethodTitle)
+                            .padding(.top, 26)
+                    }
 
                     sectionLabel(unknownBase ? L("本機版本與新版的差異") : L("作者的變更"),
                                  hint: unknownBase ? L("這些差異可能來自本機修改或作者更新。SKILL.md 的說明文字同樣屬於給 AI 的指令。")
@@ -188,52 +197,51 @@ struct UpdateReview: View {
                             }
                         }
                     }
-                    Color.clear.frame(height: 90)
                 }
-                .padding(EdgeInsets(top: 52, leading: 40, bottom: 0, trailing: 40))
+                .padding(.horizontal, 28).padding(.top, 36)
+                .padding(.bottom, dockHeight + 12)
                 .arrives(appeared)
             }
 
-            ActionDock {
+            UpdateActions {
                 if update.isRepairingProjectUpdate {
-                    PillButton(title: L("完成中斷更新"), primary: true) { apply() }
-                        .disabled(model.isWriting)
+                    PillButton(title: L("完成中斷更新"), primary: true, work: applying) { apply() }
+                        .waitsWhile(model.directWriteBlocked || model.previewID != nil) { model.waitReason }
                 } else if let message = confirming {
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 12)).foregroundStyle(high.isEmpty ? Theme.ink : Theme.red)
+                        .font(.system(size: 12)).foregroundStyle(!hasHighRisk ? Theme.ink : Theme.red)
                         .padding(.leading, 12).padding(.trailing, 4)
                     PillButton(title: L("取消")) { withAnimation(Theme.ease) { confirming = nil } }
-                    PillButton(title: edited || unknownBase ? L("確定改用新版") : L("仍要套用"), primary: true) { confirming = nil; apply() }
-                        .disabled(model.isWriting)
+                    PillButton(title: edited || unknownBase ? L("確定改用新版") : L("仍要套用"), primary: true, work: applying) { confirming = nil; apply() }
+                        .waitsWhile(model.directWriteBlocked || model.previewID != nil) { model.waitReason }
                 } else if offersKeepLocalVersion {
                     if update.project != nil { pinButton }
                     PillButton(title: L("保留本機版本")) { let u = update; model.propose { $0.planSkipUpdate(u) } }
                         .controlHint(L("不套用此版本；上游發布其他新版本時會再通知"), wash: false)
                     PillButton(title: L("改用新版…"), primary: !canMerge) {
                         withAnimation(Theme.ease) {
-                            confirming = (high.isEmpty ? "" : L("新版含高風險變更。")) + L("本機版本將被取代，可在「紀錄」中退回。")
+                            confirming = (!hasHighRisk ? "" : L("新版含高風險變更。")) + L("本機版本將被取代，可在「紀錄」中復原。")
                         }
                     }
-                    .disabled(model.isWriting || update.refusesProjectRename)
+                    .disabled(update.refusesProjectRename)
+                    .waitsWhile(model.directWriteBlocked || model.previewID != nil) { model.waitReason }
                     if canMerge {
-                        PillButton(title: high.isEmpty ? L("合併兩邊") : L("合併兩邊…"), primary: true) { mergeNow(high: !high.isEmpty) }
+                        PillButton(title: !hasHighRisk ? L("合併兩邊") : L("合併兩邊…"), primary: true, work: applying) { mergeNow(high: hasHighRisk) }
                             .controlHint(L("套用作者的變更，並保留本機修改"), wash: false)
-                            .disabled(model.isWriting)
-                    }
+                            .waitsWhile(model.directWriteBlocked || model.previewID != nil) { model.waitReason }
+                        }
                 } else {
-                    if !high.isEmpty {
-                        Label("有高風險，套用前會再確認", systemImage: "exclamationmark.triangle")
-                            .font(.system(size: 11.5)).foregroundStyle(Theme.ink2).padding(.leading, 12).padding(.trailing, 4)
-                    }
                     pinButton
                     PillButton(title: L("略過這一版")) { let u = update; model.propose { $0.planSkipUpdate(u) } }
-                    PillButton(title: high.isEmpty ? L("套用") : L("套用…"), primary: true) {
-                        if high.isEmpty { apply() } else { withAnimation(Theme.ease) { confirming = L("此版本含高風險變更，確定要套用？") } }
+                    PillButton(title: !hasHighRisk ? L("套用") : L("套用…"), primary: true, work: applying) {
+                        if !hasHighRisk { apply() } else { withAnimation(Theme.ease) { confirming = L("此版本含高風險變更，確定要套用？") } }
                     }
-                    .disabled(model.isWriting || update.refusesProjectRename)
+                    .disabled(update.refusesProjectRename)
+                    .waitsWhile(model.directWriteBlocked || model.previewID != nil) { model.waitReason }
                 }
             }
             .disabled(!isReady)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
         }
     }
 
@@ -242,67 +250,6 @@ struct UpdateReview: View {
             let u = update
             model.propose { $0.planPin(u.name, pinned: true, project: u.project) }
         }
-    }
-
-    private func riskAndExplanation(findings: [RiskFinding], high: [RiskFinding], medium: [RiskFinding]) -> some View {
-        let subject = isReady ? details?.explanationSubject : nil
-        let risk = VStack(alignment: .leading, spacing: 10) {
-            riskMethodTitle
-            riskCard(findings: findings)
-        }
-        let explanation = VStack(alignment: .leading, spacing: 10) {
-            ExplainControls(subject: subject)
-            if let request = model.explanation(for: subject, status: .answered) {
-                AgentExplanationCard(request: request)
-            }
-        }
-
-        let layout = wideRiskReview ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-                                    : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-        return layout {
-            if !findings.isEmpty { risk.frame(maxWidth: .infinity, alignment: .leading) }
-            if update.project == nil {
-                explanation.frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: Bool.self) { $0.size.width >= 585 } action: { wideRiskReview = $0 }
-        .padding(.top, 30)
-    }
-
-    /// What the check found, most serious first. The counts are on the slip above.
-    private func riskCard(findings: [RiskFinding]) -> some View {
-        VStack(spacing: 0) {
-            ReviewPages(items: findings, limit: 5) { page in
-                ForEach(Array(page.enumerated()), id: \.offset) { i, f in
-                    HStack(spacing: 12) {
-                        Text(f.severity == .high ? L("高") : f.severity == .medium ? L("注意") : L("提醒"))
-                            .font(Typeface.data(11)).fontWeight(.semibold)
-                            .foregroundStyle(color(f.severity))
-                            .frame(width: 36, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(f.text).font(.system(size: 12.5)).lineLimit(3)
-                                .fixedSize(horizontal: false, vertical: true)
-                            let why = Words.riskWhy(f.text)
-                            if !why.isEmpty {
-                                Text(why).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        if let line = f.line {
-                            Text(line).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink3)
-                                .lineLimit(1).truncationMode(.tail)
-                                .frame(minWidth: 64, maxWidth: 180, alignment: .trailing)
-                                .hint(line)
-                        }
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 42)
-                    .overlay(alignment: .top) { if i > 0 { Theme.line.frame(height: 0.5) } }
-                }
-            }
-        }
-        .card()
     }
 
     private func note(_ head: String, _ text: String) -> some View {
@@ -320,98 +267,28 @@ struct UpdateReview: View {
         .padding(.top, 14)
     }
 
-    private func color(_ s: RiskSeverity) -> Color { s == .high ? Theme.red : s == .medium ? Theme.amber : Theme.ink2 }
-
-    private func headline(high: [RiskFinding], medium: [RiskFinding]) -> String {
-        if unknownBase { return L("本機版本與上游不同") }
-        if edited { return canMerge ? L("可合併本機修改") : merge == nil ? L("本機與作者皆有修改") : L("本機與作者修改了同一段落") }
-        if high.contains(where: { $0.topic == .secrets }) { return L("新版會讀取密碼或金鑰") }
-        if high.contains(where: { $0.topic == .addsProgram }) && medium.contains(where: { $0.topic == .network }) {
-            return L("新版會連網傳送資料")
-        }
-        if let first = high.first { return first.text }
-        if !medium.isEmpty { return L("新版有需要留意的變更") }
-        return changes.allSatisfy({ $0.path.hasSuffix(".md") }) ? L("僅修改說明文字") : L("小幅更新")
-    }
-
-    private func lead(high: [RiskFinding], medium: [RiskFinding]) -> String {
+    private func lead(hasHighRisk: Bool) -> String {
         if unknownBase {
             return L("無法判定本機版本對應的上游版本，因此無法區分差異來自本機修改或作者更新。請檢視下方差異後再決定。")
         }
         if edited {
-            let risk = high.isEmpty ? "" : L("作者的變更含高風險項目，請先檢視。")
+            let risk = !hasHighRisk ? "" : L("作者的變更含高風險項目，請先檢視。")
             return (canMerge ? L("作者修改與本機修改沒有重疊，合併後雙方修改皆會保留。") : L("上游有新版本，且此 skill 已在本機修改。")) + risk
         }
-        let all = (high + medium).map(\.text)
-        if all.isEmpty { return L("未發現風險，檢視變更後即可套用。") }
-        return high.isEmpty ? L("有數項需要留意，請檢視後再決定。") : L("建議先檢視下方變更；套用前會再次確認。")
+        return L("套用前請先檢視高風險項目。")
     }
 
-    /// The change slip: a stub with the two versions, old above new, and the
-    /// conclusion beside it with the counts on dotted rows.
-    private func slip(entry: LockEntry?, findings: [RiskFinding], high: [RiskFinding], medium: [RiskFinding]) -> some View {
-        let installed = entry.flatMap { ISO8601DateFormatter().date(from: $0.installedAt) }
-            .map { $0.formatted(.dateTime.month().day()) + L("安裝") }
-        let note = edited ? L("含本機修改") : unknownBase ? L("無法對應上游版本") : installed
-        let subject = Self.slipSubject(name: update.name, project: update.project?.name, agentCount: entry?.harnesses.count ?? 0)
-        let stub = VStack(spacing: 3) {
-            Text(L("目前")).font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
-            Text(update.fromCommit.map(Words.shortCommit) ?? L("本機版"))
-                .font(Typeface.data(15)).foregroundStyle(Theme.ink)
-                .hint(update.fromCommit)
-            if let note {
-                Text(note).font(Typeface.data(10.5)).foregroundStyle(edited || unknownBase ? Theme.amber : Theme.ink3)
-            }
-            Text("↓").font(Typeface.data(12)).foregroundStyle(Theme.ink3).padding(.vertical, 2).accessibilityHidden(true)
-            Text(L("新版本")).font(Typeface.data(10.5)).foregroundStyle(Theme.ink3)
-            Text(Words.shortCommit(update.toCommit)).font(Typeface.data(15)).foregroundStyle(Theme.ink)
-                .hint(update.toCommit)
-        }
-        .lineLimit(1).minimumScaleFactor(0.8)
-        .multilineTextAlignment(.center)
-        .frame(width: 72)
-        .padding(EdgeInsets(top: 22, leading: 24, bottom: 22, trailing: 16))
-        let main = VStack(alignment: .leading, spacing: 8) {
-            Text(headline(high: high, medium: medium))
-                .font(Typeface.name(20)).tracking(-0.2)
-                .fixedSize(horizontal: false, vertical: true)
-                .hint(unknownBase || !high.isEmpty ? nil : lead(high: high, medium: medium))
-            VStack(spacing: 0) {
-                LeaderRow(item: LeaderItem(key: subject.key, value: subject.value, keepsValue: true))
-                LeaderRow(item: LeaderItem(key: unknownBase ? L("不同的檔案") : L("作者修改的檔案"),
-                                           value: "\(changes.count)", keepsValue: true))
-                LeaderRow(item: LeaderItem(key: L("高風險 / 需留意"), value: "\(high.count) / \(medium.count)",
-                                           tone: !high.isEmpty ? Theme.red : !medium.isEmpty ? Theme.amber : Theme.ink,
-                                           keepsValue: true))
-            }
-            if isReady && findings.isEmpty {
+    private func slip(entry: LockEntry?, review: UpdateReviewDetails?) -> some View {
+        UpdateSlip(update: update, entry: entry, changed: review?.changes.count ?? 0, ready: review != nil,
+                   high: review?.highCount ?? 0, medium: review?.mediumCount ?? 0) {
+            if let review, review.riskGroups.isEmpty {
                 HStack(spacing: 6) {
                     ManagedMark(size: 13)
                     Text(L("沒有發現風險")).font(.system(size: 12.5)).foregroundStyle(Theme.green)
                     riskMethodTitle
                 }
-                .padding(.top, 2)
             }
         }
-        .padding(EdgeInsets(top: 22, leading: 16, bottom: 22, trailing: 20))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        return HStack(alignment: .center, spacing: 0) {
-            stub
-            RuleLine(vertical: true)
-                .stroke(Theme.selStroke, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                .frame(width: 1)
-            main
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.paper)
-            .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Theme.hair, lineWidth: 0.5)))
-    }
-
-    /// The slip's first row: 「sync-clean · 專案 my-blog · 影響 ……… 1 個 agent」.
-    static func slipSubject(name: String, project: String?, agentCount: Int) -> (key: String, value: String) {
-        let key = ([name] + (project.map { [L("專案 \($0)")] } ?? []) + [L("影響")]).joined(separator: " · ")
-        return (key, L("\(agentCount) 個 agent"))
     }
 
     private var riskMethodTitle: some View {
@@ -446,7 +323,8 @@ struct UpdateReview: View {
 
     private var requiresVariantReview: Bool {
         guard update.project == nil, let entry = model.lock.skills[update.name] else { return false }
-        return entry.readaptations?.isEmpty == false || (entry.variants?.isEmpty == false && model.mergeAssistant != nil)
+        let followsUpdates = entry.variants?.keys.contains { entry.independentBases?[$0] == nil } == true
+        return entry.readaptations?.isEmpty == false || (followsUpdates && model.mergeAssistant != nil)
     }
 
     private func apply() {
@@ -455,12 +333,8 @@ struct UpdateReview: View {
             model.propose { $0.planApplyUpdate(candidate) }
             return
         }
-        let ops = model.operations
         let u = update
-        Task {
-            let plan = await model.tracked(L("正在準備變更預覽…")) { ops.planApplyUpdate(u).made(with: ops) }.value
-            model.run(plan)
-        }
+        model.prepareUpdateWrite(u, title: L("正在準備變更預覽…")) { $0.planApplyUpdate(u) }
     }
 
     private func mergeNow(high: Bool) {
@@ -473,11 +347,7 @@ struct UpdateReview: View {
                 return Merger.$assistant.withValue(merge.resolvedBy) { ops.planMergeUpdate(u, merge: merge) }
             }
         } else {
-            let ops = model.operations
-            Task {
-                let plan = await model.tracked(L("正在合併…")) { ops.planMergeUpdate(u, merge: merge).made(with: ops) }.value
-                model.run(plan)
-            }
+            model.prepareUpdateWrite(u, title: L("正在合併…")) { $0.planMergeUpdate(u, merge: merge) }
         }
     }
 }
@@ -531,7 +401,7 @@ struct DiffCard: View {
 
     /// Old on the left, new on the right; changed runs line up row by row.
     private func sideBySide(_ lines: [LineDiff]) -> some View {
-        VStack(spacing: 0) {
+        LazyVStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text(left).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 14)
                 Theme.line.frame(width: 0.5)
@@ -669,7 +539,7 @@ struct ProseDiff: View {
                     .transition(Motion.rise(-4))
             } else if change.kind == .modified, let raw = change.lines, !change.isInIgnoredPath {
                 let lines = Self.prose(raw)
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         if let line {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {

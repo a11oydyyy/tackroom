@@ -26,6 +26,7 @@ if [[ "$RESOLVED_VERIFY" == "/" || "$RESOLVED_VERIFY" == "$RESOLVED_HOME" || "$R
     exit 1
 fi
 
+export TACKROOM_VERIFY_DIR="$RESOLVED_VERIFY"
 HOME_DIR="$RESOLVED_VERIFY/home"
 FIXTURES_DIR="$RESOLVED_VERIFY/fixtures"
 PROJECT_DIR="$RESOLVED_VERIFY/sample-project"
@@ -46,14 +47,19 @@ Usage: scripts/verify-tackroom.sh <command> [args...]
 Commands:
   doctor                          Read-only check of build binaries, isolation, and seeded state
   seed                            Reset and populate isolated TACKROOM_HOME, fixtures, and project
+  seed --version-files            Include Markdown and YAML tabs in alpha-skill
   seed-bulk                       Add a 60-skill folder and plugin overlaps to the isolated home
   seed-actions                    Add copies with different modes, a live link and a repair target
   seed-duplicates                 Add identical, linked, differing and plugin duplicate entries
   seed-managed-comparison         Add a linked shared skill and a different DSH checkout
   seed-shared                     Add shared originals for the pack fixture and a standalone skill
   seed-row-agents                 Add many-agents to seven global agent folders in the stand-in home
-  seed-updates                    Add four managed skills with pending local Git updates
+  seed-list                       Add 120 short names and three similar long names to the stand-in home
+  seed-notes                      Give alpha-skill a note mentioning Beta in the stand-in home
+  seed-reading                    Add meeting-notes, a skill text with tables, tasks, code and links
+  seed-updates [--paged|--conflict|--pack-sync]  Add local Git updates or pack name conflicts
   cli [--] <args...>              Run tackroom CLI inside isolated TACKROOM_HOME
+  profile-ui [--motion]           Measure interactions or continuous scrolling, selection and resize offscreen
   app-updates <out.png>           Check the build’s update defaults and capture Settings with scheduling off
   snapshot <out.png> [-- args...] Launch TackroomApp in isolated home, capture PNG, stop PID
   snapshot-scan <out.png>         Capture real scan progress while the isolated proposal queue is busy
@@ -66,16 +72,46 @@ Environment:
   TACKROOM_VERIFY_DIR             Isolated scratch root (default: /tmp/tackroom-verify-default)
 
 Screen checks:
+  background main view           -snapshotHeadless YES (no WindowGroup, sheets or settings)
+  minimum main window            -snapshotHeadless YES -snapshotCompact YES (900 x 540)
+  compact version status         -snapshotHeadless YES -selectSkill shared-diff -snapshotCompact YES -versionSwitcher stubs
+  reading below toolbar          seed-reading, then -snapshotHeadless YES -selectSkill meeting-notes -mockReading find:決議
+  dark machine and lamp          -snapshotHeadless YES -selectSkill shared-diff -versionSwitcher machine -appearance dark -showHint machineLamp
+  command palette                seed-list, then -snapshotHeadless YES -paletteQuery customer
+  open a search result           -snapshotHeadless YES -selectActivity YES -paletteQuery library-117 -palettePickSkill library-117
+  clear filters on jump          -snapshotHeadless YES -showAttention YES -listSearch broken -paletteQuery library-115 -palettePickSkill library-115
+  plugin-only search             seed-bulk, then -listSearch demo-01 -welcomeSeen YES
+  broken shortcut receipt        -showAttention YES -selectSkill broken-link -welcomeSeen YES
   snapshot flags                  -mockSortMenu YES -skillSort installed -showManual YES
+  work shown in place            -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockWork 正在準備刪除預覽… -mockWorkAt preview:toolbar:trash (without -mockWorkAt: Skill overview icon)
+  confirmed card still writing   -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -proposeDelete alpha-skill -mockParting YES
+  card exit and inline undo       seed-list, then -selectSkill alpha-skill -welcomeSeen YES with no mocks. Confirm adoption and deletion. The check fades before the inline result, which stays through the scan.
+  reason beside a control        -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockReason 等目前的變更完成 -mockReasonAt preview:manage
+  sidebar app icon               -snapshotHeadless YES -welcomeSeen YES -appearance light (repeat with dark)
+  menu bar tray                  -snapshotHeadless YES -snapshotWindow menuBarIcon -appearance light (repeat with dark)
+  sidebar update check           -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockWork 正在檢查更新… -mockWorkAt update-check
+  result on skill                -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockResult 已管理 -mockResultOn skill:alpha-skill
+  update row failure             seed-updates, then -snapshotHeadless YES -selectUpdates YES -selectUpdate batch-direct -mockFailure 無法連線至來源
+  real update result             seed-updates, then -snapshotHeadless YES -selectUpdates YES -selectUpdate batch-direct -snapshotWindow reviewedUpdate -autoConfirm 0.5
+  retry after cache change       same with -autoConfirm 9 -verifyRetry YES (change the isolated export after preview, see docs/features/README.md)
   usage sort off                  -skillSort usage -usageCounting NO -mockSortMenu YES
   urgency sort hint              -showAttention YES -showHint list.sort
   automatic tags                 -showAutoTag YES
-  collapsed sidebar              -sidebarCollapsed browse,projects,agents,tags
+  sidebar toggle clicks          swift test --filter SidebarToggleTests (offscreen native title bar)
+  collapsed sidebar sections     -sidebarCollapsed browse,projects,agents,tags
   dock drag                      -dockDragDemo YES (add -dockFrames <dir> to record)
   assistant model and effort      -showAdaptation alpha-skill@claude-code -skillAssistant codex -assistantModel.codex fixture-codex -assistantEffort.codex high -snapshotWindow sheet
   missing CLI                     -skillAssistant agy -snapshotWindow settings
+  project skill                  -snapshotHeadless YES -selectSkill proj-skill -proposeProjectSkill manage|copy|record|restore|stop
+  project skill preview          add -snapshotWindow versionPlan without -autoConfirm
   permission review               seed-actions, then -selectSkill mode-only -proposeAdopt mode-only [-permissionCopy 1]
   broken link preview             seed-actions, then -selectSkill broken-link -repairFrom "$TACKROOM_VERIFY_DIR/fixtures/broken-link"
+  distribution preview           -snapshotHeadless YES -selectSkill alpha-skill -snapshotWindow versionPlan -proposeDistribution fork@claude-code
+  version switcher              -snapshotHeadless YES -selectSkill alpha-skill -showSheet variant:codex -versionSwitcher stubs|machine
+  machine lamp hint             -snapshotHeadless YES -selectSkill shared-diff -versionSwitcher machine -showHint machineLamp
+  version preview               -showSheet stray:cursor -proposeDistribution revert|promote -snapshotWindow versionPlan
+  undo latest receipt preview   -proposeDistribution undo -snapshotWindow versionPlan (same selected skill)
+  other distribution actions     only@id, merge@id, reset@id, consolidate (after adoption in the stand-in home)
   single switch preview           -selectSkill alpha-skill -proposeSwitch codex@on
   managed skill preview           -proposeVariant alpha-skill@codex -autoConfirm 0.2
   project activation             -proposeProject alpha-skill@claude-code -autoConfirm 0.2
@@ -86,18 +122,38 @@ Screen checks:
   attach previous pack originals  -proposeShared pack-one@adopt -autoConfirm 0.2
   shared pack switch              -proposeShared pack-one@off (or @on) -autoConfirm 0.2
   choose managed version          -selectSkill compare-linked -openCompare YES -proposeVersion left (or right)
+  offscreen version preview       -snapshotHeadless YES -snapshotWindow versionPlan -selectSkill shared-diff -proposeVersion right
   project pack settings           -selectProject sample-project -selectPack pack-one
   read-only plugin details        -selectPack tools@market:review
   invalid GitHub link             -showInstall https://github.com/org/ -snapshotWindow sheet
   GitHub preview (online)         -showInstall https://github.com/anthropics/skills/tree/main/skills/pdf -snapshotWindow sheet -snapshotDelay 12
   row agent icons                -mockAgentHover <skill>[:<agent>]
   narrow row with overflow       seed-row-agents, then -selectSkill many-agents -mockListWidth 300
+  similar names at minimum width seed-list, then -listSearch customer-support -mockListWidth 300
+  preview a note in the list     seed-notes, then -selectSkill beta-skill -showHint note.alpha-skill
+  search notes and names         seed-notes, then -listSearch beta -selectSkill alpha-skill
+  skill text, selected and found seed-reading, then -snapshotHeadless YES -selectSkill meeting-notes -detailScroll L22 -mockReading copied,select:15-16,line:13 (or find:決議)
   compare copies                 -selectSkill shared-diff -openCompare YES -welcomeSeen YES
+  readers per entry              seed-duplicates, then -snapshotHeadless YES -selectSkill double-link -compareDuplicates codex
   compare duplicate loads        seed-duplicates, then -selectSkill double-copy -compareDuplicates codex -welcomeSeen YES
   narrow comparison              -selectSkill shared-diff -openCompare YES -welcomeSeen YES -mockListWidth 560
+  background first launch        -snapshotHeadless YES -welcomeSeen NO [-mockListWidth 560]
+  background create form         -snapshotHeadless YES -snapshotWindow create [-selectAgent codex]
+  draft fields                   -createName meeting-notes [-createPurpose "Summarize meetings"] [-createBody "List decisions."]
+  preview button feedback        add -previewFeedback hover or -previewFeedback pressed to the background create form
+  background install form        -snapshotHeadless YES -snapshotWindow install -welcomeSeen YES
+  empty history search           seed-updates, then -snapshotHeadless YES -selectActivity YES -activitySearch no-match
+  background install review      -snapshotHeadless YES -snapshotWindow install -showInstall <local-folder> [-selectAgent codex]
+  bulk risk selection            seed-bulk, then add -installView risks or -installView includeHigh
+  bulk destination summary       add -installAllAgents YES -installView preview (isolated install snapshot only)
   install sheet                  -showInstall <folder> -snapshotWindow sheet -welcomeSeen YES
   same-name choices              -showInstall "$TACKROOM_VERIFY_DIR/fixtures/duplicates" -snapshotWindow sheet -welcomeSeen YES
-  many agents in detail          -mockAgents Windsurf,Kiro,Cline -agentRowExpanded YES|NO
+  detail agent card             -mockAgents Windsurf,Kiro,Cline -agentRowOpen YES (-mockStackHover YES)
+  update source and evidence     seed-updates, then -snapshotHeadless YES -selectUpdates YES -selectUpdate batch-individual -showUpdateSource YES -showRiskDetails YES
+  floating update actions        repeat with -snapshotCompact YES and -showRiskDetails YES
+  pack name conflict             seed-updates --conflict, then -snapshotHeadless YES -selectUpdates YES -snapshotWindow packConflicts
+  pack conflict preview          add -packChoice compare, keep or separate (preview only)
+  completed pack sync            seed-updates --pack-sync, then -snapshotHeadless YES -selectUpdates YES -snapshotWindow packSynced -autoConfirm 0.2
   update batch review            seed-updates, then -selectUpdates 1 -showUpdateBatch YES
   update batch activity          add -autoConfirmUpdateBatch 1 -afterUpdateBatch activity
                                  Use a distinct stand-in home for all batch screen flags.
@@ -194,6 +250,12 @@ description: Alpha verification skill for Claude Code
 ---
 Follow alpha steps.
 EOF
+        if [[ "${1:-}" == --version-files ]]; then
+            alpha="$HOME_DIR/.claude/skills/alpha-skill"
+            mkdir -p "$alpha/agents"
+            printf '## Phase boundaries\n' > "$alpha/PHASE-BOUNDARIES.md"
+            printf 'display_name: Alpha\n' > "$alpha/agents/openai.yaml"
+        fi
 
         cat > "$HOME_DIR/.codex/skills/beta-skill/SKILL.md" <<'EOF'
 ---
@@ -490,8 +552,107 @@ PYBULK
         done
         ;;
 
+    seed-notes)
+        require_seeded
+        python3 -I - "$HOME_DIR" <<'PYNOTES'
+import json, pathlib, sys
+state = pathlib.Path(sys.argv[1]) / ".tackroom"
+if state.resolve() != state:
+    sys.exit("Use a fresh seed before seed-notes.")
+state.mkdir(exist_ok=True)
+with (state / "notes.json").open("x", encoding="utf-8") as notes:
+    json.dump({"alpha-skill": {"text": "交給印刷廠前，先用 Beta 核對最後一版。", "date": "2026-10-11T10:00:00Z"}}, notes, ensure_ascii=False)
+PYNOTES
+        ;;
+
+    seed-reading)
+        require_seeded
+        python3 -I - "$HOME_DIR" <<'PYREADING'
+import pathlib, sys
+folder = pathlib.Path(sys.argv[1]) / ".claude/skills/meeting-notes"
+if folder.resolve() != folder or folder.exists() or folder.is_symlink():
+    sys.exit("Use a fresh seed before seed-reading.")
+(folder / "references").mkdir(parents=True)
+(folder / "scripts").mkdir()
+(folder / "SKILL.md").write_text("""---
+name: meeting-notes
+description: 把會議逐字稿整理成決議、待辦與摘要。
+license: MIT
+---
+
+# 會議紀錄整理
+
+當使用者要求整理會議紀錄，或貼上一段逐字稿
+並要求摘要時使用。先確認語言，再依下方格式
+輸出。Works with English transcripts too; keep
+names exactly as written.
+
+## 輸出欄位
+
+| 欄位 | 說明 | 必填 |
+| --- | --- | :-: |
+| 決議 | 會議中定案的事項，用 `- ` 開頭 | 是 |
+| 待辦 | 誰、做什麼、何時完成 | 是 |
+| 備註 | 其他需要留意的地方 | 否 |
+
+### 格式細節
+
+1. 標題用「YYYY-MM-DD 會議名稱」。
+2. 每個待辦都要有負責人；沒有的話寫「未指定」。
+   如果逐字稿提到期限，一併寫上。
+3. 詳細規則見 [範本說明](references/guide.md)，常見錯誤見 [注意事項](#注意事項)。
+
+## 步驟
+
+- [x] 讀取 [範本說明](references/guide.md)
+- [ ] 確認逐字稿語言
+- [ ] 產生摘要
+  - 先列決議
+  - 再列待辦
+
+```bash
+python3 scripts/summarize.py --input transcript.txt --lang zh-Hant --format markdown --output notes.md
+```
+
+輸出前再檢查一次人名與日期。
+
+> 注意：不要自行補上逐字稿沒有提到的決議，
+> 也不要改寫發言者的原話。
+
+---
+
+## 注意事項
+
+參考 **Google 開發者文件風格指南**：<https://developers.google.com/style>。
+""", encoding="utf-8")
+(folder / "references/guide.md").write_text("# 範本說明\n\n決議一行一則，待辦寫成「負責人：事項（期限）」。\n", encoding="utf-8")
+(folder / "scripts/summarize.py").write_text('import sys\n\ndef main():\n    print("summary")\n\nif __name__ == "__main__":\n    main()\n', encoding="utf-8")
+PYREADING
+        ;;
+
+    seed-list)
+        require_seeded
+        python3 -I - "$HOME_DIR" <<'PYLIST'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1]) / ".codex/skills"
+names = [f"library-{i:03}" for i in range(1, 121)]
+names += [f"customer-support-order-{region}-delivery-status-investigation"
+          for region in ("canada", "europe", "taiwan")]
+for name in names:
+    folder = root / name
+    if folder.resolve() != folder or folder.exists() or folder.is_symlink():
+        sys.exit("Use a fresh seed before seed-list.")
+for name in names:
+    folder = root / name
+    folder.mkdir(parents=True)
+    description = "整理資料與索引" if name.startswith("library-") else "協助客服核對跨境訂單，判斷配送進度與異常原因，根據承運商與當地配送規則準備回覆。"
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {description}\n---\nTest fixture.\n")
+PYLIST
+        ;;
+
     seed-updates)
         require_seeded
+        [[ $# == 0 || ( $# == 1 && ( "$1" == --paged || "$1" == --conflict || "$1" == --pack-sync ) ) ]] || usage
         store="$HOME_DIR/.tackroom/store"
         upstream="$FIXTURES_DIR/update-upstream"
         if [[ -e "$store" || -L "$store" || -e "$upstream" || -L "$upstream" ]]; then
@@ -541,11 +702,27 @@ for folder in sorted(upstream.glob("batch-*")):
 PY
             git -C "$store" add .
             git -C "$store" -c user.name=Tackroom -c user.email=fixture@example.test commit -qm "Installed versions"
-            echo 'Clarify the workflow.' >> "$upstream/batch-direct/SKILL.md"
-            echo 'Reference: https://example.com/guide' >> "$upstream/batch-caution/SKILL.md"
-            echo 'The parameter is called EXAMPLE_TOKEN.' >> "$upstream/batch-individual/SKILL.md"
-            echo 'Clarify the workflow.' >> "$upstream/batch-edited/SKILL.md"
-            echo 'Local workflow notes.' >> "$store/skills/batch-edited/SKILL.md"
+            if [[ "${1:-}" == --conflict || "${1:-}" == --pack-sync ]]; then
+                members=(alpha-skill extra-member)
+                if [[ "$1" == --pack-sync ]]; then
+                    members=(alpha-skill beta-skill shared-diff member-{01..30})
+                fi
+                for name in "${members[@]}"; do
+                    mkdir -p "$upstream/$name"
+                    printf '%s\n' '---' "name: $name" 'description: Pack member' '---' 'From the pack.' > "$upstream/$name/SKILL.md"
+                done
+            else
+                echo 'Clarify the workflow.' >> "$upstream/batch-direct/SKILL.md"
+                echo 'Reference: https://example.com/guide' >> "$upstream/batch-caution/SKILL.md"
+                echo 'The parameter is called EXAMPLE_TOKEN.' >> "$upstream/batch-individual/SKILL.md"
+                printf '%s\n' 'Credential examples' 'The placeholder is SAMPLE_PASSWORD.' 'Keep the sample empty.' > "$upstream/batch-individual/guide.md"
+                printf '%s\n' 'Reference: https://example.com/docs' 'See also https://example.org/notes' > "$upstream/batch-individual/links.md"
+                if [[ "${1:-}" == --paged ]]; then
+                    printf '%s\n' 'Example path: ~/Documents' 'Syntax: fetch()' 'Always use the draft.' 'See child_process documentation.' >> "$upstream/batch-individual/guide.md"
+                fi
+                echo 'Clarify the workflow.' >> "$upstream/batch-edited/SKILL.md"
+                echo 'Local workflow notes.' >> "$store/skills/batch-edited/SKILL.md"
+            fi
             git -C "$upstream" add .
             git -C "$upstream" -c user.name=Tackroom -c user.email=fixture@example.test commit -qm "Updated versions"
         )
@@ -558,6 +735,18 @@ PY
             shift
         fi
         env TACKROOM_HOME="$HOME_DIR" HOME="$HOME_DIR" CFFIXED_USER_HOME="$HOME_DIR" "$CLI_BIN" "$@"
+        ;;
+
+    profile-ui)
+        [[ $# -eq 0 || ( $# -eq 1 && "$1" == --motion ) ]] || usage
+        require_seeded
+        motion=0
+        if [[ "${1:-}" == --motion ]]; then motion=1; fi
+        profile_tmp="$(mktemp -d "$RESOLVED_VERIFY/profile.XXXXXXXX")"
+        trap 'rm -rf "$profile_tmp"' EXIT
+        mkdir -p "$profile_tmp/home" "$ARTIFACTS_DIR"
+        env TMPDIR="$profile_tmp/" TACKROOM_HOME="$profile_tmp/home" TACKROOM_PROFILE_UI=1 \
+            TACKROOM_PROFILE_MOTION="$motion" TACKROOM_PROFILE_CAPTURE="$ARTIFACTS_DIR" nice -n 10 swift test -j 3 --filter InteractionProfileTests
         ;;
 
     snapshot-scan)
@@ -618,6 +807,9 @@ PYLOCK
         prev_size=-1
         stable=0
         deadline=$(( SECONDS + 30 ))
+        if [[ " $* " == *" -snapshotWindow packSynced "* ]]; then
+            deadline=$(( SECONDS + 200 ))
+        fi
         while (( SECONDS < deadline )); do
             if [[ -f "$out_png" ]]; then
                 size="$(stat -f %z "$out_png" 2>/dev/null || echo 0)"

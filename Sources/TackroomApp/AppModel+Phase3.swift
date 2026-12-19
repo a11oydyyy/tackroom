@@ -78,22 +78,49 @@ extension AppModel {
     /// nothing in the way (a search, a filter, the welcome page).
     func open(skill name: String) {
         if welcomeShown { closeWelcome() }
-        if selection == .overview {
-            showSkill(name)
-        } else {
-            // Changing page clears the selection; ContentView picks this up after.
-            pendingOpen = name
-            selection = .overview
-        }
+        navigate(to: .overview, skill: name)
     }
 
-    func showSkill(_ name: String) {
+    func openAttention() {
+        if welcomeShown { closeWelcome() }
+        navigate(to: .overview, skill: nil)
+        listFilter = .attention
+    }
+
+    func navigate(to page: SidebarItem, skill: String?) {
         recordInteraction()
+        endSpotlight(immediately: true)
+        selection = page
         searchText = ""
         listFilter = .all
         manageFilter = .all
-        selectedSkills = []
-        selectedDoc = nil
-        selectedSkill = name
+        pickOnly(skill)
+        reveal = skill.map { SkillReveal(page: page, name: $0) }
     }
+
+    /// 只在使用者清除搜尋時找回原列，換頁及批次選取仍走各自的定位流程。
+    func clearSkillSearch(in page: SidebarItem) {
+        guard !searchText.isEmpty, (selection ?? .overview) == page else { return }
+        searchText = ""
+        guard !isMultiSelecting, selectedDoc == nil, selectedPackID == nil, let name = selectedSkill else { return }
+        reveal = SkillReveal(page: page, name: name)
+    }
+
+    /// 搜尋欄按 Return 時保留篩選，之後可直接用方向鍵瀏覽。
+    func focusResult(in page: SidebarItem, selected: String?, order: [String]) -> Bool {
+        guard (selection ?? .overview) == page, !paletteShown, paletteAvailable,
+              let name = selected.flatMap({ order.contains($0) ? $0 : nil }) ?? order.first else { return false }
+        recordInteraction()
+        endSpotlight(immediately: true)
+        if welcomeShown { closeWelcome() }
+        pickOnly(name)
+        reveal = SkillReveal(page: page, name: name)
+        return true
+    }
+}
+
+struct SkillReveal: Equatable {
+    let id = UUID()
+    let page: SidebarItem
+    let name: String
 }

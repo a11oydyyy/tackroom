@@ -38,17 +38,16 @@ extension AppModel {
             let limit = SkillNotes.limit(for: noteOriginal)
             if SkillNotes.clean(noteDraft, limit: limit) != SkillNotes.clean(noteOriginal ?? "", limit: limit) {
                 try book.set(noteDraft, for: name, expecting: .some(noteOriginal))
-                progress.saved()
             }
         } catch {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             guard pasteboard.setString(noteDraft, forType: .string) else {
                 // Not even the clipboard: keep the editor and its text.
-                errorMessage = L("備註沒有存好：\(error.localizedDescription)")
+                fail(L("備註沒有存好：\(error.localizedDescription)"))
                 return
             }
-            errorMessage = L("備註沒有存好：\(error.localizedDescription) 你寫的內容已複製到剪貼簿。")
+            fail(L("備註沒有存好：\(error.localizedDescription) 你寫的內容已拷貝到剪貼簿。"))
             cancelNote()
             return
         }

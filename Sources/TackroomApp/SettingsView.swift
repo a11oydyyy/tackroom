@@ -12,12 +12,17 @@ struct SettingsView: View {
             Section("一般") {
                 LanguagePicker()
                 AppearancePicker()
+                VersionSwitcherPicker()
                 Toggle(L("在選單列顯示 Tackroom 圖示"), isOn: $model.menuBarOn)
                     .controlHint(L("可將資料夾或 .zip 拖到圖示上安裝。"))
                 Toggle(L("依對話紀錄統計常用 skill"), isOn: $model.usageCounting)
                     .controlHint(L("僅統計近 30 天各 skill 的使用次數，不保存或傳送對話內容。"))
                 HStack {
-                    Text(model.dismissed.keys.isEmpty ? L("沒有已忽略的提醒") : L("已忽略的提醒：\(model.dismissed.keys.count) 個"))
+                    let count = model.dismissed.keys.count
+                    Swaps(on: count == 0) {
+                        if count == 0 { Text(L("沒有已忽略的提醒")) }
+                        else { Odometer.inline(L("已忽略的提醒：\(count) 個"), count) }
+                    }
                     Spacer()
                     Button("全部恢復") { model.restoreAllDismissed() }.disabled(model.dismissed.keys.isEmpty)
                 }
@@ -28,7 +33,8 @@ struct SettingsView: View {
                         Text("Tackroom \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                         Spacer()
                         Button(L("檢查更新…")) { updates.check() }
-                            .disabled(!updates.canCheck || model.isWriting)
+                            .disabled(!updates.canCheck)
+                            .waitsWhile(model.isWriting) { model.waitReason }
                     }
                     Toggle(L("每天自動檢查 Tackroom 更新"),
                            isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic))
@@ -40,7 +46,7 @@ struct SettingsView: View {
             Section {
                 if let shared = model.sharedTarget {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(shared.name, systemImage: "folder.badge.person.crop").font(.headline)
+                        Label(shared.name, systemImage: "folder.badge.person.crop").font(Typeface.heading)
                         Text(SharedSkills.folder).font(.caption.monospaced()).textSelection(.enabled)
                     }.padding(.vertical, 2)
                         .hint(L("在側邊欄的「共用目錄」納管 skill。關閉個別 agent 會保留共用入口。"))
@@ -66,7 +72,6 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520, height: 600)
-        .overlay(alignment: .bottom) { OperationIndicator() }
     }
 }
 
@@ -74,6 +79,8 @@ struct SettingsView: View {
 struct CLIInstallRow: View {
     @EnvironmentObject private var model: AppModel
     @State private var message: String?
+    /// The button turns to a checkmark once the link is made, then to 「重新安裝」.
+    @State private var phase = WorkPhase.idle
 
     private var bundled: String? { Bundle.main.path(forResource: "tackroom", ofType: nil) }
     private var linkPath: String { Paths.expand("~/.local/bin/tackroom") }
@@ -82,12 +89,14 @@ struct CLIInstallRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                if installed { Text(L("已安裝：~/.local/bin/tackroom")) }
+                if installed { Text(L("已安裝：~/.local/bin/tackroom")).transition(.opacity) }
                 Spacer()
-                Button(installed ? L("重新安裝") : L("安裝")) { install() }
-                    .disabled(bundled == nil)
+                Button { install() } label: {
+                    WorkSwap(phase: phase) { SwapText(installed ? L("重新安裝") : L("安裝")) }
+                }
+                .disabled(bundled == nil)
             }
-            if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+            if let message { Text(message).font(.caption).foregroundStyle(.secondary).transition(.opacity) }
             if bundled == nil {
                 Text("須從 build/Tackroom.app 開啟才能安裝。").font(.caption).foregroundStyle(.secondary)
             }
@@ -108,9 +117,15 @@ struct CLIInstallRow: View {
                 return
             }
             try fm.createSymbolicLink(atPath: linkPath, withDestinationPath: bundled)
-            model.progress.saved()
             let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
-            message = path.contains("/.local/bin") ? L("完成。") : L("已完成。若終端機找不到 tackroom，請將 ~/.local/bin 加入 PATH。")
+            phase = .done
+            withAnimation(Theme.ease) {
+                message = path.contains("/.local/bin") ? L("完成。") : L("已完成。若終端機找不到 tackroom，請將 ~/.local/bin 加入 PATH。")
+            }
+            Task {
+                try? await Task.sleep(for: WorkMotion.checkHold)
+                phase = .idle
+            }
         } catch {
             message = L("安裝失敗：\(error.localizedDescription)")
         }
@@ -198,7 +213,7 @@ struct AgentFolderRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 AgentLogo(adapter: adapter, size: 18)
-                Text(adapter.name).font(.headline)
+                Text(adapter.name).font(Typeface.heading)
                 Picker(L("顯示 agent"), selection: Binding(
                     get: { model.agentVisibility[adapter.id] },
                     set: { model.setVisibility($0, for: adapter.id) }
@@ -217,10 +232,13 @@ struct AgentFolderRow: View {
                 }
             }
             if let main {
-                Text((custom != nil ? L("自訂：") : L("主要資料夾：")) + Paths.abbreviate(Paths.expand(main)))
-                    .font(.caption.monospaced())
-                    .foregroundStyle(custom != nil ? Theme.brand : .secondary)
-                    .textSelection(.enabled)
+                // The path swapping in place confirms a change: no 「已儲存」 at the bottom.
+                Swaps(on: main + (custom ?? "")) {
+                    Text((custom != nil ? L("自訂：") : L("主要資料夾：")) + Paths.abbreviate(Paths.expand(main)))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(custom != nil ? Theme.brand : .secondary)
+                        .textSelection(.enabled)
+                }
             }
             DisclosureGroup(isExpanded: $showAll) {
                 ForEach(adapter.roots, id: \.self) { root in
@@ -241,7 +259,6 @@ struct AgentFolderRow: View {
     private func set(_ path: String?) {
         do {
             try AdapterConfig.setMainDir(adapter.id, to: path)
-            model.progress.saved()
             model.agentFoldersChanged()
         } catch {
             model.errorMessage = error.localizedDescription

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.8
+
+- New app icon and version switcher. Use ticket stubs or an adding machine to see the shared version and copies used by individual agents. The lamp identifies issues that need attention.
+- Create an independent version, compare copies and review a merge back into the shared skill. Manage project skills in place.
+- Search and select skill text, follow headings, copy code and open other files in the same skill.
+- Updated the skill library, installation and update review screens. Progress appears on the control you pressed. Dark mode and compact layouts are easier to read.
+- Fixed interrupted writes, stale previews, repeated update clicks, document saves and navigation from History and the menu bar.
+- Removed agent explanation requests and the MCP tools `list_explain_requests`, `get_explain_material` and `submit_explanation`. Other agent proposals remain available.
+
 ## 0.2.7
 
 - Clicking around the app is smoother. Choosing a skill redraws only what changed, and the longest pause when switching pages is about half as long.

@@ -23,6 +23,7 @@ struct PackImportReceipt: Codable {
     }
     let previous: Lockfile
     var changes: [Change] = []
+    var variantReset: VariantResetReceipt?
 
     static func folder(_ id: UUID) -> String { "imports/" + id.uuidString }
 }
@@ -154,13 +155,20 @@ extension Operations {
         let applied = Lockfile.parse(try store.git.run(["show", "\(entry.id):tackroom.lock"]))
         var restored = lock
         var allowed = Set<String>()
+        var linkedOriginals = Set<String>()
         for name in names {
             guard let current = lock.skills[name], current == applied.skills[name] else { throw FoundSkill.changed }
             allowed.insert(store.skillDir(name).path)
+            if let linked = current.linkedPath { linkedOriginals.insert(linked) }
             for agent in current.variants?.keys.sorted() ?? [] { allowed.insert(store.variantDir(name, harness: agent).path) }
             restored.skills[name] = receipt.previous.skills[name]
         }
         var builder = PackImportBuilder(ops: self, id: id, receipt: receipt)
+        if let reset = receipt.variantReset {
+            guard names.count == 1, let name = names.first, receipt.changes.isEmpty,
+                  let current = lock.skills[name], let prior = restored.skills[name] else { throw FoundSkill.changed }
+            try restoreVariantReset(reset, name: name, current: current, prior: prior, lock: lock, builder: &builder)
+        }
         for (index, change) in receipt.changes.enumerated().reversed() {
             let path = change.path
             if let after = change.after {
@@ -171,7 +179,7 @@ extension Operations {
                 if change.before == nil { builder.writes.append(.trashPath(path: path, fingerprint: after)) }
             } else {
                 guard let root = writable.compactMap(writeDir).first(where: { relativeEntry(path, root: $0) != nil }),
-                      change.link.map(allowed.contains) ?? true else { throw FoundSkill.changed }
+                      change.link.map({ allowed.contains($0) || linkedOriginals.contains($0) }) ?? true else { throw FoundSkill.changed }
                 try builder.protect(path, root: root)
                 guard (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == change.link,
                       change.link != nil || !FileManager.default.fileExists(atPath: path) else { throw FoundSkill.changed }
@@ -195,7 +203,7 @@ extension Operations {
                 builder.preview.append(.init(kind: .remove, text: L("移除：\(short(path))")))
             }
         }
-        let title = L("恢復：\(entry.title)")
+        let title = L("復原：\(entry.title)")
         var plan = Plan(title: title, op: .undo(of: entry.id), actor: actor,
             preview: builder.preview + names.map { .init(kind: .change, text: $0) },
             steps: builder.checks + builder.writes + [.patchLock(base: lock, new: restored), .commit(title)], blocker: nil)
@@ -266,7 +274,7 @@ struct PackImportBuilder {
         // Keep the original parent components. Resolving them here would
         // miss a parent shortcut moved between preview and confirmation.
         guard let folder = chain.last, !ops.isSymlink(folder), try Scanner.removalFingerprint(at: folder) == expected else {
-            throw TackroomError.conflict(L("原捷徑的目標已移動或變更，無法恢復：\(ops.short(destination))"))
+            throw TackroomError.conflict(L("原捷徑的目標已移動或變更，無法復原：\(ops.short(destination))"))
         }
         checks.append(.verifyUpdateSource(path: folder, fingerprint: expected))
     }
@@ -337,9 +345,9 @@ struct PackImportBuilder {
             let path = ops.store.variantDir(name, harness: agent).path
             try protect(path)
             let copy = try checkedCopy(path, name: name)
-            if keepEdits || copy.fingerprint == reviewed {
+            if entry.independentBases?[agent] != nil || keepEdits || copy.fingerprint == reviewed {
                 checks.append(.verifyUpdateSource(path: path, fingerprint: copy.fingerprint))
-                preview.append(.init(kind: .keep, text: L("保留既有適配版：\(ops.short(path))")))
+                preview.append(.init(kind: .keep, text: entry.independentBases?[agent] != nil ? L("保留 \(agent) 的獨立版") : L("保留既有適配版：\(ops.short(path))")))
             } else {
                 try record(path, before: copy.fingerprint, after: reviewed)
                 writes.append(.publishUpdate(from: skill.path, to: path, previous: copy.fingerprint, reviewed: reviewed))
@@ -416,7 +424,7 @@ struct PackImportBuilder {
                 try record(path, before: nil, link: target)
                 writes.append(.link(at: path, to: target))
                 entry.harnesses.append(agent.id)
-                preview.append(.init(kind: .add, text: L("\(agent.name)：新增捷徑 \(ops.short(path))")))
+                preview.append(.init(kind: .add, text: L("\(agent.name)：新增捷徑 \(ops.short(path))"), installDetail: .shortcut(agent.name)))
             }
         }
         return entry
