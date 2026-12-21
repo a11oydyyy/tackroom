@@ -4,20 +4,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Tackroom</title>
         <item>
-            <title>0.2.8</title>
-            <pubDate>Sat, 19 Dec 2026 08:15:13 -0800</pubDate>
-            <sparkle:version>0.2.8</sparkle:version>
-            <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
+            <title>0.2.9</title>
+            <pubDate>Sun, 20 Dec 2026 22:43:16 -0800</pubDate>
+            <sparkle:version>0.2.9</sparkle:version>
+            <sparkle:shortVersionString>0.2.9</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-            <description><![CDATA[<p><strong>Tackroom 0.2.8</strong></p>
-<p>新版圖示與詳情頁。用票根或加算機切換共用版與各 agent 的版本，直接搜尋正文、拷貝段落。改善了更新審閱、深色模式與文件儲存，也修正連按更新和切換頁面時的問題。</p>
-<p>Switch between shared and agent-specific versions with ticket stubs or an adding machine. Search skill text, copy a section and review updates in a new layout. This release also includes a new app icon, clearer dark mode and fixes for document saves, repeated clicks and navigation.</p>
-<p>The previous agent explanation requests and their three MCP tools have been removed. Skill proposals and update checks remain available.</p>
+            <description><![CDATA[<p><strong>Tackroom 0.2.9</strong></p>
+<p>刪除技能包時，一次確認就能移除整包，也能一次復原。刪除前會列出受影響的專案，以及仍會保留副本的 agent。專案自行安裝的技能不受影響。</p>
+<p>結果旁的復原按鈕會寫明要復原的操作。結果顯示時可按 ⌘Z，編輯文字時則優先復原文字。</p>
+<p>Delete a managed skill pack in one step and restore it as a group. See which projects will lose access and which agents will keep a copy. Skills installed separately in a project stay in place.</p>
+<p>The Undo button names the action it will reverse. Press ⌘Z while the result is visible. Text editing takes priority.</p>
 ]]></description>
-            <enclosure url="https://github.com/a11oydyyy/tackroom/releases/download/v0.2.8/Tackroom-0.2.8-macOS.zip" length="23693637" type="application/octet-stream" sparkle:edSignature="yla4SHJDbJkurfJkAuJvuCUI4iyvHmhB0im4MNmgR3wAFChNnZaqxfCwZrhs8VPDcPRsKnJKfORdoQkbCkg3Bw=="></enclosure>
+            <enclosure url="https://github.com/a11oydyyy/tackroom/releases/download/v0.2.9/Tackroom-0.2.9-macOS.zip" length="24070951" type="application/octet-stream" sparkle:edSignature="DEFBXYP1jDvjCekVkW8FnkYaDd9BUX/rkM4uH3BV35eud+GTl8i4ge+zHdThNvo9Wl8F5B0DSxUZFXsSrmwyBQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ea0b0u7KbCBEcrkvtE/MxyMSmmj1+bEZdXWMEd6W0L+Mswrp3NZIe/WbQahD7uh/gb37nTz5r1Zq0KuPmtC7BA==
-length: 1815
+edSignature: /Cu/EEsE65oR79QTU9lWOaXUZI8nLph7XIwK3pYYb47eyXwmrIpt3/tYLZhIgaNbO/ovUq7ak709Qh9Eb2erDQ==
+length: 1801
 -->
