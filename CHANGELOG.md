@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9
+
+- Delete a managed skill pack in one review and restore its members together.
+- Review the projects that use a global skill before deleting it. Undo restores its project shortcuts, Git exclusions and copies. Skills installed separately in a project stay in place.
+- See which agents keep a read-only copy, and reveal that copy in Finder.
+- Follow deletion in the list and use the named undo action or ⌘Z while the result is visible. Text editing keeps priority.
+
 ## 0.2.8
 
 - New app icon and version switcher. Use ticket stubs or an adding machine to see the shared version and copies used by individual agents. The lamp identifies issues that need attention.

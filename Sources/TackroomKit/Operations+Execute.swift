@@ -180,7 +180,13 @@ extension Operations {
             }
             switch step {
             case .projectScope(let change):
-                let preparingSource = start.plan.steps[start.done..<index].contains { $0.writtenPaths.contains(change.source) }
+                let preparingSource = start.plan.steps[start.done..<index].contains { earlier in
+                    switch earlier {
+                    case .restoreFromGit(_, let path), .createFromGit(_, let path):
+                        return store.root.appendingPathComponent(path).path == change.source
+                    default: return earlier.writtenPaths.contains(change.source)
+                    }
+                }
                 try verifyProjectScope(change, replay: resuming && index == start.done, preparingSource: preparingSource)
             case .applyMCP(let change):
                 try mcp.check(change, replay: resuming && index == start.done)

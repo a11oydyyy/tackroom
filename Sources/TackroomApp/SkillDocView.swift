@@ -595,17 +595,20 @@ struct FlowRow: Layout {
     private func arrange(width: CGFloat, subviews: Subviews, cache: inout Cache, origin: CGPoint?) -> CGSize {
         var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, available = width
         let measured = sizes(subviews, within: width, cache: &cache)
+        var parted = false
         for (i, size) in measured.enumerated() {
             if subviews[i][FlowSeparator.self],
                i + 1 == measured.count || !FlowSeparator.fits(x: x, width: size.width, spacing: spacing,
                                                              next: measured[i + 1].width, available: available) {
                 if let origin { subviews[i].place(at: origin, proposal: .zero) }
+                // Without its dot the next item starts a row, even if it alone would still fit.
+                parted = x > 0
                 continue
             }
             let pinned = trailingControl && i == 0
             if pinned {
                 available = max(0, width - size.width - 8)
-            } else if row > 0, x + size.width > available {
+            } else if row > 0, parted || x + size.width > available {
                 x = 0
                 y += row + spacing
                 row = 0
@@ -615,6 +618,7 @@ struct FlowRow: Layout {
                 let point = CGPoint(x: origin.x + (pinned ? width - size.width : x), y: origin.y + y)
                 subviews[i].place(at: point, proposal: ProposedViewSize(size))
             }
+            parted = false
             if !pinned { x += size.width + spacing }
             row = max(row, size.height)
         }

@@ -28,6 +28,7 @@ import TackroomKit
             at += wait
             DispatchQueue.main.asyncAfter(deadline: .now() + at) { work() }
         }
+        var restoringDeletion = false
         for step in list.split(separator: ",") {
             switch step {
             case "walk":
@@ -84,7 +85,23 @@ import TackroomKit
                     let page = model.selection ?? .overview
                     if let name = model.shownSkill(in: page) { model.proposeDelete([name], in: page) }
                 }
-                later(1.6) { if let plan = model.proposal { model.confirmProposal(plan) } }
+                later(1.6) {
+                    if #available(macOS 14, *) { FrameMeter.shared.mark("delete") }
+                    if let plan = model.proposal { model.confirmProposal(plan) }
+                }
+                at += 2.6
+            case "undoDelete":
+                later(0.3) {
+                    guard Paths.isIsolatedStandInHome(model.home), model.toastUndoName == L("復原刪除") else { return }
+                    restoringDeletion = true
+                    model.performUndo()
+                }
+                later(1.2) {
+                    guard restoringDeletion, Paths.isIsolatedStandInHome(model.home), let plan = model.proposal, plan.blocker == nil,
+                          model.toastUndoName == nil else { return }
+                    if case .undo = plan.op { model.confirmProposal(plan) }
+                    else if model.undoBatchReview?.confirmation == plan { model.confirmProposal(plan) }
+                }
                 at += 2.6
             case "agentjump":
                 // What clicking the shown skill's Codex icon in its row does.

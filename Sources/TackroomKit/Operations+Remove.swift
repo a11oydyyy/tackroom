@@ -5,10 +5,14 @@ extension Operations {
     // MARK: Remove
 
     public func planRemove(_ name: String, base: Lockfile? = nil) -> Plan {
-        let original = base ?? store.readLock()
+        planRemove(name, original: base ?? store.readLock(), includingProjects: false)
+    }
+
+    // 只有刪除預覽可連同專案入口移除。自動清理、請求及一般移除保留原本的限制。
+    func planRemove(_ name: String, original: Lockfile, includingProjects: Bool) -> Plan {
         var lock = original
         let title = L("移除 \(name)")
-        if lock.skills[name]?.projectDeployments?.isEmpty == false {
+        if !includingProjects, lock.skills[name]?.projectDeployments?.isEmpty == false {
             return Plan(title: title, op: .remove(name: name), actor: actor, preview: [], steps: [],
                         blocker: L("請先關閉此 skill 的專案入口。"))
         }
@@ -19,6 +23,15 @@ extension Operations {
         let target = store.location(of: name, entry: entry)
         var steps: [Step] = []
         var preview: [PreviewLine] = []
+        if let deployments = entry.projectDeployments, !deployments.isEmpty {
+            var detached = entry
+            detached.projectDeployments = nil
+            do {
+                steps = try projectChanges(name: name, from: entry, to: detached, preview: &preview, deleting: true)
+            } catch {
+                return Plan(title: title, op: .remove(name: name), actor: actor, preview: [], steps: [], blocker: error.localizedDescription)
+            }
+        }
         for adapter in writable {
             let deployed = store.location(of: name, entry: entry, harness: adapter.id)
             for link in entryPaths(adapter, name: name, entry: entry) where store.isManagedLink(link, name: name, source: deployed) {

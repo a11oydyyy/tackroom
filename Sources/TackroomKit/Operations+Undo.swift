@@ -120,7 +120,7 @@ extension Operations {
             plan = Plan(title: title, op: .undo(of: entry.id), actor: actor,
                         preview: preview, steps: [.editProposalTag(change), .commit(title)], blocker: nil)
         case .remove(let name):
-            plan = planRestoreRemoved(name, removedIn: entry.id)
+            plan = planRestoreRemoved(name, removedIn: entry.id, base: lock)
         case .adopt(let name, let originals, let links):
             plan = planUnadopt(name, originals: originals, links: links, commit: entry.id)
         case .projectAdd(let name, _):
@@ -391,8 +391,7 @@ extension Operations {
         return history.split(whereSeparator: \.isNewline).allSatisfy { sameLegacyInstall(receipt(at: String($0))) }
     }
 
-    func planRestoreRemoved(_ name: String, removedIn commit: String) -> Plan {
-        let original = store.readLock()
+    func planRestoreRemoved(_ name: String, removedIn commit: String, base original: Lockfile) -> Plan {
         var lock = original
         let title = L("恢復 \(name)")
         let old = (try? store.git.run(["show", "\(commit)^:tackroom.lock"])).map(Lockfile.parse)
@@ -410,6 +409,7 @@ extension Operations {
             return Plan(title: title, op: .remove(name: name), actor: actor, preview: [], steps: [], blocker: error.localizedDescription)
         }
         if entry.linkedPath == nil {
+            steps.append(.verifyEntry(path: store.skillDir(name).path, link: nil))
             steps.append(.restoreFromGit(commit: commit + "^", path: "skills/\(name)"))
             preview.append(PreviewLine(kind: .add, text: L("從紀錄取回 \(name) 的檔案")))
         }
@@ -425,6 +425,16 @@ extension Operations {
                 if wrapped { steps.append(flatFolderStep(name: name, entry: entry)) }
                 steps.append(.link(at: link, to: wrapped ? store.flatFolder(name) : deployed))
                 preview.append(PreviewLine(kind: .add, text: L("\(adapter.name)：新增捷徑 \(short(link))")))
+            }
+        }
+        if entry.projectDeployments?.isEmpty == false {
+            var detached = entry
+            detached.projectDeployments = nil
+            do {
+                steps += try projectChanges(name: name, from: detached, to: entry, preview: &preview,
+                                            restoring: true, restoredFlat: flat)
+            } catch {
+                return Plan(title: title, op: .remove(name: name), actor: actor, preview: [], steps: [], blocker: error.localizedDescription)
             }
         }
         lock.skills[name] = entry

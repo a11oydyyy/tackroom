@@ -155,6 +155,7 @@ struct SkillListColumn: View {
     let attention: Int
     @FocusState private var resultsFocused: Bool
     @State private var showOwned = false
+    @State private var foldingPack: String?
     @State private var expandedPacks: Set<String> = []
     @State private var collapsedMatches: Set<String> = []
     @State private var newPackMembers: [SkillGroup] = []
@@ -164,6 +165,7 @@ struct SkillListColumn: View {
     private var showingOwned: Bool { showOwned || !query.text.isEmpty }
 
     private func isExpanded(_ pack: PackRow) -> Bool {
+        if foldingPack == pack.id { return false }
         if !query.text.isEmpty { return !collapsedMatches.contains(pack.id) }
         return expandedPacks.contains(pack.id) || pack.members.contains { model.spotlight.contains($0.name) }
     }
@@ -183,6 +185,21 @@ struct SkillListColumn: View {
                    targets: selection.skills.count > 1 ? order.filter(selection.skills.contains) : [])
         }
         .environment(\.skillDifferences, differences)
+        .whenChanged(of: entries.map(\.id), initial: true) {
+            guard model.selection == item else { return }
+            model.deleteMotion.page = item
+            model.deleteMotion.order = entries.compactMap { entry in
+                switch entry {
+                case .row(let group): Picks.Now(skill: group.name)
+                case .pack(let pack): Picks.Now(pack: pack.id)
+                case .header: nil
+                }
+            }
+        }
+        .onReceive(model.deleteMotion.$folding) { id in
+            guard foldingPack != id else { return }
+            withAnimation(Motion.packToggle(opening: false)) { foldingPack = id }
+        }
     }
 
     private func column(shown: [SkillGroup], owned: [SkillGroup], entries: [ListItem], extras: [ListItem],
@@ -549,7 +566,7 @@ struct SkillListColumn: View {
 
     private func packTransition(_ part: PackPart?) -> AnyTransition {
         if case .member(let i, let n) = part { return Motion.packMember(index: i, count: n) }
-        return .asymmetric(insertion: Motion.rise(), removal: Motion.leave)
+        return Motion.fold
     }
 
     private func togglePack(_ pack: PackRow) {
@@ -831,6 +848,7 @@ struct SkillRowView: View {
         SkillRowText(group: group, item: item, agentPage: agentPage, hovering: hovering, select: select)
             .equatable()
             .standsStill()
+            .modifier(DeleteFade(motion: model.deleteMotion, skill: group.name))
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .frame(minHeight: 72)
@@ -1168,6 +1186,14 @@ private struct RowAgentIcons: View {
                     AgentLogo(adapter: a, size: Self.icon, hinted: false)
                         .saturation(dim ? 0 : 1)
                         .opacity(dim ? 0.35 : 1)
+                        .modifier(DeleteFade(motion: model.deleteMotion, skill: skill, agent: id, index: index))
+                        .overlay(alignment: .bottomTrailing) {
+                            if model.remainingReaders[skill]?.contains(id) == true {
+                                Image(systemName: "lock.fill").font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(Theme.amber).padding(1).background(Theme.win, in: Circle())
+                                    .offset(x: 2, y: 2).transition(.opacity)
+                            }
+                        }
                         .scaleEffect(shown == id && !Theme.reduceMotion ? 1.12 : 1)
                         // Each icon follows a moment after its neighbour nearer the edge,
                         // so the stack fans out instead of jumping apart at once.

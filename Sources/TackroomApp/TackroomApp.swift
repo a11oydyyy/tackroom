@@ -54,6 +54,8 @@ struct TackroomApp: App {
             CommandGroup(after: .appInfo) {
                 if updates.available { UpdateCommand(model: model, updates: updates) }
             }
+            // ⌘Z also undoes the change just made, named as on screen (「復原加入」).
+            CommandGroup(replacing: .undoRedo) { UndoCommands(model: model, feedback: model.feedback) }
             CommandGroup(before: .sidebar) {
                 AppearanceMenu()
                 Divider()
@@ -110,6 +112,18 @@ private struct UpdateCommand: View {
     var body: some View {
         Button(L("檢查更新…")) { updates.check() }
             .disabled(!updates.canCheck || model.isWriting)
+    }
+}
+
+private struct UndoCommands: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var feedback: AppModel.ChangeFeedback
+
+    var body: some View {
+        Button(model.toastUndoLabel ?? L("復原")) { model.performUndo() }
+            .keyboardShortcut("z")
+        Button(L("重做")) { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
     }
 }
 
@@ -435,8 +449,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let reason = defaults.string(forKey: "mockReason"), let place = defaults.string(forKey: "mockReasonAt") {
             model.progress.problem(reason, at: place, for: .seconds(600))
         }
-        // `-mockResult <words> -mockResultOn skill:<name>|update:<name>|page:<page>`: a
-        // change's result on the thing it changed, with its 復原, held on screen.
+        // `-mockResult <words> -mockResultOn skill:<name>|update:<name>|page:<page>
+        // [-mockUndoName <words>]`: a change's result on the thing it changed, with its
+        // undo (named, e.g. 「復原加入」), held on screen.
         if let words = defaults.string(forKey: "mockResult"), let on = defaults.string(forKey: "mockResultOn") {
             let parts = on.split(separator: ":", maxSplits: 1).map(String.init)
             let pages: [String: ResultPage] = ["skills": .skills, "updates": .updates, "proposals": .proposals,
@@ -459,7 +474,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.updates.remove(at: index)
             }
             try? await Task.sleep(for: .milliseconds(300))
-            model.showToast(words, undo: {}, on: subject, saying: words, retained: retained)
+            model.showToast(words, undo: {}, on: subject, saying: words, retained: retained,
+                            undoName: defaults.string(forKey: "mockUndoName"))
             model.toastDismissal?.cancel()
         }
         if let reason = defaults.string(forKey: "mockFailure") {
@@ -571,6 +587,6 @@ enum KeyboardHelp {
          L("⇧⌘T　自動分類"), L("⌘F　搜尋"), L("↑ ↓　在清單中移動"), L("空白鍵　快速查看 SKILL.md"),
          L("⌘ 點按 / ⇧ 點按　選取多個 skill"), L("Esc　取消多選或清除搜尋"),
          L("Return　確認預覽（同意變更）"), L("⌘N　安裝 skill"), L("⇧⌘N　建立新 skill"), L("⌘R　重新掃描"), L("⇧⌘U　檢查 Skill 更新"),
-         L("⌘S　儲存正在編輯的文件")]
+         L("⌘S　儲存正在編輯的文件"), L("⌘Z　復原剛才的變更（畫面上出現復原時）")]
     }
 }

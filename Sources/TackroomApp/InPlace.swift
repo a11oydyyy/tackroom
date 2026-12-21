@@ -22,7 +22,7 @@ struct SwapText: View {
 struct Swaps<Value: Hashable, Content: View>: View {
     let value: Value
     @ViewBuilder let content: Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tackroomReduceMotion) private var reduceMotion
 
     init(on value: Value, @ViewBuilder content: () -> Content) {
         self.value = value
@@ -46,7 +46,7 @@ extension View {
 }
 
 private struct PopsInPlace: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tackroomReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
         content.transition(.workSwap(reduceMotion: reduceMotion))
     }
@@ -116,7 +116,7 @@ private struct SaysWhy: ViewModifier {
     let message: String?
     let nudge: Int
     @State private var shake: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tackroomReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content

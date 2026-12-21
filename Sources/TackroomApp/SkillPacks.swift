@@ -375,6 +375,12 @@ struct PackHeader: View {
             }
         }
         Button(row.editLabel) { editing = true }
+        if let pack = row.managed, row.plugin == nil, !page.isProject {
+            Divider()
+            Button(role: .destructive) { model.proposeDelete(pack.members, in: page, pack: pack) } label: {
+                Label(L("刪除整包…"), systemImage: "trash")
+            }
+        }
     }
 }
 
@@ -473,6 +479,12 @@ struct PackDetail: View {
                 Button { editing = true } label: { Image(systemName: "pencil").frame(width: 28, height: 28) }
                     .buttonStyle(.plain).controlHint(row.editLabel).accessibilityLabel(row.editLabel)
                     .waitsWhile(model.isWriting) { model.waitReason }
+            }
+            if let pack = row.managed, row.plugin == nil, !page.isProject {
+                PaneToolbarButton(systemImage: "trash", help: L("刪除整包…")) {
+                    model.proposeDelete(pack.members, in: page, pack: pack)
+                }
+                .waitsWhile(model.isWriting) { model.waitReason }
             }
         }
     }

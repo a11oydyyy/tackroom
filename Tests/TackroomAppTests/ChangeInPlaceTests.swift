@@ -24,6 +24,19 @@ import TackroomKit
         #expect(FlowSeparator.fits(x: 80, width: 4, spacing: 6, next: 30, available: 120))
     }
 
+    @Test func anItemWhoseDotDoesNotFitStartsTheNextRow() {
+        func height(_ width: CGFloat) -> CGFloat {
+            NSHostingView(rootView: FlowRow(spacing: 6) {
+                Color.clear.frame(width: 80, height: 20)
+                Color.clear.frame(width: 4, height: 20).layoutValue(key: FlowSeparator.self, value: true)
+                Color.clear.frame(width: 30, height: 20)
+            }.frame(width: width)).fittingSize.height
+        }
+        #expect(height(126) == 20) // 80 + 6 + 4 + 6 + 30
+        #expect(height(120) == 46) // the item fits, its dot does not
+        #expect(height(100) == 46)
+    }
+
     @Test func darkAgentNamesAndWhiteSyncTextStayReadable() throws {
         let appearance = try #require(NSAppearance(named: .darkAqua))
         func luminance(_ color: NSColor) -> CGFloat {
@@ -356,6 +369,41 @@ import TackroomKit
             model.isScanning = false
             await model.refresh()
             #expect(model.selectedSkill == (navigated ? nil : "beta"))
+        }
+    }
+
+    @Test func deletionUsesTheDisplayedOrderAndDoesNotExpandACollapsedPack() async throws {
+        let box = try AppTestSandbox()
+        defer { box.remove() }
+        try await Paths.$scopedHome.withValue(box.root) {
+            for name in ["alpha", "beta", "charlie"] {
+                let dir = box.url(".claude/skills/" + name)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try "---\nname: \(name)\ndescription: Test\n---\nText"
+                    .write(to: dir.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+            }
+            let model = model(in: box)
+            defer {
+                model.toastDismissal?.cancel()
+                model.changeTask?.cancel()
+                model.watcher = nil
+                model.usageTimer?.cancel()
+            }
+            model.globalResults = Inventory.scan(adapters: model.adapters)
+            model.feedback.host(.page(.skills))
+            model.deleteMotion.page = .overview
+            model.deleteMotion.order = [Picks.Now(pack: "closed"), Picks.Now(skill: "alpha"), Picks.Now(skill: "charlie")]
+            model.pickOnly("alpha")
+            await model.proposeDelete(["alpha"], in: .overview)?.value
+            let plan = try #require(model.proposal)
+            model.confirmProposal(plan)
+            let deadline = ContinuousClock.now + .seconds(15)
+            while model.toastUndoLabel == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(model.toastUndoLabel == "復原刪除…")
+            #expect(model.selectedSkill == "charlie")
+            #expect(model.deleteMotion.rows.isEmpty)
         }
     }
 

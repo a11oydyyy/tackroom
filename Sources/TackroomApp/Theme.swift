@@ -65,7 +65,8 @@ enum Theme {
     // visible overshoot. Icons play once when touched (see MotionIcons.swift).
     // Nothing sweeps, flashes or loops. With 「減少動態效果」 on, movement
     // and scale give way to short cross-fades (see `Motion`).
-    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static let verifyReducedMotion = Paths.standInHome() != nil && UserDefaults.standard.bool(forKey: "verifyReducedMotion")
+    static var reduceMotion: Bool { verifyReducedMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Selection and things that glide to a new place.
     static var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .tackroomSpring(duration: 0.34, bounce: 0.08) }
     /// 連按方向鍵時，前一次選取不應等到下一列出現才停下。

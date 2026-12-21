@@ -176,7 +176,7 @@ struct UpdatesView: View {
                 Spacer()
                 Swaps(on: result?.id) {
                     if result != nil {
-                        ResultUndo().font(.system(size: 11.5, weight: .semibold))
+                        ResultUndo(compact: true)
                     } else {
                         Text(When.text(commitDate(u))).font(.system(size: 11)).foregroundStyle(Theme.ink3)
                     }

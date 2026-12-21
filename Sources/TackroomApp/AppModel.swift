@@ -321,7 +321,10 @@ final class AppModel: ObservableObject {
     }
     /// The next scan's list changes animate (set after a confirmed change).
     var animateNextScan = false
-    var selectionAfterDelete: (interaction: UInt64, original: Picks.Now, next: String?)?
+    var completedDeletion: UUID?
+    var selectionAfterDelete: DeleteHandoff?
+    let deleteMotion = DeleteMotion()
+    var remainingReaders: [String: Set<String>] = [:]
     /// Install sheet, optionally opened with something dropped on the window.
     @Changing var installSource: URL?
     @Changing var showingInstall = false {
@@ -770,7 +773,7 @@ final class AppModel: ObservableObject {
         selectionAfterDelete = nil
         // 卡片或結果仍在時，膠囊不會顯示自動掃描。慢掃描也不必逐步通知所有按鈕。
         let automatic = hasScanned && !forceUsage
-        let covered = automatic && (parting != nil || toast != nil)
+        let covered = automatic && (parting != nil || toast != nil || deletion != nil)
         let scan = covered ? nil : progress.begin(L("正在掃描技能與專案…"),
                                                   priority: automatic ? .background : .foreground, at: WorkPlace.scan)
         refreshAssistants()
@@ -863,10 +866,24 @@ final class AppModel: ObservableObject {
         let queue = proposalQueue
         let proposalOps = Operations(store: operations.store, adapters: adapters, home: home)
         self.proposals = await detachedInHome { (try? queue.refreshed(operations: proposalOps)) ?? queue.all() }.value
+        if let deletion {
+            let existing = Set(global.flatMap(\.placements).filter { !$0.isHarnessOwned }.map(\.copy.name))
+            let projectCopies = perProject.values.flatMap { $0.results.flatMap(\.placements) }.filter { $0.scope == .project }
+            await stageDeletion(deletion, surviving: existing.union(projectCopies.map(\.copy.name)).union(lock.skills.keys))
+            for section in deletion.review.sections where !section.keeping.isEmpty {
+                remainingReaders[section.name] = Set(section.keeping.map(\.id))
+            }
+        }
+        if !remainingReaders.isEmpty {
+            let current = Dictionary(grouping: global.flatMap(\.placements).filter { $0.state.isActive }, by: \.copy.name)
+            remainingReaders = remainingReaders.filter { name, readers in
+                lock.skills[name] == nil && Set((current[name] ?? []).map(\.harnessID)) == readers
+            }
+        }
         // Rows a confirmed change removed leave the list gently instead of vanishing.
         let animated = (animateNextScan || deletion != nil) && !Theme.reduceMotion
         animateNextScan = false
-        withAnimation(animated ? Theme.ease : nil) {
+        withAnimation(animated ? (deletion == nil ? Theme.ease : .easeInOut(duration: 0.21)) : nil) {
             // 保管區、收據和清單取自同次掃描，等非同步讀取都結束再一起更新。
             self.storedCopies = storedCopies
             self.projectReceipts = receipts
@@ -899,10 +916,17 @@ final class AppModel: ObservableObject {
             self.hasScanned = true
             scanEventID = eventID
             self.lastScan = Date()
-            if let deletion, interactionStamp == deletion.interaction, picks.now == deletion.original {
-                pickOnly(deletion.next)
+            if let deletion, interactionStamp == deletion.interaction, picks.now == deletion.original,
+               selection == deletion.page {
+                let selected = deletion.original.skill
+                let pickedMember = selected.map { deletion.review.names.contains($0) } ?? false
+                let transfer = selected == nil && deletion.original.doc == nil && deletion.original.pack == deletion.review.pack?.id
+                if isMultiSelecting || transfer || (pickedMember && !visibleGroups(in: deletion.page).contains { $0.name == selected }) {
+                    picks.now = deletion.next
+                }
             }
         }
+        if let deletion { finishDeletion(deletion) }
         if let temporaryProject, installSpotlightProject?.id != temporaryProject.id {
             self.projectScans[temporaryProject.id] = nil
         }
@@ -946,14 +970,18 @@ final class AppModel: ObservableObject {
         if let list = demoDelete {
             demoDelete = nil
             let names = list.split(separator: ",").map(String.init)
-            let ops = operations, groups = deletableGroups(names, in: .overview), wait = demoConfirmAfter
+            let pack = list.hasPrefix("pack:") ? packs[String(list.dropFirst(5))] : nil
+            let ops = operations, groups = deletableGroups(pack?.members ?? names, in: .overview), wait = demoConfirmAfter
             Task { @MainActor in
-                let review = await tracked(L("正在準備刪除預覽…")) { ops.prepareDelete(groups) }.value
+                let review = await tracked(L("正在準備刪除預覽…")) { ops.prepareDelete(groups, pack: pack) }.value
                 proposal = review.confirmation
                 deleteReview = review
                 guard wait > 0 else { return }
                 try? await Task.sleep(for: .seconds(wait))
-                self.runDelete(review)
+                guard review.confirmation.blocker == nil, self.proposal == review.confirmation else { return }
+                progress.pressing(WorkPlace.preview("pill:" + (review.confirmation.confirmTitle ?? L("確認")))) {
+                    self.confirmProposal(review.confirmation)
+                }
             }
         }
         if let path = demoInstall {
@@ -1345,11 +1373,12 @@ final class AppModel: ObservableObject {
                     showToast(plan.title, plain: true, on: subject, saying: words, retained: retained)
                 case .adopt, .update, .projectUpdate, .editDoc:
                     showChangeWithUndo(plan.title, activityTitle: plan.title, on: subject, saying: words,
-                                       operation: plan.op, retained: retained)
+                                       operation: plan.op, retained: retained, undoName: undoName(of: plan, approving: request != nil))
                 case .versionChange:
-                    showToast(plan.title, matching: plan.op, on: subject, saying: words)
+                    showToast(plan.title, matching: plan.op, on: subject, saying: words,
+                              undoName: undoName(of: plan, approving: request != nil))
                 default:
-                    showToast(plan.title, on: subject, saying: words)
+                    showToast(plan.title, on: subject, saying: words, undoName: undoName(of: plan, approving: request != nil))
                 }
                 done?(nil)
                 if case .toggle(let name, let harness, let on) = plan.op, hasScanned, request == nil {
@@ -1463,6 +1492,8 @@ final class AppModel: ObservableObject {
     var toastPlain = false
     var toastOperation: JournalOp?
     var toastUndo: (() -> Void)?
+    /// What the undo brings back, named as Apple asks (「復原加入」); nil says 「復原」.
+    var toastUndoName: String?
     /// The undo opens a preview first (「復原…」).
     var toastUndoReviews = false
     var toastDismissal: Task<Void, Never>?

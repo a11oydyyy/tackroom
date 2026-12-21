@@ -78,7 +78,7 @@ extension AppModel {
             showToast(L("已為 \(receipt.assignments.count) 個 skill 加上標籤"), plain: true,
                       undo: receipt.assignments.isEmpty ? nil : { [weak self] in
                           _ = self?.tagEdit { try $0.undo(receipt) }
-                      }, on: .page(.skills))
+                      }, on: .page(.skills), undoName: L("復原自動分類"))
         } catch {
             fail(error.localizedDescription)
         }

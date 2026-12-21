@@ -155,30 +155,34 @@ struct DeleteSheet: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(plan.title).font(.system(size: 17, weight: .semibold)).tracking(-0.2)
-                    Text(plan.blocker == nil ? L("確認前不會進行任何變更。檔案將移至垃圾桶，並可復原。") : L("目前無法刪除。"))
+                    Text(plan.blocker != nil ? L("目前無法刪除。") : review.movesFiles
+                         ? L("檔案會移到垃圾桶，捷徑只會解除。") : L("只會解除捷徑，原始檔案會保留。"))
                         .font(.system(size: 12)).foregroundStyle(Theme.ink2)
                 }
             }
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 14) {
-                    ReviewPages(items: review.sections, limit: 4) { sections in
-                        ForEach(sections, id: \.name) { section in
-                            VStack(alignment: .leading, spacing: 0) {
-                                if review.sections.count > 1 {
-                                    Text(section.name).font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(Theme.ink2).padding(.leading, 4).padding(.bottom, 6)
-                                }
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let blocker = plan.blocker {
+                        Label(blocker, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.amber)
+                    }
+                    if review.pack != nil || review.partial || !review.projects.isEmpty {
+                        DeleteImpact(review: review)
+                    } else {
+                        ReviewPages(items: review.sections, limit: 4) { sections in
+                            ForEach(sections, id: \.name) { section in
+                                if review.sections.count > 1 { Text(section.name).fontWeight(.semibold) }
                                 PreviewList(lines: section.lines)
                             }
                         }
                     }
                 }
-                .padding(1)
+                .font(Typeface.body).frame(maxWidth: .infinity, alignment: .leading).padding(1)
             }
-            .frame(maxHeight: 340)
+            .frame(maxHeight: 330)
             .fixedSize(horizontal: false, vertical: true)
             if plan.blocker == nil {
-                Text("刪除後可立即復原，也可在「紀錄」中復原。")
+                Text(review.projects.isEmpty ? L("刪除後可立即復原，也可在「紀錄」中復原。")
+                     : L("復原時會一併還原專案入口。專案自行安裝的 skill 不受影響。"))
                     .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
             }
             PlanConfirmationButtons(plan: plan)
@@ -186,6 +190,108 @@ struct DeleteSheet: View {
         .padding(22)
         .frame(width: 520)
         .planSheetSurface()
+    }
+}
+
+struct RevealDeleteCopies: View {
+    let readers: [DeleteReview.Reader]
+
+    var body: some View {
+        Button(L("在 Finder 顯示")) {
+            NSWorkspace.shared.activateFileViewerSelecting(readers.flatMap(\.paths).map { URL(fileURLWithPath: $0) })
+        }
+        .buttonStyle(.plain).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink)
+        .padding(.horizontal, 9).padding(.vertical, 4).background(Theme.soft, in: Capsule())
+    }
+}
+
+private struct DeleteImpact: View {
+    @EnvironmentObject private var model: AppModel
+    let review: DeleteReview
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let losing = review.sections.flatMap(\.losing)
+            if !losing.isEmpty {
+                Text(L("將不再載入")).fontWeight(.semibold)
+                readers(losing)
+            }
+            if review.pack != nil || review.sections.count > 1 {
+                Text(L("包含")).fontWeight(.semibold)
+                FlowRow {
+                    ForEach(review.names, id: \.self) { name in
+                        Text(name).font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 8).padding(.vertical, 5).background(Theme.soft, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+            if !review.projects.isEmpty {
+                Text(L("也會從 \(review.projects.count) 個專案移除")).fontWeight(.semibold)
+                ForEach(review.projects) { impact in
+                    HStack(spacing: 9) {
+                        Image(systemName: "folder").foregroundStyle(Theme.ink2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(impact.project.name).fontWeight(.medium)
+                                Text(impact.links && impact.copies ? L("捷徑與副本") : impact.links ? L("捷徑") : L("副本"))
+                                    .font(Typeface.aux).foregroundStyle(Theme.ink2)
+                            }
+                            Text(Paths.abbreviate(impact.project.path)).font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Theme.ink2).lineLimit(2).truncationMode(.middle).help(impact.project.path)
+                        }
+                        Spacer(minLength: 4)
+                        readers(impact.readers, names: false).frame(maxWidth: 202, alignment: .trailing)
+                    }
+                }
+            }
+            if review.partial {
+                Divider()
+                Text(L("仍會保留")).fontWeight(.semibold).foregroundStyle(Theme.amber)
+                ForEach(review.sections.filter { !$0.keeping.isEmpty }, id: \.name) { section in
+                    if review.sections.count > 1 { Text(section.name).fontWeight(.medium) }
+                    HStack {
+                        readers(section.keeping, keeping: true)
+                        Spacer()
+                        RevealDeleteCopies(readers: section.keeping).fixedSize()
+                    }
+                }
+                Text(L("Tackroom 只能讀取這些資料夾。")).font(Typeface.aux).foregroundStyle(Theme.ink2)
+            }
+            ForEach(warnings) { warning in
+                Label(warning.text, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.amber).font(Typeface.aux)
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.hair))
+    }
+
+    private var warnings: [PreviewLine] {
+        var seen = Set<String>()
+        return review.confirmation.preview.filter { $0.kind == .warning && seen.insert($0.id).inserted }
+    }
+
+    private func readers(_ list: [DeleteReview.Reader], keeping: Bool = false, names: Bool = true) -> some View {
+        let byAgent = Dictionary(grouping: list, by: \.id)
+        let ids = byAgent.keys.sorted()
+        return FlowRow(spacing: names ? 9 : 7) {
+            ForEach(ids, id: \.self) { id in
+                if let agent = model.adapter(id) {
+                    AgentLogo(adapter: agent, size: 22, hinted: false)
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: keeping ? "lock.fill" : "minus.circle.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(keeping ? Theme.amber : Theme.red)
+                                .background(Theme.card, in: Circle()).offset(x: 3, y: 2)
+                        }
+                        .help(([agent.name] + (byAgent[id] ?? []).flatMap(\.paths).map { Paths.abbreviate($0) }).joined(separator: "\n"))
+                        .accessibilityLabel(agent.name)
+                } else { Text(id) }
+            }
+            if names {
+                Text(ids.compactMap { byAgent[$0]?.first?.name }.joined(separator: " · "))
+                    .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+            }
+        }
     }
 }
 

@@ -85,12 +85,17 @@ Screen checks:
   snapshot flags                  -mockSortMenu YES -skillSort installed -showManual YES
   work shown in place            -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockWork 正在準備刪除預覽… -mockWorkAt preview:toolbar:trash (without -mockWorkAt: Skill overview icon)
   confirmed card still writing   -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -proposeDelete alpha-skill -mockParting YES
-  card exit and inline undo       seed-list, then -selectSkill alpha-skill -welcomeSeen YES with no mocks. Confirm adoption and deletion. The check fades before the inline result, which stays through the scan.
+  whole pack deletion            after installing the pack fixture, -selectPack pack-one -proposeDelete pack:pack-one
+  project deletion               after adoption and project activation, -selectSkill alpha-skill -proposeDelete alpha-skill
+  partial deletion               include an active read-only copy, then -selectSkill alpha-skill -proposeDelete alpha-skill
+  reduced motion                 -verifyReducedMotion YES -appearance dark -snapshotCompact YES (stand-in home only)
+  deletion frame timing          -selectSkill alpha-skill -motionTour delete,undoDelete -tourMeter YES -tourTrace YES (separate test bundle)
+  card exit and inline undo       seed-list, then -selectSkill alpha-skill -welcomeSeen YES with no mocks. Confirm deletion. After the card and row leave, use ⌘Z or 復原刪除… to preview restoration.
   reason beside a control        -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockReason 等目前的變更完成 -mockReasonAt preview:manage
   sidebar app icon               -snapshotHeadless YES -welcomeSeen YES -appearance light (repeat with dark)
   menu bar tray                  -snapshotHeadless YES -snapshotWindow menuBarIcon -appearance light (repeat with dark)
   sidebar update check           -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockWork 正在檢查更新… -mockWorkAt update-check
-  result on skill                -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockResult 已管理 -mockResultOn skill:alpha-skill
+  result on skill                -snapshotHeadless YES -selectSkill alpha-skill -welcomeSeen YES -mockResult 已管理 -mockResultOn skill:alpha-skill -mockUndoName 復原管理
   update row failure             seed-updates, then -snapshotHeadless YES -selectUpdates YES -selectUpdate batch-direct -mockFailure 無法連線至來源
   real update result             seed-updates, then -snapshotHeadless YES -selectUpdates YES -selectUpdate batch-direct -snapshotWindow reviewedUpdate -autoConfirm 0.5
   retry after cache change       same with -autoConfirm 9 -verifyRetry YES (change the isolated export after preview, see docs/features/README.md)

@@ -38,6 +38,7 @@ struct ShownResult: Equatable {
     let text: String
     enum Kind { case success, note, incomplete }
     let kind: Kind
+    var remaining: [DeleteReview.Reader] = []
 }
 
 /// An update just applied, skipped or pinned: its row stays where it was,
@@ -143,6 +144,33 @@ extension AppModel {
         }
     }
 
+    /// What undoing `plan` brings back, named the way Apple asks for undo
+    /// (「復原加入」, not a bare 「復原」), so it reads as a command and says
+    /// what will happen. nil: the plain 「復原」.
+    func undoName(of plan: Plan, approving: Bool) -> String? {
+        if approving { return L("復原同意") }
+        if plan.isPackSync { return L("復原同步") }
+        switch plan.op {
+        case .adopt: return L("復原管理")
+        case .add, .projectAdd: return L("復原加入")
+        case .installMany: return L("復原安裝")
+        case .packImport: return L("復原同步")
+        case .versionChange: return L("復原切換")
+        case .pin(_, let wasPinned): return wasPinned ? L("改回固定") : L("取消固定")
+        case .proposalTag: return L("復原同意")
+        case .toggle(_, _, let on): return on ? L("改回關閉") : L("改回開啟")
+        case .toggleMany: return L("復原開關")
+        case .scope: return L("復原範圍")
+        case .remove: return L("復原刪除")
+        case .projectRemove: return L("復原移除")
+        case .update, .projectUpdate: return L("復原更新")
+        case .mcp: return L("復原 MCP 變更")
+        case .editDoc: return L("復原儲存")
+        case .repair: return L("復原修復")
+        case .setting, .projectSetting, .undo, .mcpUndo: return nil
+        }
+    }
+
     private func settingResult(_ plan: Plan) -> String {
         switch plan.updatePreference {
         case .pin: L("已固定目前版本")
@@ -171,10 +199,33 @@ struct ResultSlot<Content: View>: View {
     }
 }
 
-/// 「✓ 已更新 · 復原」: the result's words in green with its undo, or a note in ink.
+/// Holds a wrapping line to the height it had while a result shows on it. The
+/// result is wider than the badge it replaces: what no longer fits (「＋ 新增標籤」
+/// first) steps aside until it leaves, so nothing below the line moves.
+struct ResultLineHeight: ViewModifier {
+    @ObservedObject var feedback: AppModel.ChangeFeedback
+    let subject: ResultSubject
+    @State private var usual: (subject: ResultSubject, height: CGFloat)?
+
+    func body(content: Content) -> some View {
+        let showing = feedback.result?.subject == subject
+        let height = usual?.subject == subject ? usual?.height : nil
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { new in
+                if feedback.result?.subject != subject { usual = (subject, new) }
+            }
+            .frame(height: showing ? height ?? 22 : nil, alignment: .top)
+            // Hover tints reach a little past the line; a wrapped row starts 6pt below it.
+            .clipShape(Rectangle().inset(by: showing ? -4 : -400))
+    }
+}
+
+/// 「✓ 已更新　復原更新 ⌘Z」: the result's words in green with its undo, or a note in ink.
 struct ResultMark: View {
     @EnvironmentObject private var model: AppModel
     let result: ShownResult
+    /// On a page's 22pt subtitle the undo is a size up.
+    var large = false
 
     var body: some View {
         HStack(spacing: 5) {
@@ -183,7 +234,7 @@ struct ResultMark: View {
                     .imageScale(.small)
             }
             Text(result.text).lineLimit(2)
-            if result.kind != .note { ResultUndo(leading: true) }
+            if result.kind != .note { ResultUndo(large: large).padding(.leading, large ? 6 : 3) }
         }
         .foregroundStyle(result.kind == .incomplete ? Theme.amber : result.kind == .note ? Theme.ink2 : Theme.green)
         .fontWeight(.semibold)
@@ -217,8 +268,27 @@ private struct ResultTitleBody: View {
         VStack(alignment: .leading, spacing: 2) {
             TwoTone(strong: strong, rest: "", hint: hint)
             Swaps(on: shown?.id) {
-                if let shown { ResultMark(result: shown) }
-                else if !rest.isEmpty { SwapText(TwoTone.bare(rest)).foregroundStyle(Theme.ink3) }
+                if let shown, !shown.remaining.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label(shown.text, systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.green)
+                        FlowRow {
+                            let ids = Set(shown.remaining.map(\.id)).sorted()
+                            let names = ids.map { model.adapter($0)?.shortName ?? $0 }.joined(separator: L("、"))
+                            Label(L("\(names) 仍保留"), systemImage: "lock.fill")
+                                .foregroundStyle(Theme.amber).font(.system(size: 12))
+                            RevealDeleteCopies(readers: shown.remaining)
+                            ResultUndo(large: true)
+                        }
+                    }
+                } else if let shown { ResultMark(result: shown, large: true) }
+                else if !rest.isEmpty {
+                    if page == .skills && !Theme.reduceMotion {
+                        Text(TwoTone.bare(rest)).foregroundStyle(Theme.ink3)
+                            .contentTransition(.numericText(countsDown: true))
+                            .animation(.easeOut(duration: 0.18).delay(0.21), value: rest)
+                    } else { SwapText(TwoTone.bare(rest)).foregroundStyle(Theme.ink3) }
+                }
             }
             .font(.system(size: 22, weight: .semibold))
             .tracking(-0.012 * 22)
@@ -232,21 +302,47 @@ private struct ResultTitleBody: View {
     }
 }
 
-/// The 復原 of the result on screen, when it can be undone.
+/// The undo of the result on screen, when it can be undone: it names what it
+/// brings back (「復原加入」) in ink at the regular weight, so it reads as a
+/// command beside the green semibold result, with ⌘Z beside it as a keycap.
 struct ResultUndo: View {
     @EnvironmentObject private var model: AppModel
-    var leading = false
+    /// On a page's 22pt subtitle.
+    var large = false
+    /// In an update row's 19pt name line.
+    var compact = false
+    @State private var hovering = false
 
     var body: some View {
-        if model.toastUndo != nil || model.toastEntry != nil {
-            HStack(spacing: 5) {
-                if leading { Text("·").foregroundStyle(Theme.ink3) }
-                Button { model.undoToast() } label: {
-                    Text(model.toastUndo != nil && !model.toastUndoReviews ? L("復原") : L("復原…")).foregroundStyle(Theme.brand)
+        let size: CGFloat = large ? 13 : compact ? 11.5 : 12.5
+        if let label = model.toastUndoLabel {
+            Button { model.undoToast() } label: {
+                HStack(spacing: 6) {
+                    Text(label)
+                    Text(verbatim: "⌘Z")
+                        .font(.system(size: size - 2, design: .monospaced))
+                        .foregroundStyle(Theme.ink3)
+                        .padding(.horizontal, 4)
+                        .frame(height: size + (large ? 5.5 : 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Theme.ink3.opacity(0.45), lineWidth: 0.5))
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .controlHint(model.toastUndo == nil || model.toastUndoReviews ? L("先顯示復原內容，確認後才執行") : L("復原這次變更"))
+                .font(.system(size: size))
+                .fontWeight(.regular)
+                .tracking(0)
+                .lineLimit(1).fixedSize()
+                .foregroundStyle(hovering ? Theme.ink : Theme.ink2)
+                .padding(.horizontal, 6)
+                .frame(height: compact ? 19 : 22)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(HoverTint(radius: 7))
+            .padding(.horizontal, -3)
+            .onHover { hovering = $0 }
+            .animation(Theme.hoverFade, value: hovering)
+            .controlHint(model.toastUndo == nil || model.toastUndoReviews ? L("先顯示復原內容，確認後才執行") : L("復原這次變更"))
+            .accessibilityHint(Text(verbatim: "⌘Z"))
         }
     }
 }

@@ -115,6 +115,13 @@ final class ConfirmationGlyphView: NSView {
             swap(ring, to: 0)
         }
         if phase == .done || previous == .done { swap(check, to: phase == .done ? 1 : 0) }
+        if phase == .done {
+            let draw = CABasicAnimation(keyPath: "strokeEnd")
+            draw.fromValue = 0
+            draw.toValue = 1
+            draw.duration = 0.24
+            check.add(draw, forKey: "draw")
+        }
     }
 
     private func swap(_ item: CALayer, to opacity: Float, scale: Double = 0.5) {

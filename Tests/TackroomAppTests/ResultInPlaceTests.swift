@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import TackroomKit
@@ -88,6 +89,49 @@ import Testing
         #expect(model.changeResult(of: plan(.update(name: "a", renamedTo: nil)), approving: true) == (.page(.proposals), "已同意請求"))
         let codex = model.adapters.first { $0.id == "codex" }?.name ?? "codex"
         #expect(model.changeResult(of: plan(.toggle(name: "a", harness: "codex", on: false)), approving: false).1 == "已對 \(codex) 關閉")
+    }
+
+    @Test func theUndoNamesWhatItBringsBack() throws {
+        let box = try AppTestSandbox()
+        defer { box.remove() }
+        let model = model(in: box)
+        #expect(model.undoName(of: plan(.add(name: "a")), approving: false) == "復原加入")
+        #expect(model.undoName(of: plan(.toggle(name: "a", harness: "codex", on: true)), approving: false) == "改回關閉")
+        #expect(model.undoName(of: plan(.toggle(name: "a", harness: "codex", on: false)), approving: false) == "改回開啟")
+        #expect(model.undoName(of: plan(.pin(name: "a", wasPinned: true)), approving: false) == "改回固定")
+        #expect(model.undoName(of: plan(.add(name: "a")), approving: true) == "復原同意")
+        #expect(model.undoName(of: plan(.setting(name: "a")), approving: false) == nil)
+    }
+
+    @Test func commandZRunsTheUndoOnScreenOnce() throws {
+        _ = NSApplication.shared
+        let box = try AppTestSandbox()
+        defer { box.remove() }
+        let model = model(in: box)
+        defer { model.toastDismissal?.cancel() }
+        model.selection = .global
+        model.feedback.host(.page(.skills))
+        var undone = 0
+        #expect(model.toastUndoLabel == nil)
+        model.showToast("已加入 a", undo: { undone += 1 }, on: .page(.skills), undoName: "復原加入")
+        #expect(model.toastUndoLabel == "復原加入")
+        model.performUndo()
+        #expect(undone == 1 && model.toastUndoLabel == nil && model.toastUndoName == nil && model.feedback.result == nil)
+        model.performUndo() // nothing of ours left to undo
+        #expect(undone == 1)
+        // An undo that opens a preview first says so; one without a name is plain.
+        model.showToast("已刪除 a", undo: {}, undoReviews: true, on: .page(.skills), undoName: "復原刪除")
+        #expect(model.toastUndoLabel == "復原刪除…")
+        model.feedback.unhost(.page(.skills))
+        #expect(model.toastUndoLabel == nil)
+        model.showToast("hidden", undo: { undone += 1 }, on: nil)
+        model.performUndo()
+        #expect(undone == 1 && model.toastUndoLabel == nil)
+        model.feedback.host(.page(.skills))
+        model.showToast("b", undo: {}, on: .page(.skills))
+        #expect(model.toastUndoLabel == "復原")
+        model.showToast("c", plain: true, on: .page(.skills))
+        #expect(model.toastUndoLabel == nil)
     }
 
     @Test func unhostedWorkFollowsItsSectionUntilTheButtonReturns() {

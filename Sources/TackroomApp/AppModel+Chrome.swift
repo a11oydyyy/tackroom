@@ -86,14 +86,15 @@ extension AppModel {
     /// was made, so no checkmark.
     func showToast(_ text: String, plain: Bool = false, undo: (() -> Void)? = nil, undoReviews: Bool = false,
                    matching operation: JournalOp? = nil, on subject: ResultSubject? = nil, saying words: String? = nil,
-                   kind: ShownResult.Kind = .success, retained: AppliedUpdate? = nil) {
+                   kind: ShownResult.Kind = .success, retained: AppliedUpdate? = nil, undoName: String? = nil) {
         // The confirmed card says it first; its toast comes once the card has gone.
         if parting != nil {
             let origin = selection
             feedback.handoff = retained
             toastAfterParting = { [weak self] in
                 self?.showToast(text, plain: plain, undo: undo, undoReviews: undoReviews, matching: operation,
-                                on: self?.selection == origin ? subject : nil, saying: words, kind: kind, retained: retained)
+                                on: self?.selection == origin ? subject : nil, saying: words, kind: kind, retained: retained,
+                                undoName: undoName)
             }
             return
         }
@@ -101,6 +102,7 @@ extension AppModel {
         toastPlain = plain
         toastUndo = undo
         toastUndoReviews = undoReviews
+        toastUndoName = undoName
         toast = text
         let place = resultPlace(for: subject)
         feedback.applied = retained.flatMap { place == .update($0.candidate.id) ? $0 : nil }
@@ -116,9 +118,9 @@ extension AppModel {
 
     /// 卡片退場時就提供復原，不讓提示在紀錄載入後又換一次字和寬度。
     func showChangeWithUndo(_ text: String, activityTitle: String, on subject: ResultSubject? = nil, saying words: String? = nil,
-                            operation: JournalOp? = nil, retained: AppliedUpdate? = nil) {
+                            operation: JournalOp? = nil, retained: AppliedUpdate? = nil, undoName: String? = nil) {
         showToast(text, undo: { [weak self] in self?.proposeUndoLatest(titled: activityTitle, operation: operation) }, undoReviews: true,
-                  on: subject, saying: words, retained: retained)
+                  on: subject, saying: words, retained: retained, undoName: undoName)
     }
 
     /// 清單可能尚在掃描。按下復原才讀取剛寫入的紀錄，不依賴畫面上的舊副本。
@@ -147,6 +149,22 @@ extension AppModel {
         return first
     }
 
+    /// The words of the undo on screen and in the Edit menu, while there is one:
+    /// 「復原加入」, or 「復原加入…」 when it shows what it will do first.
+    var toastUndoLabel: String? {
+        guard let subject = feedback.result?.subject, resultPlace(for: subject) == subject,
+              toastUndo != nil || toastEntry != nil else { return nil }
+        let name = toastUndoName ?? L("復原")
+        return toastUndo != nil && !toastUndoReviews ? name : name + "…"
+    }
+
+    /// ⌘Z: typing being edited comes first; then the change just made; then
+    /// whatever else in the window can undo.
+    func performUndo() {
+        let typing = (NSApp.keyWindow?.firstResponder as? NSTextView)?.undoManager?.canUndo == true
+        if !typing, toastUndoLabel != nil { undoToast() } else { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
+    }
+
     func undoToast() {
         if let action = toastUndo {
             dismissToast()
@@ -161,6 +179,7 @@ extension AppModel {
         toastDismissal?.cancel()
         toastDismissal = nil
         toastUndo = nil
+        toastUndoName = nil
         toastOperation = nil
         toast = nil
         if feedback.result != nil { feedback.result = nil }

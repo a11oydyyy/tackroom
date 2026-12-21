@@ -44,7 +44,7 @@ other work follows its originating section. The same work appears once.
 - A confirmed card stays while its change is written (`AppModel.parting`): it
   takes no more clicks, its confirm button turns and checks, then the card
   leaves and only then does its result show. It leaves at once if the write
-  failed or ended within 0.2 s, and after 2 s at most once writing stops. Only
+  failed or ended within 0.2 s outside deletion, and after 2 s at most once writing stops. Only
   a card on screen parts (`cardsOnScreen`); a new card or batch replaces it.
   Writing, holding the check, fading and releasing the result belong to one
   card ID. The check stays through the fade. Only the end of that fade may
@@ -54,33 +54,49 @@ other work follows its originating section. The same work appears once.
   The button on a parting card uses Core Animation for its artwork. Only
   the phase driver decides when to show the ring, hold the check or leave.
   Repeated updates do not restart the ring or the swap. Reduced motion
-  uses the regular crossfade. Fast writes create no animation layers.
+  uses the regular crossfade. Fast writes outside the deletion flow create no animation layers.
   During adoption the confirmed skill's row and detail show their managed
   marks without playing a second check. If the same skill stays selected in
   the unfiltered list, publish the new contents without animating the whole
   layout. Filtered removals, other skills and deletion keep their transitions.
-  After adoption or deletion, queue the result and its undo action before
-  refreshing. Keep that action in place as the inventory arrives. Undo
-  reads the committed change on demand, even if Activity has not caught up.
+  After adoption, queue the result and its undo action before refreshing.
+  Deletion has its own timing, even for a fast write. The confirmed card
+  shows a ring immediately, draws the check only on success and fades out.
+  These phases belong to the card ID and never prolong the writer lock.
+  The post-write scan waits for that card before applying the list change.
+  Fade the removed content first, then close the gap. Use the displayed row
+  order, including collapsed pack headers, for selection. For a pack, stagger
+  member fades from the bottom up and close the panel before the header.
+  For a surviving skill fade only the removed icons. Roll the count, then
+  show the result and start the six-second undo window. Restoration opens
+  the space before fading in the row. Reduce Motion uses fades. Failed
+  writes refresh the actual inventory without staging a successful exit.
+  Undo reads the committed change on demand, even if Activity has not caught up.
   Only the first full scan started after deletion may move the selection.
   Publish the new selection with the remaining rows, and keep a newer
   user selection if the user navigated during the write or scan.
-- A change's result shows on the thing it changed, for 6 s, with its 復原
+- A change's result shows on the thing it changed, for 6 s, with its undo
   (`ResultInPlace.swift`). `showToast(on:saying:)` names the subject; the plan
   results are chosen by `changeResult(of:approving:)` from the plan's op.
   - `.skill(name)`: the skill's detail line, in place of 「已管理」/「納入管理…」:
-    「✓ 已管理 · 復原」, 「✓ 已對 Codex 關閉 · 復原」 (`ResultSlot`).
+    「✓ 已管理　復原管理… ⌘Z」, 「✓ 已對 Codex 關閉　改回開啟 ⌘Z」 (`ResultSlot`).
+    The line keeps its height (`ResultLineHeight`): what no longer fits, 「＋ 新增標籤」
+    first, steps aside until the result leaves, so the receipt below never moves.
   - `.update(candidate.id)`: the update's row on the Updates page. A row that leaves
     the list stays where it was for those 6 s: green check, 「已更新 · 舊 → 新」,
-    「剛剛」, and 復原 where its date was (`PendingUpdateRows`).
+    「剛剛」, and the undo where its date was (`PendingUpdateRows`).
   - `.document(path)`: the open editor, including on project and agent pages.
   - `.page(page)`: the page's grey subtitle (「9 個 skill」) gives way to the
-    result: 「✓ 已刪除 beta-skill · 復原」, 「✓ 已更新 3 個 · 復原…」 (`PageTitle`).
+    result: 「✓ 已刪除 beta-skill　復原刪除… ⌘Z」, 「✓ 已更新 3 個　復原這批更新… ⌘Z」 (`PageTitle`).
   When the subject is not on screen the result goes to the current page's
   subtitle, and when that is about something else it shows nowhere: the
   change is still in 紀錄. A note (nothing changed, 「技能包已是最新版本」)
-  shows the same way without the check or 復原. Automatic refreshes do not
+  shows the same way without the check or the undo. Automatic refreshes do not
   displace a result or its undo action.
+- The undo names what it brings back (`undoName(of:approving:)`), with 「…」 when a
+  preview opens first, and shows ⌘Z as a keycap. 編輯 ▸ 復原 carries the same name
+  and ⌘Z runs it while the result shows. Typing being edited is undone first;
+  with no result on screen, ⌘Z is the window's usual undo (`performUndo`).
 - Automatic rescans do not displace an active card or result.
   Scans still publish the inventory. First and manual scans report normally.
   A job that starts and finishes before it appears records its outcome without

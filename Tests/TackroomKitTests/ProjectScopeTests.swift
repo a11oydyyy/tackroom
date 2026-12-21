@@ -31,6 +31,135 @@ import Testing
         func exclude() throws -> String { try String(contentsOfFile: a.path + "/.git/info/exclude", encoding: .utf8) }
     }
 
+    @Test func deleteRestoresBothProjectModesAndLeavesUnregisteredCopiesAlone() throws {
+        let f = try Fixture()
+        let ops = f.t.ops
+        let original = try f.exclude()
+        try ops.execute(f.plan(true, in: f.a))
+        try ops.execute(f.plan(true, in: f.b, exclude: false))
+        try ops.execute(ops.planToggle("sample", harness: "claude-code", on: true))
+        try f.t.box.skill("B/.claude/skills", "sample", description: "unrelated")
+        let before = ops.store.readLock()
+        let excluded = try f.exclude()
+        let review = ops.prepareDelete([try #require(f.t.group("sample"))])
+        #expect(ops.planRemove("sample").blocker != nil)
+        #expect(review.confirmation.blocker == nil && review.batch == nil)
+        #expect(review.projects.map(\.id) == [f.a.id, f.b.id])
+        #expect(review.projects.first?.readers.contains { $0.id == "antigravity" } == true)
+        #expect(review.projects.first?.links == true && review.projects.last?.copies == true)
+        try ops.delete(review)
+        #expect(!f.t.isLink("A/.agents/skills/sample"))
+        #expect(!FileManager.default.fileExists(atPath: f.b.path + "/.agents/skills/sample"))
+        #expect(FileManager.default.fileExists(atPath: f.b.path + "/.claude/skills/sample/SKILL.md"))
+        #expect(try f.exclude() == original)
+        let undo = ops.planUndo(try #require(Activity.load(store: ops.store).first))
+        try ops.execute(undo)
+        #expect(ops.store.readLock() == before)
+        #expect(try f.exclude() == excluded)
+        #expect(f.t.isLink("A/.agents/skills/sample") && f.t.isLink(".claude/skills/sample"))
+        #expect(FileManager.default.fileExists(atPath: f.b.path + "/.agents/skills/sample/SKILL.md"))
+        #expect(!f.t.isLink("B/.agents/skills/sample"))
+    }
+
+    @Test func packDeleteChecksEveryMemberBeforeWritingAndRestoresTogether() throws {
+        let f = try Fixture(names: ["one", "two"])
+        let ops = f.t.ops
+        func groups() throws -> [SkillGroup] { try ["one", "two"].map { name in try #require(f.t.group(name)) } }
+        try ops.execute(ops.planLocalPack(try groups(), alias: "Tools"))
+        try ops.execute(f.plan(true, in: f.a, agent: "claude-code", names: ["two"]))
+        let before = ops.store.readLock()
+        let pack = try #require(SkillPack.indexed(in: before)["one"])
+        #expect(ops.prepareDelete(Array(try groups().prefix(1)), pack: pack).confirmation.blocker != nil)
+        let review = ops.prepareDelete(try groups(), pack: pack)
+        #expect(review.confirmation.title == "刪除技能包「Tools」")
+        let path = f.a.path + "/.claude/skills/two"
+        let fm = FileManager.default
+        let old = try fm.destinationOfSymbolicLink(atPath: path)
+        try fm.removeItem(atPath: path)
+        try fm.createSymbolicLink(atPath: path, withDestinationPath: f.b.path)
+        #expect(throws: (any Error).self) { try ops.delete(review) }
+        #expect(ops.store.readLock() == before && ops.pendingPlan() == nil)
+        #expect(f.t.isLink(".codex/skills/one"))
+        try fm.removeItem(atPath: path)
+        try fm.createSymbolicLink(atPath: path, withDestinationPath: old)
+        try ops.delete(review)
+        #expect(ops.store.readLock().skills.isEmpty)
+        let undo = try ops.prepareUndoBatch(try #require(review.batch))
+        try ops.undoBatch(undo)
+        #expect(ops.store.readLock() == before && f.t.isLink("A/.claude/skills/two"))
+    }
+
+    @Test func projectOwnedInstallationIsOutsideGlobalDeleteAndUndo() throws {
+        let f = try Fixture()
+        let ops = f.t.ops
+        let source = try f.t.box.skill("source", "sample", description: "independent")
+        try ops.execute(ops.planProjectAdd(SkillFinder.find(in: source), project: f.a,
+                                           harnesses: ["claude-code"], source: "local:" + source))
+        let own = ops.store.readProjectLock(f.a)
+        try #require(own.skills["sample"] != nil)
+        try ops.execute(f.plan(true, in: f.b, agent: "claude-code"))
+        let review = ops.prepareDelete([try #require(f.t.group("sample"))])
+        #expect(review.projects.map(\.id) == [f.b.id])
+        try ops.delete(review)
+        #expect(ops.store.readProjectLock(f.a) == own)
+        let document = f.a.path + "/.claude/skills/sample/SKILL.md"
+        #expect(try String(contentsOfFile: document, encoding: .utf8).contains("independent"))
+        try ops.execute(ops.planUndo(try #require(Activity.load(store: ops.store).first)))
+        #expect(ops.store.readProjectLock(f.a) == own)
+        #expect(try String(contentsOfFile: document, encoding: .utf8).contains("independent"))
+    }
+
+    @Test func staleProjectCopyAndOccupiedUndoNeverOverwriteLocalChanges() throws {
+        let f = try Fixture()
+        let ops = f.t.ops
+        try ops.execute(f.plan(true, in: f.a, exclude: false, agent: "claude-code"))
+        let review = ops.prepareDelete([try #require(f.t.group("sample"))])
+        let dir = f.a.path + "/.claude/skills/sample"
+        try "changed".write(toFile: dir + "/extra", atomically: true, encoding: .utf8)
+        #expect(throws: (any Error).self) { try ops.delete(review) }
+        #expect(f.t.isLink(".codex/skills/sample") && ops.pendingPlan() == nil)
+        try FileManager.default.removeItem(atPath: dir + "/extra")
+        try ops.delete(review)
+        let undo = ops.planUndo(try #require(Activity.load(store: ops.store).first))
+        try f.t.box.skill("A/.claude/skills", "sample", description: "new occupant")
+        #expect(throws: (any Error).self) { try ops.execute(undo) }
+        #expect(!f.t.isLink(".codex/skills/sample") && ops.pendingPlan() == nil)
+        #expect(try String(contentsOfFile: dir + "/SKILL.md", encoding: .utf8).contains("new occupant"))
+    }
+
+    @Test func interruptedDeletionRechecksDetachedEntrancesBeforeResuming() throws {
+        let f = try Fixture()
+        let ops = f.t.ops
+        try ops.execute(f.plan(true, in: f.a, agent: "claude-code"))
+        let review = ops.prepareDelete([try #require(f.t.group("sample"))])
+        var failing = ops
+        failing.trash = { _ in throw FoundSkill.changed }
+        #expect(throws: (any Error).self) { try failing.delete(review) }
+        #expect(ops.pendingPlan() != nil && !f.t.isLink("A/.claude/skills/sample"))
+        let path = try f.t.box.skill("A/.claude/skills", "sample", description: "replacement")
+        #expect(throws: (any Error).self) { try ops.resumePending() }
+        #expect(FileManager.default.fileExists(atPath: path + "/SKILL.md"))
+        try FileManager.default.removeItem(atPath: path)
+        try ops.resumePending()
+        #expect(ops.pendingPlan() == nil && ops.store.readLock().skills.isEmpty)
+        try ops.execute(ops.planUndo(try #require(Activity.load(store: ops.store).first)))
+        #expect(f.t.isLink("A/.claude/skills/sample"))
+    }
+
+    @Test func competingDeletionsCannotBothRemoveTheSameProjectEntrance() async throws {
+        let f = try Fixture()
+        let ops = f.t.ops
+        try ops.execute(f.plan(true, in: f.a, agent: "claude-code"))
+        let review = ops.prepareDelete([try #require(f.t.group("sample"))])
+        let successes = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<2 { group.addTask { (try? ops.delete(review)) != nil } }
+            var count = 0
+            for await success in group where success { count += 1 }
+            return count
+        }
+        #expect(successes == 1 && ops.pendingPlan() == nil)
+    }
+
     @Test func readerUsesTheReviewedProjectTargetForVariantsAndRealCopies() throws {
         let f = try Fixture()
         let ops = f.t.ops

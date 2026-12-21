@@ -98,7 +98,7 @@ extension AppModel {
             let kind: ShownResult.Kind = failures > 0 || interrupted != nil ? .incomplete : .success
             if successes > 0 && interrupted == nil {
                 showToast(summary, undo: { self.proposeUndoBatch(result.batch) }, undoReviews: true,
-                          on: .page(.updates), kind: kind)
+                          on: .page(.updates), kind: kind, undoName: L("復原這批更新"))
             } else {
                 showToast(summary, plain: true, on: .page(.updates), kind: kind)
             }

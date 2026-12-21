@@ -8,6 +8,55 @@ import Testing
         FileManager.default.fileExists(atPath: t.box.path(rel)) || t.isLink(rel)
     }
 
+    @Test func replacedManagedFilesInvalidateEveryMemberBeforeTrash() throws {
+        let t = try OpsBox()
+        for name in ["first", "second"] {
+            try t.box.skill(".codex/skills", name)
+            try t.ops.execute(t.ops.planAdopt(try #require(t.group(name))))
+        }
+        let review = t.ops.prepareDelete([try #require(t.group("first")), try #require(t.group("second"))])
+        let replacement = t.ops.store.skillDir("second").appendingPathComponent("SKILL.md")
+        try "updated".write(to: replacement, atomically: true, encoding: .utf8)
+        #expect(throws: (any Error).self) { try t.ops.delete(review) }
+        #expect(t.isLink(".codex/skills/first") && t.isLink(".codex/skills/second"))
+        #expect(t.ops.pendingPlan() == nil)
+        #expect(try String(contentsOf: replacement, encoding: .utf8) == "updated")
+    }
+
+    @Test func readOnlyReaderKeepsItsOwnCopyAndPath() throws {
+        var hermes = DefaultAdapters.hermes
+        hermes.writeDir = nil
+        let t = try OpsBox(extra: [hermes])
+        try t.box.skill(".codex/skills", "tool")
+        let kept = try t.box.skill(".hermes/skills", "tool")
+        let review = t.ops.prepareDelete([try #require(t.group("tool"))])
+        #expect(review.confirmation.title == "刪除「tool」（部分）")
+        #expect(review.sections.first?.keeping.first?.paths == [kept])
+        #expect(review.sections.first?.losing.first?.id == "codex")
+        try t.ops.delete(review)
+        #expect(t.group("tool")?.activeHarnessIDs == ["hermes"])
+        try t.ops.execute(t.ops.planUndo(try #require(Activity.load(store: t.ops.store).first)))
+        #expect(t.group("tool")?.activeHarnessIDs.count == 2)
+    }
+
+    @Test func failureNamesCompletedAndUnfinishedItems() throws {
+        let t = try OpsBox()
+        for name in ["first", "second"] { try t.box.skill(".codex/skills", name) }
+        let review = t.ops.prepareDelete([try #require(t.group("first")), try #require(t.group("second"))])
+        var ops = t.ops
+        let trash = ops.trash
+        ops.trash = { url in
+            if url.lastPathComponent == "second" { throw FoundSkill.changed }
+            try trash(url)
+        }
+        do { try ops.delete(review); Issue.record("Expected failure") }
+        catch { #expect(error.localizedDescription.contains("已完成：刪除 first。第 2 項「刪除 second」")) }
+        #expect(t.group("first") == nil && t.group("second") != nil)
+        try t.ops.resumePending()
+        try t.ops.undoBatch(try t.ops.prepareUndoBatch(try #require(review.batch)))
+        #expect(t.group("first") != nil && t.group("second") != nil)
+    }
+
     @Test func anUnmanagedSkillIsDeletedEverywhereAndComesBackExactly() throws {
         let t = try OpsBox()
         try t.box.skill(".claude/skills", "tk-del")

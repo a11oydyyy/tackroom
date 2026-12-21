@@ -43,6 +43,10 @@ struct PluginSkillTests {
                 #expect(t.ops.planRemoveDuplicateLinks(group, harness: "codex").blocker != nil)
             }
             #expect(t.ops.planAdopt(plugin).blocker != nil)
+            let review = t.ops.prepareDelete([personal, plugin])
+            #expect(review.confirmation.blocker != nil)
+            #expect(throws: (any Error).self) { try t.ops.delete(review) }
+            #expect(FileManager.default.fileExists(atPath: t.box.path(".codex/skills/review/SKILL.md")))
             let source = try #require(plugin.placements.first?.copy.entryPath)
             let read = try SkillReader.read(name: plugin.name, at: source, scope: .global, managed: false)
             #expect(read.text.contains("name: review"))

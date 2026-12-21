@@ -102,6 +102,10 @@ extension AppModel {
     /// The one status word a row shows, most important first.
     func status(of group: SkillGroup, agent: String?, in item: SidebarItem) -> (text: String, color: Color)? {
         if let kind = attentionKind(group, in: item) { return (kind.title, kind.tint) }
+        if let readers = remainingReaders[group.name], readers == Set(group.activeHarnessIDs) {
+            let names = group.activeHarnessIDs.map { adapter($0)?.shortName ?? $0 }.joined(separator: L("、"))
+            return (L("只有 \(names) 在用"), Theme.ink2)
+        }
         if group.isOffEverywhere { return (L("全部停用"), Theme.ink3) }
         if isManualOnly(group, agent: agent) { return (L("僅限指定"), Theme.ink3) }
         return nil

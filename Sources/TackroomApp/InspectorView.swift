@@ -597,6 +597,7 @@ struct SkillDetail: View {
             Color.clear.frame(width: 0, height: 22)
             SkillTagRow(name: group.name, plain: true, limit: tagLimit)
         }
+        .modifier(ResultLineHeight(feedback: model.feedback, subject: .skill(group.name)))
         .font(Typeface.aux).foregroundStyle(Theme.ink3)
     }
 

@@ -268,7 +268,7 @@ private struct ConfirmationCards: View {
                     else if let review = feedback.deleteReview, review.confirmation == plan { DeleteSheet(review: review) }
                     else { PlanSheet(plan: plan) }
                 }
-                .modifier(PartingCard(id: model.proposal == nil ? parting?.id : nil))
+                .modifier(PartingCard(id: model.proposal == nil ? parting?.id : nil, deleting: feedback.deleteReview?.confirmation == plan))
                 .id(IdentifiedPlan(plan: plan).id)
                 .transition(parting == nil ? Motion.float(from: .bottomTrailing, lift: 6) : .identity)
             } else if let review = shownBatch {
@@ -290,6 +290,9 @@ private struct ConfirmationCards: View {
 private struct PartingCard: ViewModifier {
     @EnvironmentObject private var model: AppModel
     let id: UUID?
+    var deleting = false
+    @State private var deleteStart: ContinuousClock.Instant?
+    @State private var checked = false
     @State private var showed: UUID?
     @State private var fading: UUID?
 
@@ -328,7 +331,8 @@ private struct PartingCard: ViewModifier {
     func body(content: Content) -> some View {
         content
             .disabled(id != nil)
-            .environment(\.workSettling, settling)
+            .environment(\.workSettling, deleting ? nil : settling)
+            .environment(\.deletePhase, deleting && id != nil ? (checked ? .done : .working(nil)) : nil)
             .opacity(id != nil && fading == id ? 0 : 1)
             .onAppear { model.cardsOnScreen += 1 }
             .onDisappear {
@@ -336,7 +340,24 @@ private struct PartingCard: ViewModifier {
                 if model.cardsOnScreen == 0, let id { model.endParting(id) }
             }
             .task(id: Key(id: id, writing: model.isWriting)) {
-                guard let id, !model.isWriting else { return }
+                guard let id else { return }
+                // 即使磁碟寫入在兩幀之間完成，仍由這張卡片依序播放，不延長寫入鎖。
+                if deleting {
+                    let start = deleteStart ?? .now
+                    deleteStart = start
+                    guard !model.isWriting else { return }
+                    if model.completedDeletion == id {
+                        do {
+                            try await Task.sleep(until: start + .milliseconds(300), clock: .continuous)
+                            guard model.parting?.id == id else { return }
+                            checked = true
+                            try await Task.sleep(for: .milliseconds(300))
+                        } catch { return }
+                    }
+                    leave(id)
+                    return
+                }
+                guard !model.isWriting else { return }
                 if showed == id {
                     // 按鈕被移除而沒有回報結束時，卡片仍會退場。
                     do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }

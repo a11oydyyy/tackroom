@@ -163,8 +163,9 @@ extension Operations {
         steps += try projectChanges(name: name, from: old, to: new, preview: &preview)
     }
 
-    private func projectChanges(name: String, from old: LockEntry, to new: LockEntry,
-                                preview: inout [PreviewLine], restoring: Bool = false) throws -> [Step] {
+    func projectChanges(name: String, from old: LockEntry, to new: LockEntry,
+                                preview: inout [PreviewLine], restoring: Bool = false,
+                                deleting: Bool = false, restoredFlat: Bool = false) throws -> [Step] {
         let previous = old.projectDeployments ?? []
         let next = new.projectDeployments ?? []
         var steps: [Step] = []
@@ -194,6 +195,7 @@ extension Operations {
                 let parent = (path as NSString).deletingLastPathComponent
                 let others = alsoReads(parent, project: project, besides: [id])
                 let current = try ProjectScopeChange.Entrance.read(path)
+                if deleting && current == nil { throw FoundSkill.changed }
                 if before == nil && current != nil {
                     throw TackroomError.conflict(L("專案裡已經有「\(name)」：\(short(path))"))
                 }
@@ -201,11 +203,11 @@ extension Operations {
                     let prior = adapters.first { $0.id == before.harness }?.name ?? before.harness
                     preview.append(.init(kind: .warning, text: L("共用入口改由 \(agent) 管理，\(prior) 也會讀取新版本。")))
                 }
-                let wasFlat = isRegularFile(oldSource)
+                let wasFlat = restoredFlat || isRegularFile(oldSource)
                 func state(_ deployment: ProjectDeployment?, source: String) -> ProjectScopeChange.Entrance? {
                     guard let deployment else { return nil }
                     if let fingerprint = deployment.fingerprint { return .copy(fingerprint) }
-                    return .link(isRegularFile(source) ? store.flatFolder(name) : source)
+                    return .link((restoredFlat || isRegularFile(source)) ? store.flatFolder(name) : source)
                 }
                 let from = state(before, source: oldSource)
                 let to = state(after, source: newSource)
@@ -222,7 +224,7 @@ extension Operations {
                 }
                 var copySource = newSource
                 if case .copy(let fingerprint) = from, current == from, from != to,
-                   try Scanner.removalFingerprint(at: oldSource) != fingerprint {
+                   try (deleting || Scanner.removalFingerprint(at: oldSource) != fingerprint) {
                     let backup = try archive(fingerprint)
                     if let kept = try Scanner.removalFingerprint(at: backup) {
                         guard kept == fingerprint else { throw FoundSkill.changed }
@@ -254,7 +256,7 @@ extension Operations {
                         preview.append(.init(kind: .warning, text: L("同一個 Git 倉庫的所有工作樹共用排除規則。")))
                     }
                 }
-                if !others.isEmpty {
+                if !deleting && !others.isEmpty {
                     let readers = others.joined(separator: L("、"))
                     preview.append(.init(kind: .warning, text: after == nil ? L("\(readers) 也將無法讀取此份") : L("\(readers) 也會讀取此份")))
                 }

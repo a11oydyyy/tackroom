@@ -89,7 +89,13 @@ private struct PlacedWork<Label: View>: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var deletePhase: WorkPhase? = nil
+    var tackroomReduceMotion: Bool { accessibilityReduceMotion || Theme.verifyReducedMotion }
+}
+
 private struct WorkDriver<Label: View>: View {
+    @Environment(\.deletePhase) private var deletePhase
     let running: Bool
     let fraction: Double?
     let succeeded: () -> Bool
@@ -99,23 +105,24 @@ private struct WorkDriver<Label: View>: View {
     @State private var shownAt: Date?
     @Environment(\.workSettling) private var settling
     @Environment(\.confirmationLabel) private var confirmationLabel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tackroomReduceMotion) private var reduceMotion
 
     var body: some View {
+        let displayed = confirmationLabel == nil ? phase : deletePhase ?? phase
         Group {
-            if let confirmationLabel, settling != nil, !reduceMotion, phase != .idle {
+            if let confirmationLabel, (settling != nil || deletePhase != nil), !reduceMotion, displayed != .idle {
                 // 保留原文字決定的版面與輔助使用標籤，圖層只負責顯示。
-                label(phase).hidden()
-                    .overlay { ConfirmationGlyph(label: confirmationLabel, phase: phase) }
+                label(displayed).hidden()
+                    .overlay { ConfirmationGlyph(label: confirmationLabel, phase: displayed) }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(confirmationLabel.title))
-                    .accessibilityValue(phase == .done ? L("已完成") : L("進行中"))
+                    .accessibilityValue(displayed == .done ? L("已完成") : L("進行中"))
             } else {
-                WorkSwap(phase: phase, spins: spins) { label(phase) }
+                WorkSwap(phase: displayed, spins: spins) { label(displayed) }
             }
         }
             .whenChanged(of: phase.kind) { settling?(phase) }
-            .task(id: running) { await follow(running) }
+            .task(id: running) { if deletePhase == nil { await follow(running) } }
             .whenChanged(of: fraction) { _, value in
                 if case .working = phase { phase = .working(value) }
             }
@@ -164,7 +171,7 @@ struct WorkSwap<Label: View>: View {
     let phase: WorkPhase
     var spins = false
     @ViewBuilder let label: Label
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tackroomReduceMotion) private var reduceMotion
 
     var body: some View {
         let labelShown = spins ? phase != .done : phase == .idle
@@ -212,7 +219,7 @@ extension AnyTransition {
 struct WorkGlyph: View {
     var fraction: Double?
     var lineWidth: CGFloat = 1.5
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tackroomReduceMotion) private var reduceMotion
 
     var body: some View {
         let stroke = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
@@ -276,7 +283,7 @@ struct RefreshGlyph: View {
     let phase: WorkPhase
     var lineWidth: CGFloat = 1.5
     @State private var startedAt: Date?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tackroomReduceMotion) private var reduceMotion
 
     private var turning: Bool { phase != .idle }
 
